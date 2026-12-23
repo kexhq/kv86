@@ -90,7 +90,7 @@ describe("the BIOS") do
     # 640 by 480, in 16 colours, with the biscuit in the corner.
     assert(m.physRead(8, 0x449) == 0x12)
     assert((0..79).any? { |i| m.peek(Slot.VRAM + 80 * 40 + i) != 0 })
-    session.pass(12.second)
+    session.pass(8.second)
     assert(m.text.contains?("No bootable disk."))
     session.close
   end
