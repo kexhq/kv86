@@ -301,10 +301,7 @@ make Machine do
       let request = this.peek(chip + REQUEST)
       this.poke(chip + REQUEST, Bits.and(request, Bits.xor(Bits.shiftLeft(1, line), 0xFF)))
       if this.peek(chip + AUTO) == 0
-        this.poke(
-          chip + SERVICE,
-          Bits.or(this.peek(chip + SERVICE), Bits.shiftLeft(1, line))
-        )
+        this.poke(chip + SERVICE, Bits.or(this.peek(chip + SERVICE), Bits.shiftLeft(1, line)))
       end
       this.peek(chip + VECTOR) + line
     end
@@ -330,8 +327,7 @@ make Machine do
     end
 
     foul controllerIn(chip: Integer) -> Integer do
-      let which = this.peek(chip + READ_SERVICE
-      ) == 1 then SERVICE else REQUEST
+      let which = this.peek(chip + READ_SERVICE) == 1 then SERVICE else REQUEST
       this.peek(chip + which)
     end
 
@@ -346,9 +342,11 @@ make Machine do
         this.poke(chip + READ_SERVICE, Bits.and(value, 1)) if any?(value, 2)
       elif any?(value, 0x20)
         let served = this.peek(chip + SERVICE)
-        let line = any?(
-          value, 0x40
-        ) then Bits.shiftLeft(1, Bits.and(value, 7)) else Bits.and(served, 0 - served)
+        let line = if any?(value, 0x40)
+          Bits.shiftLeft(1, Bits.and(value, 7))
+        else
+          Bits.and(served, 0 - served)
+        end
         this.poke(chip + SERVICE, Bits.and(served, Bits.xor(line, 0xFF)))
       end
       this.refresh
@@ -476,8 +474,7 @@ make Machine do
       let left = this.counted(counter)
       let reload = this.peek(counter + RELOAD)
       let way = this.peek(counter + WAY)
-      let passed = (this.peek(Slot.CLOCK
-      ) - this.peek(counter + START)) * 1193182 / 1000000000
+      let passed = (this.peek(Slot.CLOCK) - this.peek(counter + START)) * 1193182 / 1000000000
       let out? = if way == 0 || way == 1
         passed >= reload
       else

@@ -25,12 +25,11 @@ record Step do
   run    : Machine -> Void
 end
 
-let plain(
-  length: Integer, run: Machine -> Void
-) -> Step = Step { kind: Plain, length: length, run: run }
-let leaving(
-  length: Integer, run: Machine -> Void
-) -> Step = Step { kind: Final, length: length, run: run }
+let plain(length: Integer, run: Machine -> Void) -> Step
+  = Step { kind: Plain, length: length, run: run }
+
+let leaving(length: Integer, run: Machine -> Void) -> Step
+  = Step { kind: Final, length: length, run: run }
 
 foul undefined -> Step = leaving(0) { |_| fault(6, -1) }
 
@@ -90,8 +89,7 @@ foul extended(code: Code, opcode: Integer, at: Integer) -> Step do
         let where = operand(code, at)
         let from = reader(code, where, w)
         let index = where.field
-        plain(where.past) { |m| m.setReg(w, index, m.multiplySigned(w, m.reg(w, index), from(m))
-        ) }
+        plain(where.past) { |m| m.setReg(w, index, m.multiplySigned(w, m.reg(w, index), from(m))) }
       end
       0xB2 => loadPointer(code, 2, at)
       0xB4 => loadPointer(code, 4, at)
@@ -320,9 +318,7 @@ make Machine do
   foul multiplyOrDivide(5, w, value) do
     let product = signed(this.reg(w, 0), w) * signed(value, w)
     this.setPair(w, product)
-    this.multiplied(
-      w, Bits.and(product, ones(w)), signed(Bits.and(product, ones(w)), w) == product
-    )
+    this.multiplied(w, Bits.and(product, ones(w)), signed(Bits.and(product, ones(w)), w) == product)
   end
   foul multiplyOrDivide(6, w, value) do
     let number = this.pair(w)
@@ -411,9 +407,8 @@ make Machine do
     end
 
     foul reachable?(selector: Integer, access: Integer) -> Bool do
-      (code?(access) && conforming?(access)) || level(access) >= Bits.and(
-        selector, 3
-      ).max(this.peek(Slot.CPL))
+      let ring = Bits.and(selector, 3).max(this.peek(Slot.CPL))
+      (code?(access) && conforming?(access)) || level(access) >= ring
     end
 
     foul verified?(selector: Integer, write?: Bool) -> Bool do
@@ -493,31 +488,29 @@ private do
     let where = operand(code, at)
     let w = width(code)
     let index = where.field
-    if memory?(where)
-      # The bit number reaches beyond the operand, either way.
-      let offset = where.offset
-      let span = code.far? then 32 else 16
-      let moved = { |m| Bits.and(
-        offset(m) + Bits.shiftRight(signed(m.reg(w, index), w), (w == 32 then 5 else 4)) * (w / 8),
-        ones(span)
-      ) }
-      let place = Operand { ...where, offset: moved }
-      if way == 0
-        bitReadBy(code, place, index)
-      else
-        plain(where.past, changing(code, place, w) { |m, old| m.bitChange(way, old, Bits.and(
-          m.reg(w, index), w - 1
-        )
-        ) })
-      end
-    elif way == 0
-      bitReadBy(code, where, index)
+    let place = memory?(where) then reaching(code, where) else where
+    if way == 0
+      bitReadBy(code, place, index)
     else
-      plain(where.past, changing(code, where, w) { |m, old| m.bitChange(way, old, Bits.and(
-        m.reg(w, index), w - 1
-      )
-      ) })
+      plain(where.past, changing(code, place, w) do |m, old|
+        m.bitChange(way, old, Bits.and(m.reg(w, index), w - 1))
+      end)
     end
+  end
+
+  # The operand in memory that a bit number in a register picks: it reaches
+  # beyond the one at +where+, either way.
+  foul reaching(code: Code, where: Operand) -> Operand do
+    let w = width(code)
+    let offset = where.offset
+    let span = code.far? then 32 else 16
+    Operand {
+      ...where,
+      offset: do |m|
+        let words = Bits.shiftRight(signed(m.reg(w, where.field), w), (w == 32 then 5 else 4))
+        Bits.and(offset(m) + words * (w / 8), ones(span))
+      end
+    }
   end
 
   foul bitRead(code: Code, where: Operand, past: Integer, index: Integer) -> Step do

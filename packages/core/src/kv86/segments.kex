@@ -156,9 +156,8 @@ make Machine do
     fault(vector, null) if Bits.and(selector, 0xFFFC) == 0
     let found = this.descriptor(selector, vector)
     let access = found.access
-    let fits? = Bits.and(
-      selector, 3
-    ) == ring && level(access) == ring && Bits.and(access, 0x1A) == 0x12
+    let writable? = Bits.and(access, 0x1A) == 0x12
+    let fits? = Bits.and(selector, 3) == ring && level(access) == ring && writable?
     fault(vector, errorCode(selector)) if !fits?
     fault(12, errorCode(selector)) if !present?(access)
     this.install(SS, selector, found)
@@ -180,9 +179,7 @@ make Machine do
   # Far jumps, calls and returns
   # ---------------------------------------------------------------------------
 
-  foul jumpFar(
-    width: Integer, selector: Integer, offset: Integer, following: Integer
-  ) -> Void do
+  foul jumpFar(width: Integer, selector: Integer, offset: Integer, following: Integer) -> Void do
     this.begin
     if !this.protected? || this.virtual?
       this.enterReal(selector, offset)
@@ -199,9 +196,7 @@ make Machine do
     this.finish
   end
 
-  foul callFar(
-    width: Integer, selector: Integer, offset: Integer, following: Integer
-  ) -> Void do
+  foul callFar(width: Integer, selector: Integer, offset: Integer, following: Integer) -> Void do
     this.begin
     if !this.protected? || this.virtual?
       this.push(width, this.peek(Slot.SELECTOR + CS))
@@ -244,9 +239,7 @@ make Machine do
   # Enters the handler of +vector+. +code+ is the error code or -1; +software?+
   # is an INT instruction, which a gate's privilege level can refuse;
   # +following+ is the address to come back to.
-  foul interrupt(
-    vector: Integer, code: Integer, software?: Bool, following: Integer
-  ) -> Void do
+  foul interrupt(vector: Integer, code: Integer, software?: Bool, following: Integer) -> Void do
     this.begin
     if this.protected?
       this.protectedInterrupt(vector, code, software?, following)
@@ -362,9 +355,7 @@ make Machine do
     end
 
     # Enters a code segment at privilege level +ring+.
-    foul enter(
-      selector: Integer, found: Descriptor, ring: Integer, offset: Integer
-    ) -> Void do
+    foul enter(selector: Integer, found: Descriptor, ring: Integer, offset: Integer) -> Void do
       fault(13, 0) if offset > found.limit
       this.poke(Slot.CPL, ring)
       this.install(CS, Bits.or(Bits.and(selector, 0xFFFC), ring), found)
@@ -418,9 +409,8 @@ make Machine do
     ) -> Void do
       fault(11, errorCode(selector)) if !present?(gate.access)
       let target = Bits.shiftRight(gate.low, 16)
-      let offset = width == 32 then Bits.or(
-        Bits.and(gate.low, 0xFFFF), Bits.and(gate.high, 0xFFFF0000)
-      ) else Bits.and(gate.low, 0xFFFF)
+      let upper = width == 32 then Bits.and(gate.high, 0xFFFF0000) else 0
+      let offset = Bits.or(Bits.and(gate.low, 0xFFFF), upper)
       fault(13, 0) if Bits.and(target, 0xFFFC) == 0
       let found = this.descriptor(target, 13)
       let access = found.access
@@ -656,10 +646,9 @@ make Machine do
       let width = wide? then 32 else 16
       let start = base + (wide? then 32 else 14)
       let words = (0..9).map { |i| this.rd(0, width, low32(start + i * width / 8)) }
-      let selectors = (0..(wide? then 5 else 3)).map { |i| this.rd16(0, low32(
-        start + (10 + i) * width / 8
-      )
-      ) }
+      let selectors = (0..(wide? then 5 else 3)).map do |i|
+        this.rd16(0, low32(start + (10 + i) * width / 8))
+      end
       let table = this.rd16(0, low32(base + (wide? then 96 else 42)))
       if wide? && any?(this.peek(Slot.CR0), 0x80000000)
         this.poke(Slot.CR3, this.rd32(0, low32(base + 28)))

@@ -56,9 +56,9 @@ private do
     mac? || windows? || (code == 308 && raw == 0xFFE4)
   end
 
-  placeOf : Any -> (Integer, Integer)
-  let placeOf((:wx, _, _, _, (:wxMouse, _, x, y, _, _, _, _, _, _, _, _, _, _))) = (x, y)
-  let placeOf(_) = (0, 0)
+  placeOf : Any -> Point
+  let placeOf((:wx, _, _, _, (:wxMouse, _, x, y, _, _, _, _, _, _, _, _, _, _))) = Point { x, y }
+  let placeOf(_) = Point { x: 0, y: 0 }
 
   foul showPointer(window: Window, kind: Integer) -> Void do
     BEAM.wxWindow.setCursor(window.canvas, BEAM.wxCursor.new(kind))
@@ -66,13 +66,13 @@ private do
   end
 
   # Hands the mouse to the machine.
-  foul capture(window: Window, place: (Integer, Integer)) -> Pointer do
+  foul capture(window: Window, place: Point) -> Pointer do
     let size: (Integer, Integer) = BEAM.wxWindow.getClientSize(window.canvas)
     let (width, height) = size
     showPointer(window, BLANK_CURSOR)
     BEAM.wxFrame.setTitle(window.frame, capturedTitle)
     BEAM.wxWindow.warpPointer(window.canvas, width / 2, height / 2)
-    pointerSent(place, (width / 2, height / 2))
+    pointerSent(place, Point { x: width / 2, y: height / 2 })
   end
 
   # Takes the mouse back, and lets go of all that is down in the machine.
@@ -142,7 +142,7 @@ serving Window do
     end
   end
 
-  foul async slot press(button: Integer, place: (Integer, Integer)) do
+  foul async slot press(button: Integer, place: Point) do
     match @pointer do
       None    => do
         # The click that captures the mouse is not the machine's.
@@ -164,7 +164,7 @@ serving Window do
     end
   end
 
-  foul async slot move(place: (Integer, Integer)) do
+  foul async slot move(place: Point) do
     match @pointer do
       None          => ()
       Just(pointer) => do
@@ -174,8 +174,7 @@ serving Window do
         let (moved, across, down) = pointer.follow(place, wide, shown)
         @machine.sendMouse(across, down, @buttons) if across != 0 || down != 0
         if moved.astray?(width.min(height) / 2)
-          let (middleX, middleY) = moved.middle
-          BEAM.wxWindow.warpPointer(@canvas, middleX, middleY)
+          BEAM.wxWindow.warpPointer(@canvas, moved.middle.x, moved.middle.y)
           new.pointer = Just(moved.sentBack)
         else
           new.pointer = Just(moved)

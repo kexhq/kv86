@@ -116,9 +116,8 @@ make Machine do
       a
     else
       # A 16-bit shift by more than 16 goes on with the second operand again.
-      let whole = width == 16 then Bits.or(
-        Bits.shiftLeft(Bits.or(Bits.shiftLeft(a, 16), b), 16), b
-      ) else Bits.or(Bits.shiftLeft(a, 32), b)
+      let both = Bits.or(Bits.shiftLeft(a, width), b)
+      let whole = width == 16 then Bits.or(Bits.shiftLeft(both, 16), b) else both
       let top = width == 16 then 48 else 64
       let result = Bits.and(Bits.shiftRight(Bits.shiftLeft(whole, count), top - width), ones(width))
       let out = bit(whole, top - count)
@@ -292,7 +291,5 @@ let resultFlags(width: Integer, result: Integer) -> Integer do
 end
 
 private do
-  let less?(flags: Integer) -> Bool = Bits.and(
-    Bits.shiftRight(flags, 4), 0x80
-  ) != Bits.and(flags, 0x80)
+  let less?(flags: Integer) -> Bool = bit(flags, 11) != bit(flags, 7)
 end
