@@ -68,10 +68,10 @@ private do
 
   # Finds drive +number+ and says what it is.
   let floppy(number: Integer, lines: String) -> [Entry]
-    = [...wait(12), ...say(lines), mov(DL, number), call("floppy")]
+    = [...wait(6), ...say(lines), mov(DL, number), call("floppy")]
 
   let disk(number: Integer, lines: String) -> [Entry]
-    = [...wait(12), ...say(lines), mov(DL, number), call("disk")]
+    = [...wait(6), ...say(lines), mov(DL, number), call("disk")]
 end
 
 compiled do
@@ -105,7 +105,7 @@ compiled do
     ...draw("biscuit", 80 * 8 + 1, Art.biscuit)
     ...draw("badge", 80 * 8 + 60, Art.badge)
     ...say("title")
-    ...wait(18)
+    ...wait(6)
 
     # Count the memory: what is above the first megabyte, and that.
     ...say("memory")
@@ -116,7 +116,7 @@ compiled do
     xor(EDI, EDI)
   label("count")
     mov(EAX, EBP)
-    shr(EAX, 6)
+    shr(EAX, 5)
     add(EDI, EAX)
     mov(DX, 10 * 256 + 20)
     mov(AH, 2)
@@ -139,9 +139,9 @@ compiled do
     ...floppy(1, "drive b")
     ...disk(0x80, "drive c")
     ...disk(0x81, "drive d")
-    ...wait(12)
+    ...wait(6)
     ...say("ready")
-    ...wait(45)
+    ...wait(30)
 
     # The keys that skipped it are not for the system.
   label("drain")
