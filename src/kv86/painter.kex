@@ -35,17 +35,7 @@ private do
     BEAM.gl.pixelStorei(3317, 1)
     BEAM.gl.texParameteri(TEXTURE, 10241, LINEAR)
     BEAM.gl.texParameteri(TEXTURE, 10240, NEAREST)
-    BEAM.gl.texImage2D(
-      TEXTURE,
-      0,
-      RGB,
-      image.width,
-      image.height,
-      0,
-      RGB,
-      BYTES,
-      image.pixels
-    )
+    BEAM.gl.texImage2D(TEXTURE, 0, RGB, image.width, image.height, 0, RGB, BYTES, image.pixels)
     BEAM.gl.begin(QUADS)
     [
       (0.0, 1.0, -1.0, -1.0), (1.0, 1.0, 1.0, -1.0), (1.0, 0.0, 1.0, 1.0), (0.0, 0.0, -1.0, 1.0)

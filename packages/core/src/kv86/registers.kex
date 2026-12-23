@@ -15,9 +15,7 @@ make Machine do
   setReg :> Integer -> Integer -> Integer -> Void
   foul setReg(32, index, value) = this.poke(Slot.REG + index, value)
   foul setReg(16, index, value) do
-    this.poke(
-      Slot.REG + index, Bits.or(Bits.and(this.peek(Slot.REG + index), 0xFFFF0000), value)
-    )
+    this.poke(Slot.REG + index, Bits.or(Bits.and(this.peek(Slot.REG + index), 0xFFFF0000), value))
   end
   foul setReg(_, index, value)  = this.setReg8(index, value)
 

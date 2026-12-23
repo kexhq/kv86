@@ -42,9 +42,11 @@ make Machine do
     elif this.many?
       let table = (0..255).map { |i| this.peek(Slot.VGA_DAC + i) }
       useColours(table)
-      this.pixels(shape, 4) { |planes| [0, 8, 16, 24].map { |shift| table.at(Bits.and(
-        Bits.shiftRight(planes, shift), 255
-      )).or(0) } }
+      this.pixels(shape, 4) do |planes|
+        [0, 8, 16, 24].map do |shift|
+          table.at(Bits.and(Bits.shiftRight(planes, shift), 255)).or(0)
+        end
+      end
     else
       let table = this.colours
       useColours(table)
@@ -241,9 +243,8 @@ private do
 
   let planar(planes: Integer, enabled: Integer, table: [Integer]) -> [Integer] do
     [7, 6, 5, 4, 3, 2, 1, 0].map do |x|
-      let index = bit(
-        planes, x
-      ) + bit(planes, x + 8) * 2 + bit(planes, x + 16) * 4 + bit(planes, x + 24) * 8
+      let low = bit(planes, x) + bit(planes, x + 8) * 2
+      let index = low + bit(planes, x + 16) * 4 + bit(planes, x + 24) * 8
       table.at(Bits.and(index, enabled)).or(0)
     end
   end

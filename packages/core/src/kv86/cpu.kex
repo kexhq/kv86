@@ -206,8 +206,11 @@ make Machine do
       this.deliverFault(vector, code)
     end
     foul recover((:reset, _)) = Reset
-    # Not the guest's doing: a defect in the emulator.
-    foul recover(error) do
+    foul recover(error)       = this.crash(error)
+
+    # Not a fault of the program in the machine, but a defect in the emulator:
+    # shows where it was, and lets the error go on to end this process.
+    foul crash(error: Any) -> Outcome do
       IO.printError(this.registersText)
       BEAM.erlang.error(error)
     end
@@ -231,7 +234,7 @@ make Machine do
             this.deliverFault(8, 0)
           end
         end
-        _ => BEAM.erlang.error(error)
+        _ => this.crash(error)
       end
     end
   end
@@ -239,6 +242,8 @@ end
 
 # Drops every decoded block: the process is about to run another machine.
 foul forgetBlocks -> Void do
+  # The process dictionary has other things too, but only blocks and the lists
+  # that +KV86.Memory+ keeps of them have a number for a key.
   let keys: [Any] = BEAM.erlang.get_keys()
   keys.each do |key|
     match key do

@@ -517,8 +517,8 @@ make Machine do
             this.writeVideo(0xA0000 + start + x, bit(bits, 7 - x) == 1 then colour else 0)
           end
         elif number >= 0x0D
-          let cell = Slot.VRAM + page * this.data(16, 0x4C
-          ) + (row * height + line) * this.data(16, 0x4A) + column
+          let start = Slot.VRAM + page * this.data(16, 0x4C)
+          let cell = start + (row * height + line) * this.data(16, 0x4A) + column
           let shape = bits * 0x01010101
           let ink = Bits.and(shape, planesOf(Bits.and(colour, 15)))
           this.poke(cell, any?(colour, 0x80) then Bits.xor(this.peek(cell), ink) else ink)
@@ -656,12 +656,8 @@ make Machine do
         let mask = Bits.shiftRight(0x80, Bits.and(x, 7)) * 0x01010101
         let ink = Bits.and(planesOf(Bits.and(colour, 15)), mask)
         let old = this.peek(cell)
-        this.poke(
-          cell,
-          any?(
-            colour, 0x80
-          ) then Bits.xor(old, ink) else Bits.or(Bits.and(old, Bits.xor(mask, 0xFFFFFFFF)), ink)
-        )
+        let kept = any?(colour, 0x80) then old else Bits.and(old, Bits.xor(mask, 0xFFFFFFFF))
+        this.poke(cell, Bits.xor(kept, ink))
       end
     end
 
@@ -727,10 +723,9 @@ make Machine do
         0x17 => do
           repeat(cx.min(256)) do |i|
             let colour = this.peek(Slot.VGA_DAC + Bits.and(this.reg(16, 3) + i, 0xFF))
-            numbered([16, 8, 0]) { |shift, part| this.wr(u, 8, at + i * 3 + part, Bits.and(
-              Bits.shiftRight(colour, shift), 0xFF
-            )
-            ) }
+            numbered([16, 8, 0]) do |shift, part|
+              this.wr(u, 8, at + i * 3 + part, Bits.and(Bits.shiftRight(colour, shift), 0xFF))
+            end
           end
         end
         _ => ()

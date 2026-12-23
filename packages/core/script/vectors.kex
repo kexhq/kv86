@@ -78,9 +78,8 @@ let ram(data: Any) -> [(Integer, Integer)] do
     []
   else
     let count = word(data, 0)
-    count == 0 then [] else (0..count - 1).map { |i| (word(
-      data, 4 + i * 5
-    ), BEAM.binary.at(data, 8 + i * 5)) }
+    return [] if count == 0
+    (0..count - 1).map { |i| (word(data, 4 + i * 5), BEAM.binary.at(data, 8 + i * 5)) }
   end
 end
 
@@ -142,12 +141,12 @@ foul differences(
     differs == 0 then [] else ["${name} ${Cpu.hex(got)}, not ${Cpu.hex(wanted(index))}"]
   end
   let names = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"]
-  let inGeneral = generalRows.map { |(from, index)| check(
-    names.at(index).or(""), from, m.reg(32, index), 0xFFFFFFFF
-  ) }.flatten
-  let inSegments = segments.map { |(from, index)| check(
-    "segment ${index}", from, m.peek(Slot.SELECTOR + index), 0xFFFF
-  ) }.flatten
+  let inGeneral = generalRows.into do |from, index|
+    check(names.at(index).or(""), from, m.reg(32, index), 0xFFFFFFFF)
+  end
+  let inSegments = segments.into do |from, index|
+    check("segment ${index}", from, m.peek(Slot.SELECTOR + index), 0xFFFF)
+  end
   let inFlags = check("flags", 17, m.eflags, 0x7FD5)
   # The recording goes on through a HLT.
   let halted = any?(m.peek(Slot.ATTN), 4) then 0 else 1
@@ -155,12 +154,10 @@ foul differences(
   let inRam = last.ram.map do |at, value|
     let got = m.physRead(8, at)
     # Flags pushed by an exception are as undefined as the flags.
-    let bits = at == flagsAt || at == flagsAt + 1 then Bits.and(
-      Bits.shiftRight(mask(17), (at - flagsAt) * 8), 0xFF
-    ) else 0xFF
-    Bits.and(
-      Bits.xor(got, value), bits
-    ) == 0 then [] else ["[${Cpu.hex(at)}] ${Cpu.hex(got)}, not ${Cpu.hex(value)}"]
+    let shift = at == flagsAt || at == flagsAt + 1 then (at - flagsAt) * 8 else -1
+    let bits = shift < 0 then 0xFF else Bits.and(Bits.shiftRight(mask(17), shift), 0xFF)
+    let same? = Bits.and(Bits.xor(got, value), bits) == 0
+    same? then [] else ["[${Cpu.hex(at)}] ${Cpu.hex(got)}, not ${Cpu.hex(value)}"]
   end.flatten
   [...inGeneral, ...inSegments, ...inFlags, ...inPointer, ...inRam]
 end

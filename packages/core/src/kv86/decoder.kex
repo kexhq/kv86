@@ -234,8 +234,7 @@ private do
         let size = opcode == 0x69 then w else 8
         let value = Bits.and(signed(immediate(code, where.past, size), size), ones(w))
         let index = where.field
-        plain(where.past + size / 8) { |m| m.setReg(w, index, m.multiplySigned(w, from(m), value)
-        ) }
+        plain(where.past + size / 8) { |m| m.setReg(w, index, m.multiplySigned(w, from(m), value)) }
       end
       0x6C, 0x6D, 0x6E, 0x6F => stringOf(code, opcode, at)
       _ => undefined
@@ -265,9 +264,9 @@ private do
         let from = reader(code, where, w)
         plain(where.past) { |m| m.logic(w, Bits.and(from(m), m.reg(w, index))) }
       end
-      0x86, 0x87 => plain(where.past, changing(
-        code, where, w
-      ) { |m, old| m.exchange(w, index, old) })
+      0x86, 0x87 => do
+        plain(where.past, changing(code, where, w) { |m, old| m.exchange(w, index, old) })
+      end
       0x88, 0x89 => do
         let save = writer(code, where, w)
         plain(where.past) { |m| save(m, m.reg(w, index)) }
@@ -351,13 +350,13 @@ private do
         let past = at + span / 8
         let size = w / 8
         if opcode < 0xA2
-          plain(past) { |m| m.setReg(w, 0, m.rd(
-            user, w, m.linear(Slot.READ + segment, offset, size)
-          )
-          ) }
+          plain(past) do |m|
+            m.setReg(w, 0, m.rd(user, w, m.linear(Slot.READ + segment, offset, size)))
+          end
         else
-          plain(past) { |m| m.wr(user, w, m.linear(Slot.WRITE + segment, offset, size), m.reg(w, 0)
-          ) }
+          plain(past) do |m|
+            m.wr(user, w, m.linear(Slot.WRITE + segment, offset, size), m.reg(w, 0))
+          end
         end
       end
       0xA8, 0xA9 => do
@@ -480,10 +479,10 @@ private do
       0xE8 => do
         let distance = immediate(code, at, w)
         let past = at + w / 8
-        leaving(past) { |m| m.callNear(w, m.peek(Slot.EIP) + past + distance, m.peek(
-          Slot.EIP
-        ) + past
-        ) }
+        leaving(past) do |m|
+          let following = m.peek(Slot.EIP) + past
+          m.callNear(w, following + distance, following)
+        end
       end
       0xE9 => do
         let distance = immediate(code, at, w)
@@ -498,8 +497,7 @@ private do
       end
       _ => do
         let distance = signed(immediate(code, at, 8), 8)
-        leaving(at + 1) { |m| m.jumpNear(Bits.and(m.peek(Slot.EIP) + at + 1 + distance, ones(w))
-        ) }
+        leaving(at + 1) { |m| m.jumpNear(Bits.and(m.peek(Slot.EIP) + at + 1 + distance, ones(w))) }
       end
     end
   end
@@ -626,7 +624,6 @@ private do
 end
 
 make Machine do
-
   private do
     foul outputNow(w: Integer, port: Integer) -> Void do
       this.checkPort(port, w / 8)

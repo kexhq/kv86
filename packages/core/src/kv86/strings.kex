@@ -79,8 +79,8 @@ make Machine do
         let si = this.reg(span, 6)
         let di = this.reg(span, 7)
         let fromRoom = source? then this.room(Slot.READ + work.from, si, span) else 4096
-        let toRoom = target? then this.room((writes? then Slot.WRITE else Slot.READ), di, span
-        ) else 4096
+        let way = writes? then Slot.WRITE else Slot.READ
+        let toRoom = target? then this.room(way, di, span) else 4096
         let fit = (fromRoom.min(toRoom) / size).min(count)
         if fit < 2
           this.element(work, span)
@@ -190,9 +190,7 @@ make Machine do
       end
     end
 
-    foul scan(
-      work: Work, dest: Integer, a: Integer, left: Integer, done: Integer
-    ) -> Integer do
+    foul scan(work: Work, dest: Integer, a: Integer, left: Integer, done: Integer) -> Integer do
       let b = this.rd(work.user, work.width, dest)
       if left == 1 || (a == b) != (work.repeat == 0xF3)
         this.subtract(work.width, a, b, 0)

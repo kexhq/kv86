@@ -232,15 +232,13 @@ make Machine do
       let limit = this.peek(Slot.LIMIT + segment)
       let data? = Bits.and(access, 8) == 0
       let last = offset + size - 1
-      let usable? = access != 0 && (write? then data? && any?(
-        access, 2
-      ) else data? || any?(access, 2))
+      let allowed? = write? then data? && any?(access, 2) else data? || any?(access, 2)
+      let usable? = access != 0 && allowed?
       if !usable?
         fault(13, 0)
       elif data? && any?(access, 4)
         let top = any?(access, 0x4000) then 0xFFFFFFFF else 0xFFFF
-        offset > limit && last <= top then low32(offset + this.peek(Slot.BASE + segment
-        )) else fault(vector, 0)
+        offset > limit && last <= top then low32(offset + this.peek(Slot.BASE + segment)) else fault(vector, 0)
       else
         last <= limit then low32(offset + this.peek(Slot.BASE + segment)) else fault(vector, 0)
       end
@@ -257,9 +255,7 @@ make Machine do
       end
     end
 
-    foul joinBytes(
-      first: Integer, split: Integer, second: Integer, rest: Integer
-    ) -> Integer do
+    foul joinBytes(first: Integer, split: Integer, second: Integer, rest: Integer) -> Integer do
       var value = 0
       var i = 0
       while i < split do
@@ -292,14 +288,12 @@ make Machine do
 
     foul walk(user: Integer, at: Integer, write: Integer) -> Integer do
       let code = Bits.shiftLeft(write, 1) + (user == 0 then 0 else 4)
-      let directoryAt = Bits.and(
-        this.peek(Slot.CR3), 0xFFFFF000
-      ) + Bits.shiftLeft(Bits.shiftRight(at, 22), 2)
+      let table = Bits.and(this.peek(Slot.CR3), 0xFFFFF000)
+      let directoryAt = table + Bits.shiftLeft(Bits.shiftRight(at, 22), 2)
       let directory = this.physRead(32, directoryAt)
       this.pageFault(at, code) if Bits.and(directory, 1) == 0
-      let entryAt = Bits.and(
-        directory, 0xFFFFF000
-      ) + Bits.shiftLeft(Bits.and(Bits.shiftRight(at, 12), 1023), 2)
+      let page = Bits.and(Bits.shiftRight(at, 12), 1023)
+      let entryAt = Bits.and(directory, 0xFFFFF000) + Bits.shiftLeft(page, 2)
       let entry = this.physRead(32, entryAt)
       this.pageFault(at, code) if Bits.and(entry, 1) == 0
       # A 386 supervisor may write any page: there is no CR0.WP.
