@@ -32,6 +32,29 @@ foul create(megabytes: Integer) -> Machine do
 end
 
 make Machine do
+  # Runs until the window closes or +enough?+ says so, which is asked between
+  # slices.
+  foul run(pace: Pace, enough?: Machine -> Bool) -> Ending do
+    this.turn(pace, Time.monotonicNanos - this.peek(Slot.CLOCK), enough?)
+  end
+
+  # ---------------------------------------------------------------------------
+  # Input: a ring that any one process may fill
+  # ---------------------------------------------------------------------------
+
+  # Presses or lets go of a key: a byte of scan code set 1.
+  foul sendScan(value: Integer) -> Void = this.enqueue(value)
+
+  # Moves the mouse, with these buttons down (1 left, 2 right, 4 middle).
+  foul sendMouse(dx: Integer, dy: Integer, buttons: Integer) -> Void do
+    let across = dx.clamp(-255, 255) + 256
+    let down = dy.clamp(-255, 255) + 256
+    this.enqueue(0x1000000 + Bits.shiftLeft(buttons, 20) + Bits.shiftLeft(across, 10) + down)
+  end
+
+  # Turns the machine off.
+  foul stop -> Void = this.poke(Slot.STOP, 1)
+
   private do
     # What the reset button does. Memory stays, and so does the time.
     foul startOver -> Void do
@@ -41,15 +64,7 @@ make Machine do
       this.powerOn
       this.installBios
     end
-  end
 
-  # Runs until the window closes or +enough?+ says so, which is asked between
-  # slices.
-  foul run(pace: Pace, enough?: Machine -> Bool) -> Ending do
-    this.turn(pace, Time.monotonicNanos - this.peek(Slot.CLOCK), enough?)
-  end
-
-  private do
     foul turn(pace: Pace, origin: Integer, enough?: Machine -> Bool) -> Ending do
       if this.peek(Slot.STOP) == 1
         Closed
@@ -89,26 +104,7 @@ make Machine do
         end
       end
     end
-  end
 
-  # ---------------------------------------------------------------------------
-  # Input: a ring that any one process may fill
-  # ---------------------------------------------------------------------------
-
-  # Presses or lets go of a key: a byte of scan code set 1.
-  foul sendScan(value: Integer) -> Void = this.enqueue(value)
-
-  # Moves the mouse, with these buttons down (1 left, 2 right, 4 middle).
-  foul sendMouse(dx: Integer, dy: Integer, buttons: Integer) -> Void do
-    let across = dx.clamp(-255, 255) + 256
-    let down = dy.clamp(-255, 255) + 256
-    this.enqueue(0x1000000 + Bits.shiftLeft(buttons, 20) + Bits.shiftLeft(across, 10) + down)
-  end
-
-  # Turns the machine off.
-  foul stop -> Void = this.poke(Slot.STOP, 1)
-
-  private do
     foul enqueue(event: Integer) -> Void do
       let tail = this.peek(Slot.INPUT_TAIL)
       let grown = Bits.and(tail + 1, 511)

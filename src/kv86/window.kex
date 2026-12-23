@@ -16,11 +16,6 @@ using KV86.Painter
 using KV86.Pointer
 using KV86.Machine, only: [sendScan, sendMouse, stop]
 
-private do
-  let BLANK_CURSOR = 26
-  let ARROW_CURSOR = 1
-end
-
 record Window do
   env       : Any                              # wx's, from the process that started it
   frame     : Any
@@ -32,34 +27,14 @@ record Window do
   held      : [Integer] = []                   # keys the machine thinks are down
 end
 
-foul hostKey -> String do
-  System.macOS? then "Right Command or Right Control" else "Right Control"
-end
-
 private do
+  let BLANK_CURSOR = 26
+  let ARROW_CURSOR = 1
+
   # The title says how to get in, and once in, how to get out.
   let freeTitle = "kv86: Click inside to grab the mouse pointer"
   foul capturedTitle -> String = "kv86: press ${hostKey} to release the mouse"
-end
 
-# Opens a window on +machine+.
-foul open(machine: Machine) -> Server<Window> do
-  let wx = BEAM.wx.new()
-  let frame = BEAM.wxFrame.new(wx, -1, freeTitle, [(:size, (960, 740))])
-  # Colours of red, green and blue, and two buffers.
-  let canvas = BEAM.wxGLCanvas.new(frame, [(:attribList, [1, 4, 0]), (:style, 262144)])
-  BEAM.wxFrame.show(frame)
-  let context = BEAM.wxGLContext.new(canvas)
-  let painter = Process.spawn(Painter {
-    env: BEAM.wx.get_env(), canvas: canvas, context: context, machine: machine
-  })
-  Process.spawn(Window {
-    env: BEAM.wx.get_env(), frame: frame, canvas: canvas,
-    painter: painter, machine: machine
-  })
-end
-
-private do
   foul onEvent(widget: Any, kind: Atom, handler: (Any, Any) -> Void) -> Void do
     BEAM.wxEvtHandler.connect(widget, kind, [(:callback, handler)])
     ()
@@ -68,14 +43,11 @@ private do
   # The key of an event, and whether it is the host key. wx has one code for
   # both of a pair, so that takes the system's own: from macOS, X11 and
   # Windows, which marks the right one with a flag.
-  let keyOf(event: Any) -> (Integer, Bool) do
-    match event do
-      (:wx, _, _, _, (:wxKey, _, _, _, code, _, _, _, _, _, raw, flags)) => do
-        (code, hostKey?(code, raw, flags))
-      end
-      _ => (0, false)
-    end
+  keyOf : Any -> (Integer, Bool)
+  let keyOf((:wx, _, _, _, (:wxKey, _, _, _, code, _, _, _, _, _, raw, flags))) do
+    (code, hostKey?(code, raw, flags))
   end
+  let keyOf(_) = (0, false)
 
   let hostKey?(code: Integer, raw: Integer, flags: Integer) -> Bool do
     let mac? = (code == 308 && raw == 54) || (code == 396 && raw == 62)
@@ -83,20 +55,15 @@ private do
     mac? || windows? || (code == 308 && raw == 0xFFE4)
   end
 
-  let placeOf(event: Any) -> (Integer, Integer) do
-    match event do
-      (:wx, _, _, _, (:wxMouse, _, x, y, _, _, _, _, _, _, _, _, _, _)) => (x, y)
-      _ => (0, 0)
-    end
-  end
+  placeOf : Any -> (Integer, Integer)
+  let placeOf((:wx, _, _, _, (:wxMouse, _, x, y, _, _, _, _, _, _, _, _, _, _))) = (x, y)
+  let placeOf(_) = (0, 0)
 
   foul showPointer(window: Window, kind: Integer) -> Void do
     BEAM.wxWindow.setCursor(window.canvas, BEAM.wxCursor.new(kind))
     ()
   end
-end
 
-private do
   # Hands the mouse to the machine.
   foul capture(window: Window, place: (Integer, Integer)) -> Pointer do
     let size: (Integer, Integer) = BEAM.wxWindow.getClientSize(window.canvas)
@@ -117,6 +84,27 @@ private do
       ()
     end
   end
+end
+
+foul hostKey -> String do
+  System.macOS? then "Right Command or Right Control" else "Right Control"
+end
+
+# Opens a window on +machine+.
+foul open(machine: Machine) -> Server<Window> do
+  let wx = BEAM.wx.new()
+  let frame = BEAM.wxFrame.new(wx, -1, freeTitle, [(:size, (960, 740))])
+  # Colours of red, green and blue, and two buffers.
+  let canvas = BEAM.wxGLCanvas.new(frame, [(:attribList, [1, 4, 0]), (:style, 262144)])
+  BEAM.wxFrame.show(frame)
+  let context = BEAM.wxGLContext.new(canvas)
+  let painter = Process.spawn(Painter {
+    env: BEAM.wx.get_env(), canvas: canvas, context: context, machine: machine
+  })
+  Process.spawn(Window {
+    env: BEAM.wx.get_env(), frame: frame, canvas: canvas,
+    painter: painter, machine: machine
+  })
 end
 
 serving Window do

@@ -65,14 +65,7 @@ make Machine do
       this.poke(Slot.VGA_FLIP, 0) if cell == Slot.VGA_INDEX + 3
     end
   end
-end
 
-foul waiting? -> Bool = !pending.empty?
-
-# Leaves +steps+ to the ROM.
-foul leave(steps: [Step]) -> Void = keep([...pending, ...steps])
-
-make Machine do
   # Gives the ROM its next step: its operands in registers, and what to do in
   # the flags. Carry ends, zero reads, sign copies, parity fills, none writes.
   foul nextStep -> Void do
@@ -86,33 +79,35 @@ make Machine do
   end
 
   private do
-    foul ready(step: Step) -> Integer do
-      match step do
-        Write(port, value) => do
-          this.setReg(16, 2, port)
-          this.setReg(8, 0, Bits.and(value, 0xFF))
-          0
-        end
-        Read(port) => do
-          this.setReg(16, 2, port)
-          0x40
-        end
-        Fill(segment, words, value) => do
-          this.setReal(0, segment)
-          this.setReg(16, 7, 0)
-          this.setReg(16, 1, words)
-          this.setReg(16, 0, value)
-          0x04
-        end
-        Copy(segment, from, place, bytes) => do
-          this.setReal(3, segment)
-          this.setReal(0, 0xA000)
-          this.setReg(16, 6, from)
-          this.setReg(16, 7, place)
-          this.setReg(16, 1, bytes)
-          0x80
-        end
-      end
+    ready :> Step -> Integer
+    foul ready(Write(port, value)) do
+      this.setReg(16, 2, port)
+      this.setReg(8, 0, Bits.and(value, 0xFF))
+      0
+    end
+    foul ready(Read(port)) do
+      this.setReg(16, 2, port)
+      0x40
+    end
+    foul ready(Fill(segment, words, value)) do
+      this.setReal(0, segment)
+      this.setReg(16, 7, 0)
+      this.setReg(16, 1, words)
+      this.setReg(16, 0, value)
+      0x04
+    end
+    foul ready(Copy(segment, from, place, bytes)) do
+      this.setReal(3, segment)
+      this.setReal(0, 0xA000)
+      this.setReg(16, 6, from)
+      this.setReg(16, 7, place)
+      this.setReg(16, 1, bytes)
+      0x80
     end
   end
 end
+
+foul waiting? -> Bool = !pending.empty?
+
+# Leaves +steps+ to the ROM.
+foul leave(steps: [Step]) -> Void = keep([...pending, ...steps])

@@ -514,18 +514,7 @@ private do
   foul output(w: Integer, past: Integer, port: Machine -> Integer) -> Step do
     Step { kind: Stopping, length: past, run: { |m| m.outputNow(w, port(m)) } }
   end
-end
 
-make Machine do
-  private do
-    foul outputNow(w: Integer, port: Integer) -> Void do
-      this.checkPort(port, w / 8)
-      this.portOut(w, port, this.reg(w, 0))
-    end
-  end
-end
-
-private do
   # LOOPNE, LOOPE, LOOP and JCXZ.
   foul looping(code: Code, opcode: Integer, at: Integer) -> Step do
     let w = width(code)
@@ -624,13 +613,23 @@ private do
     leaving(past) do |m|
       let at = from(m)
       let offset = m.rd(user, w, at)
-      let selector = m.rd16(user, u32(at + w / 8))
+      let selector = m.rd16(user, low32(at + w / 8))
       let following = m.peek(Slot.EIP) + past
       if call?
         m.callFar(w, selector, offset, following)
       else
         m.jumpFar(w, selector, offset, following)
       end
+    end
+  end
+end
+
+make Machine do
+
+  private do
+    foul outputNow(w: Integer, port: Integer) -> Void do
+      this.checkPort(port, w / 8)
+      this.portOut(w, port, this.reg(w, 0))
     end
   end
 end

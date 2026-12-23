@@ -33,7 +33,7 @@ end
 foul byte(code: Code, at: Integer) -> Integer do
   # No instruction is longer than 15 bytes, or runs past its segment.
   fault(13, 0) if at >= code.room || at >= 15
-  code.m.rd8(code.user, u32(code.start + at))
+  code.m.rd8(code.user, low32(code.start + at))
 end
 
 foul immediate(code: Code, at: Integer, width: Integer) -> Integer do
@@ -101,7 +101,7 @@ private do
     let displacement = size == 0 then 0 else signed(immediate(code, rest, size), size)
     let segment = (base == 4 || base == 5) && !absolute? then 2 else 3
     let offset = if sib < 0
-      absolute? then fixed(u32(displacement)) else based(base, displacement, 0xFFFFFFFF)
+      absolute? then fixed(low32(displacement)) else based(base, displacement, 0xFFFFFFFF)
     else
       scaled(
         absolute? then -1 else base,
@@ -142,14 +142,18 @@ private do
     let b = Slot.REG + index
     if index == 4
       # No index: a 386 scales the base instead, which Intel leaves out.
-      base < 0 then { |_| u32(displacement) } else { |m| u32(Bits.shiftLeft(
+      base < 0 then { |_| low32(displacement) } else { |m| low32(Bits.shiftLeft(
         m.peek(a), scale
       ) + displacement) }
     elif base < 0
-      { |m| u32(Bits.shiftLeft(m.peek(b), scale) + displacement) }
+      { |m| low32(Bits.shiftLeft(m.peek(b), scale) + displacement) }
     else
-      { |m| u32(m.peek(a) + Bits.shiftLeft(m.peek(b), scale) + displacement) }
+      { |m| low32(m.peek(a) + Bits.shiftLeft(m.peek(b), scale) + displacement) }
     end
+  end
+
+  foul located(offset: Machine -> Integer, cell: Integer, size: Integer) -> (Machine -> Integer) do
+    { |m| m.linear(cell, offset(m), size) }
   end
 end
 
@@ -165,12 +169,6 @@ end
 # The same for writing.
 foul target(operand: Operand, width: Integer) -> (Machine -> Integer) do
   located(operand.offset, Slot.WRITE + operand.segment, width / 8)
-end
-
-private do
-  foul located(offset: Machine -> Integer, cell: Integer, size: Integer) -> (Machine -> Integer) do
-    { |m| m.linear(cell, offset(m), size) }
-  end
 end
 
 foul reader(code: Code, operand: Operand, width: Integer) -> (Machine -> Integer) do
@@ -206,6 +204,7 @@ foul writer(code: Code, operand: Operand, width: Integer) -> (Machine -> Integer
 end
 
 make Machine do
+
   private do
     foul replace(
       user: Integer, width: Integer, at: Integer, change: Machine -> Integer -> Integer

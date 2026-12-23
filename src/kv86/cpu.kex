@@ -38,23 +38,7 @@ make Machine do
     this.setSegment(1, 0xF000, 0xF0000, 0xFFFF, 0x93)
     this.poke(Slot.EIP, 0xFFF0)
   end
-end
 
-# Drops every decoded block: the process is about to run another machine.
-foul forgetBlocks -> Void do
-  let keys: [Any] = BEAM.erlang.get_keys()
-  keys.each do |key|
-    match key do
-      number: Integer => do
-        BEAM.erlang.erase(number)
-        ()
-      end
-      _ => ()
-    end
-  end
-end
-
-make Machine do
   # Runs about +count+ instructions, fewer if one faults or the processor halts.
   foul execute(count: Integer) -> Outcome do
     this.blocks(count)
@@ -69,6 +53,18 @@ make Machine do
     Ran
   rescue |error|
     this.recover(error)
+  end
+
+  # The registers in a line, for reports.
+  foul registersText -> String do
+    let names = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "eip"]
+    let general = names.mapIndexed { |name, i| "${name}=${hex(this.peek(1 + i))}" }
+    let segments = ["es", "cs", "ss", "ds", "fs", "gs"]
+      .mapIndexed { |name, i| "${name}=${hex(this.peek(Slot.SELECTOR + i))}" }
+    let rest = ["fl=${hex(this.eflags)}", "cr0=${hex(this.peek(Slot.CR0))}", "cpl=${this.peek(
+      Slot.CPL
+    )}"]
+    [...general, ...segments, ...rest].join(" ")
   end
 
   private do
@@ -124,7 +120,7 @@ make Machine do
       let exec = this.peek(Slot.EXEC)
       let limit = Bits.shiftRight(exec, 32)
       fault(13, 0) if eip >= limit && limit != 0x7FFFFFF
-      let at = u32(eip + exec)
+      let at = low32(eip + exec)
       let user = Bits.shiftLeft(Bits.and(mode, 4), 19)
       let page = this.peek(Bits.shiftRight(at, 12) + user + Slot.TLB_READ)
       if page != 0
@@ -168,7 +164,7 @@ make Machine do
         let left = room < 0 then 15 else room - offset
         let code = Code {
           m: this, user: Bits.shiftLeft(Bits.and(mode, 4), 19),
-          start: u32(at + offset), room: left,
+          start: low32(at + offset), room: left,
           wide?: wide?, far?: wide?
         }
         let found = instruction(code)
@@ -192,7 +188,7 @@ make Machine do
       let exec = this.peek(Slot.EXEC)
       let limit = Bits.shiftRight(exec, 32)
       fault(13, 0) if eip >= limit && limit != 0x7FFFFFF
-      let (steps, _, _) = this.gathered(u32(eip + exec), this.peek(Slot.MODE), limit - eip, 0, 1)
+      let (steps, _, _) = this.gathered(low32(eip + exec), this.peek(Slot.MODE), limit - eip, 0, 1)
       this.poke(Slot.STEPS, this.peek(Slot.STEPS) + 1)
       this.perform(steps, eip)
     end
@@ -200,19 +196,16 @@ make Machine do
     # ---------------------------------------------------------------------------
     # Exceptions
     # ---------------------------------------------------------------------------
-    foul recover(error: Any) -> Outcome do
-      match error do
-        (:fault, vector, code) => do
-          this.restore
-          this.deliverFault(vector, code)
-        end
-        (:reset, _) => Reset
-        # Not the guest's doing: a defect in the emulator.
-        _ => do
-          IO.printError(this.registersText)
-          BEAM.erlang.error(error)
-        end
-      end
+    recover :> Any -> Outcome
+    foul recover((:fault, vector, code)) do
+      this.restore
+      this.deliverFault(vector, code)
+    end
+    foul recover((:reset, _)) = Reset
+    # Not the guest's doing: a defect in the emulator.
+    foul recover(error) do
+      IO.printError(this.registersText)
+      BEAM.erlang.error(error)
     end
 
     # Enters the handler of an exception. If that fails too it is a double
@@ -238,17 +231,19 @@ make Machine do
       end
     end
   end
+end
 
-  # The registers in a line, for reports.
-  foul registersText -> String do
-    let names = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "eip"]
-    let general = names.mapIndexed { |name, i| "${name}=${hex(this.peek(1 + i))}" }
-    let segments = ["es", "cs", "ss", "ds", "fs", "gs"]
-      .mapIndexed { |name, i| "${name}=${hex(this.peek(Slot.SELECTOR + i))}" }
-    let rest = ["fl=${hex(this.eflags)}", "cr0=${hex(this.peek(Slot.CR0))}", "cpl=${this.peek(
-      Slot.CPL
-    )}"]
-    [...general, ...segments, ...rest].join(" ")
+# Drops every decoded block: the process is about to run another machine.
+foul forgetBlocks -> Void do
+  let keys: [Any] = BEAM.erlang.get_keys()
+  keys.each do |key|
+    match key do
+      number: Integer => do
+        BEAM.erlang.erase(number)
+        ()
+      end
+      _ => ()
+    end
   end
 end
 

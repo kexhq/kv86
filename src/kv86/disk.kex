@@ -21,6 +21,46 @@ type DiskError = CannotOpen(String)
 
 private do
   let CHUNK = 65536
+
+  foul chunk(drive: Drive, index: Integer) -> Binary do
+    match BEAM.erlang.get((:chunk, drive.number, index)) do
+      # Inside a tuple: on its own a Binary goes to Erlang as raw bytes, and
+      # would come back as them.
+      (:kept, data) => data
+      _             => do
+        let found = drive.image.chunk(index).or(Binary.empty)
+        BEAM.erlang.put((:chunk, drive.number, index), (:kept, found))
+        found
+      end
+    end
+  end
+
+  floppy : Integer -> (Integer, Integer, Integer)
+  let floppy(320)  = (40, 1, 8)
+  let floppy(360)  = (40, 1, 9)
+  let floppy(640)  = (40, 2, 8)
+  let floppy(720)  = (40, 2, 9)
+  let floppy(1440) = (80, 2, 9)
+  let floppy(2400) = (80, 2, 15)
+  let floppy(5760) = (80, 2, 36)
+  let floppy(_)    = (80, 2, 18)
+
+  # The geometry the disk was partitioned with, which shows in where its
+  # partitions end, or else the usual one for its size.
+  foul fixed(drive: Drive) -> (Integer, Integer, Integer) do
+    let table = read(drive, 0)
+    let byte = { |at| table.get(at, 0) }
+    let used = [446, 462, 478, 494].filter { |at| byte(at + 4) != 0 }
+    let ends = used.map { |at| (byte(at + 5) + 1, Bits.and(byte(at + 6), 63)) }
+    let found = ends.find { |heads, track| heads > 1 && track > 0 }
+    let (heads, track) = found.or(usual(drive.sectors))
+    ((drive.sectors / (heads * track)).min(1024), heads, track)
+  end
+
+  let usual(sectors: Integer) -> (Integer, Integer) do
+    let heads = [16, 32, 64, 128].find { |count| sectors / (count * 63) <= 1024 }
+    (heads.or(255), 63)
+  end
 end
 
 # The file behind a drive. With +scratch?+ it never changes: what the machine
@@ -118,49 +158,4 @@ foul write(drive: Drive, at: Integer, data: Binary) -> Void do
   let changed = old.take(start) + data + old.drop(start + 512)
   BEAM.erlang.put((:chunk, drive.number, index), (:kept, changed))
   drive.image.save(offset, data)
-end
-
-private do
-  foul chunk(drive: Drive, index: Integer) -> Binary do
-    match BEAM.erlang.get((:chunk, drive.number, index)) do
-      # Inside a tuple: on its own a Binary goes to Erlang as raw bytes, and
-      # would come back as them.
-      (:kept, data) => data
-      _             => do
-        let found = drive.image.chunk(index).or(Binary.empty)
-        BEAM.erlang.put((:chunk, drive.number, index), (:kept, found))
-        found
-      end
-    end
-  end
-
-  let floppy(sectors: Integer) -> (Integer, Integer, Integer) do
-    match sectors do
-      320  => (40, 1, 8)
-      360  => (40, 1, 9)
-      640  => (40, 2, 8)
-      720  => (40, 2, 9)
-      1440 => (80, 2, 9)
-      2400 => (80, 2, 15)
-      5760 => (80, 2, 36)
-      _    => (80, 2, 18)
-    end
-  end
-
-  # The geometry the disk was partitioned with, which shows in where its
-  # partitions end, or else the usual one for its size.
-  foul fixed(drive: Drive) -> (Integer, Integer, Integer) do
-    let table = read(drive, 0)
-    let byte = { |at| table.get(at, 0) }
-    let used = [446, 462, 478, 494].filter { |at| byte(at + 4) != 0 }
-    let ends = used.map { |at| (byte(at + 5) + 1, Bits.and(byte(at + 6), 63)) }
-    let found = ends.find { |heads, track| heads > 1 && track > 0 }
-    let (heads, track) = found.or(usual(drive.sectors))
-    ((drive.sectors / (heads * track)).min(1024), heads, track)
-  end
-
-  let usual(sectors: Integer) -> (Integer, Integer) do
-    let heads = [16, 32, 64, 128].find { |count| sectors / (count * 63) <= 1024 }
-    (heads.or(255), 63)
-  end
 end

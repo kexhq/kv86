@@ -34,56 +34,6 @@ let HALTED     = 0x90F0
 # ---------------------------------------------------------------------------
 
 make Machine do
-  private do
-    foul burn(at: Integer, bytes: [Integer]) -> Void do
-      numbered(bytes) { |value, i| this.store(8, 0xF0000 + at + i, value) }
-    end
-  end
-end
-
-private do
-  # The code for an interrupt, unless a plain IRET will do.
-  let stub(vector: Integer) -> [Integer] do
-    match vector do
-      # Count the tick, let programs know, end the interrupt.
-      0x08 => [0x0F, 0x3F, 0x08, 0xCD, 0x1C, 0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
-      # Read the key, take note of it, end the interrupt.
-      0x09 => [0x50, 0xE4, 0x60, 0x0F, 0x3F, 0x09, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
-      0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F => [0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
-      0x70, 0x71, 0x72, 0x73, 0x75, 0x76, 0x77 => [
-        0x50, 0xB0, 0x20, 0xE6, 0xA0, 0xE6, 0x20, 0x58, 0xCF
-      ]
-      0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x17, 0x18, 0x19, 0x1A => [0x0F, 0x3F, vector, 0xCF]
-      _    => [0xCF]
-    end
-  end
-
-  # STI, then ask; after an answer IRET, else HLT and ask again.
-  let keyWait -> [Byte] = [0xFB, 0x0F, 0x3F, 0x16, 0xCF, 0xF4, 0xEB, 0xF9]
-
-  # Takes the steps a video service left behind; see KV86.Adapter.nextStep.
-  let replay -> [Byte] do
-    [
-      0x60, 0x1E, 0x06, 0xFC,                  # PUSHA, PUSH DS, PUSH ES, CLD
-      0x0F, 0x3F, 0x76,                        # ask, and choose by the flags
-      0x72, 0x14, 0x74, 0x07, 0x78, 0x08, 0x7A, 0x0A,
-      0xEE, 0xEB, 0xF2,                        # OUT DX, AL
-      0xEC, 0xEB, 0xEF,                        # IN AL, DX
-      0xF3, 0xA4, 0xEB, 0xEB,                  # REP MOVSB
-      0xF3, 0xAB, 0xEB, 0xE7,                  # REP STOSW
-      0x07, 0x1F, 0x61, 0xCF
-    ]
-  end
-
-  # Read a byte from the mouse and end the interrupt. A finished packet
-  # makes service 75h call the program's handler, which returns to ADD SP, 8.
-  let mouseCode -> [Byte] do
-    [0x60, 0x1E, 0x06, 0xE4, 0x60, 0x0F, 0x3F, 0x74, 0xB0, 0x20, 0xE6, 0xA0, 0xE6, 0x20,
-     0x0F, 0x3F, 0x75, 0x83, 0xC4, 0x08, 0x07, 0x1F, 0x61, 0xCF]
-  end
-end
-
-make Machine do
   # Writes the ROM into memory.
   foul installBios -> Void do
     repeat(256) { |vector| this.burn(STUBS + vector * 16, stub(vector)) }
@@ -138,6 +88,10 @@ make Machine do
   end
 
   private do
+    foul burn(at: Integer, bytes: [Integer]) -> Void do
+      numbered(bytes) { |value, i| this.store(8, 0xF0000 + at + i, value) }
+    end
+
     # The flags a service answers with are the ones its IRET will restore.
     foul answer(flag: Integer, on?: Bool) -> Void do
       let top = Bits.and(this.peek(Slot.ESP) + 4, this.bigStack? then 0xFFFFFFFF else 0xFFFF)
@@ -265,27 +219,11 @@ make Machine do
         end
       end
     end
-  end
-end
 
-private do
-  foul system?(number: Integer) -> Bool do
-    match inserted(number) do
-      None        => false
-      Just(drive) => do
-        let sector = read(drive, 0)
-        sector.get(510, 0) == 0x55 && sector.get(511, 0) == 0xAA
-      end
-    end
-  end
-end
+    # ---------------------------------------------------------------------------
+    # The timer and the clock: interrupts 8 and 1Ah
+    # ---------------------------------------------------------------------------
 
-# ---------------------------------------------------------------------------
-# The timer and the clock: interrupts 8 and 1Ah
-# ---------------------------------------------------------------------------
-
-make Machine do
-  private do
     foul tickAway -> Void do
       let ticks = this.data(32, 0x6C) + 1
       if ticks >= 0x1800B0
@@ -295,15 +233,7 @@ make Machine do
         this.setData(32, 0x6C, ticks)
       end
     end
-  end
-end
 
-private do
-  let decimal(value: Integer) -> Integer = value / 10 * 16 + value % 10
-end
-
-make Machine do
-  private do
     foul serveClock -> Void do
       match this.reg(8, 4) do
         0 => do
@@ -331,13 +261,11 @@ make Machine do
         _ => this.carryOut(true)
       end
     end
-  end
 
-  # ---------------------------------------------------------------------------
-  # Disks: interrupt 13h
-  # ---------------------------------------------------------------------------
+    # ---------------------------------------------------------------------------
+    # Disks: interrupt 13h
+    # ---------------------------------------------------------------------------
 
-  private do
     foul serveDisk -> Void do
       let number = this.reg(8, 2)
       let service = this.reg(8, 4)
@@ -373,7 +301,7 @@ make Machine do
             this.finishDisk(number, 4, true)
           else
             this.transfer(
-              drive, service == 2, at, count, u32(this.peek(Slot.BASE) + this.reg(16, 3))
+              drive, service == 2, at, count, low32(this.peek(Slot.BASE) + this.reg(16, 3))
             )
             this.finishDisk(number, 0, false)
           end
@@ -420,7 +348,7 @@ make Machine do
         end
         0x42, 0x43 => do
           let u = this.user
-          let packet = u32(this.peek(Slot.BASE + 3) + this.reg(16, 6))
+          let packet = low32(this.peek(Slot.BASE + 3) + this.reg(16, 6))
           let count = this.rd16(u, packet + 2)
           let place = this.rd32(u, packet + 4)
           let at = this.rd32(u, packet + 8)
@@ -439,7 +367,7 @@ make Machine do
         end
         0x48 => do
           let u = this.user
-          let table = u32(this.peek(Slot.BASE + 3) + this.reg(16, 6))
+          let table = low32(this.peek(Slot.BASE + 3) + this.reg(16, 6))
           this.wr(u, 16, table, 26)
           this.wr(u, 16, table + 2, 2)
           [
@@ -453,31 +381,16 @@ make Machine do
         _ => this.finishDisk(number, 1, true)
       end
     end
-  end
-end
 
-private do
-  let floppyKind(drive: Drive) -> Integer do
-    match drive.track do
-      15 => 2
-      18 => 4
-      36 => 6
-      _  => drive.cylinders == 80 then 3 else 1
-    end
-  end
-end
-
-make Machine do
-  private do
     foul transfer(
       drive: Drive, reading?: Bool, at: Integer, count: Integer, place: Integer
     ) -> Void do
       let u = this.user
       repeat(count) do |i|
         if reading?
-          this.copyIn(u, u32(place + i * 512), Disk.read(drive, at + i))
+          this.copyIn(u, low32(place + i * 512), Disk.read(drive, at + i))
         else
-          Disk.write(drive, at + i, this.copyOut(u, u32(place + i * 512), 512))
+          Disk.write(drive, at + i, this.copyOut(u, low32(place + i * 512), 512))
         end
       end
     end
@@ -487,31 +400,26 @@ make Machine do
       this.storeBytes(u, place, sector.bytes)
     end
 
-    foul storeBytes(u: Integer, place: Integer, bytes: [Byte]) -> Void do
-      match bytes do
-        [a, b, c, d | rest] => do
-          this.wr(
-            u,
-            32,
-            u32(place),
-            a + Bits.shiftLeft(b, 8) + Bits.shiftLeft(c, 16) + Bits.shiftLeft(d, 24)
-          )
-          this.storeBytes(u, place + 4, rest)
-        end
-        _ => ()
-      end
+    storeBytes :> Integer -> Integer -> [Byte] -> Void
+    foul storeBytes(u, place, [a, b, c, d | rest]) do
+      this.wr(
+        u,
+        32,
+        low32(place),
+        a + Bits.shiftLeft(b, 8) + Bits.shiftLeft(c, 16) + Bits.shiftLeft(d, 24)
+      )
+      this.storeBytes(u, place + 4, rest)
     end
+    foul storeBytes(_, _, _) = ()
 
     foul copyOut(u: Integer, place: Integer, size: Integer) -> Binary do
-      Binary.fromBytes((0..size - 1).map { |i| this.rd8(u, u32(place + i)).to(Byte).or(0) })
+      Binary.fromBytes((0..size - 1).map { |i| this.rd8(u, low32(place + i)).to(Byte).or(0) })
     end
-  end
 
-  # ---------------------------------------------------------------------------
-  # The system: interrupt 15h
-  # ---------------------------------------------------------------------------
+    # ---------------------------------------------------------------------------
+    # The system: interrupt 15h
+    # ---------------------------------------------------------------------------
 
-  private do
     foul extendedKilobytes -> Integer = this.peek(Slot.RAM_TOP) / 1024 - 1024
 
     foul serveSystem -> Void do
@@ -577,7 +485,7 @@ make Machine do
     # Copies CX words between the segments of a descriptor table at ES:SI.
     foul moveBlock -> Void do
       let u = this.user
-      let table = u32(this.peek(Slot.BASE) + this.reg(16, 6))
+      let table = low32(this.peek(Slot.BASE) + this.reg(16, 6))
       let from = this.descriptorBase(u, table + 0x10)
       let into = this.descriptorBase(u, table + 0x18)
       repeat(this.reg(16, 1)) do |i|
@@ -587,13 +495,11 @@ make Machine do
       this.setReg(8, 4, 0)
       this.carryOut(false)
     end
-  end
 
-  # ---------------------------------------------------------------------------
-  # The keyboard: interrupts 9 and 16h
-  # ---------------------------------------------------------------------------
+    # ---------------------------------------------------------------------------
+    # The keyboard: interrupts 9 and 16h
+    # ---------------------------------------------------------------------------
 
-  private do
     # Follows the shift keys, and puts what a key types in the buffer.
     foul keyArrived(scan: Integer) -> Void do
       let shifts = this.data(8, 0x17)
@@ -664,13 +570,11 @@ make Machine do
     foul plainKey(key: Integer) -> Integer do
       this.reg(8, 4) < 0x10 && Bits.and(key, 0xFF) == 0xE0 then Bits.and(key, 0xFF00) else key
     end
-  end
 
-  # ---------------------------------------------------------------------------
-  # The mouse: interrupt 15h, C2h, and the bytes of interrupt 74h
-  # ---------------------------------------------------------------------------
+    # ---------------------------------------------------------------------------
+    # The mouse: interrupt 15h, C2h, and the bytes of interrupt 74h
+    # ---------------------------------------------------------------------------
 
-  private do
     # A byte or word of the EBDA: 22h the handler, 26h how many bytes of a
     # packet have come, 27h the packet size and whether there is a handler,
     # 28h the packet.
@@ -744,6 +648,69 @@ make Machine do
       else
         this.poke(Slot.EIP, following + 3)
       end
+    end
+  end
+end
+
+private do
+  # The code for an interrupt, unless a plain IRET will do.
+  let stub(vector: Integer) -> [Integer] do
+    match vector do
+      # Count the tick, let programs know, end the interrupt.
+      0x08 => [0x0F, 0x3F, 0x08, 0xCD, 0x1C, 0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
+      # Read the key, take note of it, end the interrupt.
+      0x09 => [0x50, 0xE4, 0x60, 0x0F, 0x3F, 0x09, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
+      0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F => [0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
+      0x70, 0x71, 0x72, 0x73, 0x75, 0x76, 0x77 => [
+        0x50, 0xB0, 0x20, 0xE6, 0xA0, 0xE6, 0x20, 0x58, 0xCF
+      ]
+      0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x17, 0x18, 0x19, 0x1A => [0x0F, 0x3F, vector, 0xCF]
+      _    => [0xCF]
+    end
+  end
+
+  # STI, then ask; after an answer IRET, else HLT and ask again.
+  let keyWait -> [Byte] = [0xFB, 0x0F, 0x3F, 0x16, 0xCF, 0xF4, 0xEB, 0xF9]
+
+  # Takes the steps a video service left behind; see KV86.Adapter.nextStep.
+  let replay -> [Byte] do
+    [
+      0x60, 0x1E, 0x06, 0xFC,                  # PUSHA, PUSH DS, PUSH ES, CLD
+      0x0F, 0x3F, 0x76,                        # ask, and choose by the flags
+      0x72, 0x14, 0x74, 0x07, 0x78, 0x08, 0x7A, 0x0A,
+      0xEE, 0xEB, 0xF2,                        # OUT DX, AL
+      0xEC, 0xEB, 0xEF,                        # IN AL, DX
+      0xF3, 0xA4, 0xEB, 0xEB,                  # REP MOVSB
+      0xF3, 0xAB, 0xEB, 0xE7,                  # REP STOSW
+      0x07, 0x1F, 0x61, 0xCF
+    ]
+  end
+
+  # Read a byte from the mouse and end the interrupt. A finished packet
+  # makes service 75h call the program's handler, which returns to ADD SP, 8.
+  let mouseCode -> [Byte] do
+    [0x60, 0x1E, 0x06, 0xE4, 0x60, 0x0F, 0x3F, 0x74, 0xB0, 0x20, 0xE6, 0xA0, 0xE6, 0x20,
+     0x0F, 0x3F, 0x75, 0x83, 0xC4, 0x08, 0x07, 0x1F, 0x61, 0xCF]
+  end
+
+  foul system?(number: Integer) -> Bool do
+    match inserted(number) do
+      None        => false
+      Just(drive) => do
+        let sector = read(drive, 0)
+        sector.get(510, 0) == 0x55 && sector.get(511, 0) == 0xAA
+      end
+    end
+  end
+
+  let decimal(value: Integer) -> Integer = value / 10 * 16 + value % 10
+
+  let floppyKind(drive: Drive) -> Integer do
+    match drive.track do
+      15 => 2
+      18 => 4
+      36 => 6
+      _  => drive.cylinders == 80 then 3 else 1
     end
   end
 end

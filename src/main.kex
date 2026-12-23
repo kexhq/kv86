@@ -115,9 +115,6 @@ foul runFor(m: Machine, seconds: Float) -> Void do
   ()
 end
 
-let explained(error: DiskError) -> String do
-  match error do
-    CannotOpen(path) => "cannot open ${path}"
-    NotAnImage(path) => "${path} is too small to be a disk image"
-  end
-end
+explained : DiskError -> String
+let explained(CannotOpen(path)) = "cannot open ${path}"
+let explained(NotAnImage(path)) = "${path} is too small to be a disk image"

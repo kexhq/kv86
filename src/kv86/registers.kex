@@ -6,45 +6,19 @@ using KV86.Slot
 using KV86.Memory
 
 make Machine do
-  foul reg(width: Integer, index: Integer) -> Integer do
-    match width do
-      32 => this.peek(Slot.REG + index)
-      16 => Bits.and(this.peek(Slot.REG + index), 0xFFFF)
-      _  => this.reg8(index)
-    end
-  end
+  reg :> Integer -> Integer -> Integer
+  foul reg(32, index) = this.peek(Slot.REG + index)
+  foul reg(16, index) = Bits.and(this.peek(Slot.REG + index), 0xFFFF)
+  foul reg(_, index)  = this.reg8(index)
 
-  foul setReg(width: Integer, index: Integer, value: Integer) -> Void do
-    match width do
-      32 => this.poke(Slot.REG + index, value)
-      16 => this.poke(
-        Slot.REG + index, Bits.or(Bits.and(this.peek(Slot.REG + index), 0xFFFF0000), value)
-      )
-      _  => this.setReg8(index, value)
-    end
+  setReg :> Integer -> Integer -> Integer -> Void
+  foul setReg(32, index, value) = this.poke(Slot.REG + index, value)
+  foul setReg(16, index, value) do
+    this.poke(
+      Slot.REG + index, Bits.or(Bits.and(this.peek(Slot.REG + index), 0xFFFF0000), value)
+    )
   end
-
-  private do
-    # AL, CL, DL, BL, then AH, CH, DH, BH.
-    foul reg8(index: Integer) -> Integer do
-      if index < 4
-        Bits.and(this.peek(Slot.REG + index), 0xFF)
-      else
-        Bits.and(Bits.shiftRight(this.peek(Slot.REG + index - 4), 8), 0xFF)
-      end
-    end
-
-    foul setReg8(index: Integer, value: Integer) -> Void do
-      if index < 4
-        this.poke(
-          Slot.REG + index, Bits.or(Bits.and(this.peek(Slot.REG + index), 0xFFFFFF00), value)
-        )
-      else
-        let cell = Slot.REG + index - 4
-        this.poke(cell, Bits.or(Bits.and(this.peek(cell), 0xFFFF00FF), Bits.shiftLeft(value, 8)))
-      end
-    end
-  end
+  foul setReg(_, index, value)  = this.setReg8(index, value)
 
   # ---------------------------------------------------------------------------
   # EFLAGS
@@ -108,7 +82,7 @@ make Machine do
   foul stackAt(width: Integer, offset: Integer) -> Integer do
     let mode = this.peek(Slot.MODE)
     let at = this.peek(Slot.ESP) + offset
-    let from = any?(mode, 2) then Bits.and(at, 0xFFFFFFFF) else Bits.and(at, 0xFFFF)
+    let from = any?(mode, 2) then low32(at) else Bits.and(at, 0xFFFF)
     this.rd(
       Bits.shiftLeft(Bits.and(mode, 4), 19), width, this.linear(Slot.READ + 2, from, width / 8)
     )
@@ -118,9 +92,31 @@ make Machine do
   foul release(bytes: Integer) -> Void do
     let old = this.peek(Slot.ESP)
     if this.bigStack?
-      this.poke(Slot.ESP, Bits.and(old + bytes, 0xFFFFFFFF))
+      this.poke(Slot.ESP, low32(old + bytes))
     else
       this.poke(Slot.ESP, Bits.or(Bits.and(old, 0xFFFF0000), Bits.and(old + bytes, 0xFFFF)))
+    end
+  end
+
+  private do
+    # AL, CL, DL, BL, then AH, CH, DH, BH.
+    foul reg8(index: Integer) -> Integer do
+      if index < 4
+        Bits.and(this.peek(Slot.REG + index), 0xFF)
+      else
+        Bits.and(Bits.shiftRight(this.peek(Slot.REG + index - 4), 8), 0xFF)
+      end
+    end
+
+    foul setReg8(index: Integer, value: Integer) -> Void do
+      if index < 4
+        this.poke(
+          Slot.REG + index, Bits.or(Bits.and(this.peek(Slot.REG + index), 0xFFFFFF00), value)
+        )
+      else
+        let cell = Slot.REG + index - 4
+        this.poke(cell, Bits.or(Bits.and(this.peek(cell), 0xFFFF00FF), Bits.shiftLeft(value, 8)))
+      end
     end
   end
 end

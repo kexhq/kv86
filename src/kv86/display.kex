@@ -149,21 +149,11 @@ private do
       _ => None
     end
   end
-end
 
-make Machine do
-  private do
-    foul fillRegisters(cell: Integer, values: [Integer]) -> Void do
-      numbered(values) { |value, i| this.program(cell + i, value) }
-    end
-  end
-end
+  # ---------------------------------------------------------------------------
+  # Colours
+  # ---------------------------------------------------------------------------
 
-# ---------------------------------------------------------------------------
-# Colours
-# ---------------------------------------------------------------------------
-
-private do
   # Six bits, as an EGA monitor takes them: rgbRGB, the small letters a third.
   let egaColour(index: Integer) -> Integer do
     let part = { |big, small| bit(index, big) * 42 + bit(index, small) * 21 }
@@ -199,11 +189,11 @@ private do
   end
 end
 
-# ---------------------------------------------------------------------------
-# Modes
-# ---------------------------------------------------------------------------
-
 make Machine do
+  # ---------------------------------------------------------------------------
+  # Modes
+  # ---------------------------------------------------------------------------
+
   # Switches to mode +number+; bit 7 keeps what is in video memory.
   foul setMode(number: Integer) -> Void do
     let plain = Bits.and(number, 0x7F)
@@ -222,37 +212,6 @@ make Machine do
       this.loadFont(16) if mode.text?
       this.remember(plain, mode)
       this.placeCursor(0, 0, 0)
-    end
-  end
-
-  private do
-    foul clear(mode: Mode) -> Void do
-      let blank = mode.text? then 0x0720 else 0
-      if this.virtual?
-        match Bits.and(Bits.shiftRight(mode.graphics.at(6).or(0), 2), 3) do
-          3 => leave([Fill(0xB800, 0x4000, blank)])
-          2 => leave([Fill(0xB000, 0x4000, blank)])
-          _ => leave([Fill(0xA000, 0x8000, blank)])
-        end
-      else
-        (0..0xFFFF).each { |place| this.poke(Slot.VRAM + place, blank) }
-      end
-    end
-
-    foul remember(number: Integer, mode: Mode) -> Void do
-      this.setData(8, 0x49, number)
-      this.setData(16, 0x4A, mode.columns)
-      this.setData(16, 0x4C, mode.page)
-      this.setData(16, 0x4E, 0)
-      [0, 1, 2, 3, 4, 5, 6, 7].each { |page| this.setData(16, 0x50 + page * 2, 0) }
-      this.setData(16, 0x60, 0x0D0E)
-      this.setData(8, 0x62, 0)
-      this.setData(16, 0x63, 0x3D4)
-      this.setData(8, 0x84, mode.rows - 1)
-      this.setData(16, 0x85, mode.glyph)
-      this.setData(8, 0x87, 0x60)
-      this.setData(8, 0x88, 0xF9)
-      this.setData(8, 0x89, 0x51)
     end
   end
 
@@ -287,149 +246,6 @@ make Machine do
         this.setGlyphRow(glyph + i % 8 * 2 + 1, row)
       else
         this.setGlyphRow(glyph + i % 8, row)
-      end
-    end
-  end
-end
-
-let fontRows -> [Byte] = Binary.fromHex(GLYPHS).or(Binary.empty).bytes
-
-make Machine do
-  private do
-    foul setGlyphRow(place: Integer, row: Integer) -> Void do
-      let cell = Slot.VRAM + place
-      this.poke(cell, Bits.or(Bits.and(this.peek(cell), 0xFF00FFFF), Bits.shiftLeft(row, 16)))
-    end
-
-    # Has the ROM copy glyphs to plane 2, opened for that and closed again.
-    foul copyGlyphs(
-      segment: Integer, from: Integer, count: Integer, first: Integer, height: Integer
-    ) -> Void do
-      this.program(Slot.VGA_SEQ + 2, 4)
-      this.program(Slot.VGA_SEQ + 4, 6)
-      this.program(Slot.VGA_GC + 5, 0)
-      this.program(Slot.VGA_GC + 6, 4)
-      leave((0..count - 1).map { |i| Copy(segment, from + i * height, (first + i) * 32, height) })
-      this.program(Slot.VGA_SEQ + 2, 3)
-      this.program(Slot.VGA_SEQ + 4, 2)
-      this.program(Slot.VGA_GC + 5, 0x10)
-      this.program(Slot.VGA_GC + 6, 0x0E)
-    end
-
-    # Loads a program's own glyphs from its memory.
-    foul loadGlyphs(from: Integer, count: Integer, first: Integer, height: Integer) -> Void do
-      let u = this.user
-      repeat(count * height) do |i|
-        this.setGlyphRow((first + i / height) * 32 + i % height, this.rd8(u, u32(from + i)))
-      end
-    end
-  end
-
-  # ---------------------------------------------------------------------------
-  # The cursor and characters
-  # ---------------------------------------------------------------------------
-
-  private do
-    foul placeCursor(page: Integer, row: Integer, column: Integer) -> Void do
-      this.setData(16, 0x50 + Bits.and(page, 7) * 2, Bits.or(Bits.shiftLeft(row, 8), column))
-      if page == this.data(8, 0x62)
-        let at = this.data(16, 0x4E) / 2 + row * this.data(16, 0x4A) + column
-        this.program(Slot.VGA_CRTC + 14, Bits.and(Bits.shiftRight(at, 8), 0xFF))
-        this.program(Slot.VGA_CRTC + 15, Bits.and(at, 0xFF))
-      end
-    end
-
-    foul cursor(page: Integer) -> (Integer, Integer) do
-      let at = this.data(16, 0x50 + Bits.and(page, 7) * 2)
-      (Bits.shiftRight(at, 8), Bits.and(at, 0xFF))
-    end
-
-    foul textMode? -> Bool = this.data(8, 0x49) < 4 || this.data(8, 0x49) == 7
-
-    foul cellAt(page: Integer, row: Integer, column: Integer) -> Integer do
-      0xB8000 + page * this.data(16, 0x4C) + (row * this.data(16, 0x4A) + column) * 2
-    end
-
-    # Writes a character; +colour+ -1 keeps the attribute that is there.
-    foul put(
-      page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer
-    ) -> Void do
-      if this.textMode?
-        let at = this.cellAt(page, row, column)
-        this.wr(this.user, 8, at, character)
-        this.wr(this.user, 8, at + 1, colour) if colour >= 0
-      else
-        this.draw(page, row, column, character, colour < 0 then 7 else colour)
-      end
-    end
-
-    # Draws a character in a graphics mode.
-    foul draw(
-      page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer
-    ) -> Void do
-      let height = this.data(8, 0x85)
-      let glyph = fontRows.drop(character * 8).take(8)
-      let number = this.data(8, 0x49)
-      repeat(height) do |line|
-        let bits = glyph.at(height == 8 then line else line * 8 / height).or(0)
-        if number == 0x13
-          let start = (row * height + line) * 320 + column * 8
-          (0..7).each do |x|
-            this.writeVideo(0xA0000 + start + x, bit(bits, 7 - x) == 1 then colour else 0)
-          end
-        elif number >= 0x0D
-          let cell = Slot.VRAM + page * this.data(16, 0x4C
-          ) + (row * height + line) * this.data(16, 0x4A) + column
-          let shape = bits * 0x01010101
-          let ink = Bits.and(shape, planesOf(Bits.and(colour, 15)))
-          this.poke(cell, any?(colour, 0x80) then Bits.xor(this.peek(cell), ink) else ink)
-        end
-      end
-    end
-
-    # Moves lines of a window up, or down for a negative count; 0 clears it.
-    foul scroll(
-      lines: Integer,
-      colour: Integer,
-      top: Integer,
-      left: Integer,
-      bottom: Integer,
-      right: Integer
-    ) -> Void do
-      let last = bottom.min(this.data(8, 0x84))
-      let edge = right.min(this.data(16, 0x4A) - 1)
-      let height = last - top + 1
-      let count = lines == 0 || lines.abs > height then height else lines.abs
-      let page = this.data(8, 0x62)
-      if this.textMode?
-        let u = this.user
-        repeat(height) do |i|
-          let row = lines < 0 then last - i else top + i
-          let from = lines < 0 then row - count else row + count
-          (left..edge).each do |column|
-            let value = if i < height - count
-              this.rd16(u, this.cellAt(page, from, column))
-            else
-              Bits.or(Bits.shiftLeft(colour, 8), 0x20)
-            end
-            this.wr(u, 16, this.cellAt(page, row, column), value)
-          end
-        end
-      elif this.data(8, 0x49) >= 0x0D && this.data(8, 0x49) != 0x13
-        let tall = this.data(8, 0x85)
-        let across = this.data(16, 0x4A)
-        repeat(height * tall) do |i|
-          let line = lines < 0 then (last + 1) * tall - 1 - i else top * tall + i
-          let from = lines < 0 then line - count * tall else line + count * tall
-          (left..edge).each do |column|
-            let value = if i < (height - count) * tall
-              this.peek(Slot.VRAM + from * across + column)
-            else
-              planesOf(Bits.and(colour, 15))
-            end
-            this.poke(Slot.VRAM + line * across + column, value)
-          end
-        end
       end
     end
   end
@@ -540,12 +356,180 @@ make Machine do
     end
   end
 
-  # The VESA BIOS extension, for its one mode that needs no more than a VGA's
-  # memory: 102h, 800 by 600 in 16 colours.
   private do
+    foul fillRegisters(cell: Integer, values: [Integer]) -> Void do
+      numbered(values) { |value, i| this.program(cell + i, value) }
+    end
+
+    foul clear(mode: Mode) -> Void do
+      let blank = mode.text? then 0x0720 else 0
+      if this.virtual?
+        match Bits.and(Bits.shiftRight(mode.graphics.at(6).or(0), 2), 3) do
+          3 => leave([Fill(0xB800, 0x4000, blank)])
+          2 => leave([Fill(0xB000, 0x4000, blank)])
+          _ => leave([Fill(0xA000, 0x8000, blank)])
+        end
+      else
+        (0..0xFFFF).each { |place| this.poke(Slot.VRAM + place, blank) }
+      end
+    end
+
+    foul remember(number: Integer, mode: Mode) -> Void do
+      this.setData(8, 0x49, number)
+      this.setData(16, 0x4A, mode.columns)
+      this.setData(16, 0x4C, mode.page)
+      this.setData(16, 0x4E, 0)
+      [0, 1, 2, 3, 4, 5, 6, 7].each { |page| this.setData(16, 0x50 + page * 2, 0) }
+      this.setData(16, 0x60, 0x0D0E)
+      this.setData(8, 0x62, 0)
+      this.setData(16, 0x63, 0x3D4)
+      this.setData(8, 0x84, mode.rows - 1)
+      this.setData(16, 0x85, mode.glyph)
+      this.setData(8, 0x87, 0x60)
+      this.setData(8, 0x88, 0xF9)
+      this.setData(8, 0x89, 0x51)
+    end
+
+    foul setGlyphRow(place: Integer, row: Integer) -> Void do
+      let cell = Slot.VRAM + place
+      this.poke(cell, Bits.or(Bits.and(this.peek(cell), 0xFF00FFFF), Bits.shiftLeft(row, 16)))
+    end
+
+    # Has the ROM copy glyphs to plane 2, opened for that and closed again.
+    foul copyGlyphs(
+      segment: Integer, from: Integer, count: Integer, first: Integer, height: Integer
+    ) -> Void do
+      this.program(Slot.VGA_SEQ + 2, 4)
+      this.program(Slot.VGA_SEQ + 4, 6)
+      this.program(Slot.VGA_GC + 5, 0)
+      this.program(Slot.VGA_GC + 6, 4)
+      leave((0..count - 1).map { |i| Copy(segment, from + i * height, (first + i) * 32, height) })
+      this.program(Slot.VGA_SEQ + 2, 3)
+      this.program(Slot.VGA_SEQ + 4, 2)
+      this.program(Slot.VGA_GC + 5, 0x10)
+      this.program(Slot.VGA_GC + 6, 0x0E)
+    end
+
+    # Loads a program's own glyphs from its memory.
+    foul loadGlyphs(from: Integer, count: Integer, first: Integer, height: Integer) -> Void do
+      let u = this.user
+      repeat(count * height) do |i|
+        this.setGlyphRow((first + i / height) * 32 + i % height, this.rd8(u, low32(from + i)))
+      end
+    end
+
+    # ---------------------------------------------------------------------------
+    # The cursor and characters
+    # ---------------------------------------------------------------------------
+
+    foul placeCursor(page: Integer, row: Integer, column: Integer) -> Void do
+      this.setData(16, 0x50 + Bits.and(page, 7) * 2, Bits.or(Bits.shiftLeft(row, 8), column))
+      if page == this.data(8, 0x62)
+        let at = this.data(16, 0x4E) / 2 + row * this.data(16, 0x4A) + column
+        this.program(Slot.VGA_CRTC + 14, Bits.and(Bits.shiftRight(at, 8), 0xFF))
+        this.program(Slot.VGA_CRTC + 15, Bits.and(at, 0xFF))
+      end
+    end
+
+    foul cursor(page: Integer) -> (Integer, Integer) do
+      let at = this.data(16, 0x50 + Bits.and(page, 7) * 2)
+      (Bits.shiftRight(at, 8), Bits.and(at, 0xFF))
+    end
+
+    foul textMode? -> Bool = this.data(8, 0x49) < 4 || this.data(8, 0x49) == 7
+
+    foul cellAt(page: Integer, row: Integer, column: Integer) -> Integer do
+      0xB8000 + page * this.data(16, 0x4C) + (row * this.data(16, 0x4A) + column) * 2
+    end
+
+    # Writes a character; +colour+ -1 keeps the attribute that is there.
+    foul put(
+      page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer
+    ) -> Void do
+      if this.textMode?
+        let at = this.cellAt(page, row, column)
+        this.wr(this.user, 8, at, character)
+        this.wr(this.user, 8, at + 1, colour) if colour >= 0
+      else
+        this.draw(page, row, column, character, colour < 0 then 7 else colour)
+      end
+    end
+
+    # Draws a character in a graphics mode.
+    foul draw(
+      page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer
+    ) -> Void do
+      let height = this.data(8, 0x85)
+      let glyph = fontRows.drop(character * 8).take(8)
+      let number = this.data(8, 0x49)
+      repeat(height) do |line|
+        let bits = glyph.at(height == 8 then line else line * 8 / height).or(0)
+        if number == 0x13
+          let start = (row * height + line) * 320 + column * 8
+          (0..7).each do |x|
+            this.writeVideo(0xA0000 + start + x, bit(bits, 7 - x) == 1 then colour else 0)
+          end
+        elif number >= 0x0D
+          let cell = Slot.VRAM + page * this.data(16, 0x4C
+          ) + (row * height + line) * this.data(16, 0x4A) + column
+          let shape = bits * 0x01010101
+          let ink = Bits.and(shape, planesOf(Bits.and(colour, 15)))
+          this.poke(cell, any?(colour, 0x80) then Bits.xor(this.peek(cell), ink) else ink)
+        end
+      end
+    end
+
+    # Moves lines of a window up, or down for a negative count; 0 clears it.
+    foul scroll(
+      lines: Integer,
+      colour: Integer,
+      top: Integer,
+      left: Integer,
+      bottom: Integer,
+      right: Integer
+    ) -> Void do
+      let last = bottom.min(this.data(8, 0x84))
+      let edge = right.min(this.data(16, 0x4A) - 1)
+      let height = last - top + 1
+      let count = lines == 0 || lines.abs > height then height else lines.abs
+      let page = this.data(8, 0x62)
+      if this.textMode?
+        let u = this.user
+        repeat(height) do |i|
+          let row = lines < 0 then last - i else top + i
+          let from = lines < 0 then row - count else row + count
+          (left..edge).each do |column|
+            let value = if i < height - count
+              this.rd16(u, this.cellAt(page, from, column))
+            else
+              Bits.or(Bits.shiftLeft(colour, 8), 0x20)
+            end
+            this.wr(u, 16, this.cellAt(page, row, column), value)
+          end
+        end
+      elif this.data(8, 0x49) >= 0x0D && this.data(8, 0x49) != 0x13
+        let tall = this.data(8, 0x85)
+        let across = this.data(16, 0x4A)
+        repeat(height * tall) do |i|
+          let line = lines < 0 then (last + 1) * tall - 1 - i else top * tall + i
+          let from = lines < 0 then line - count * tall else line + count * tall
+          (left..edge).each do |column|
+            let value = if i < (height - count) * tall
+              this.peek(Slot.VRAM + from * across + column)
+            else
+              planesOf(Bits.and(colour, 15))
+            end
+            this.poke(Slot.VRAM + line * across + column, value)
+          end
+        end
+      end
+    end
+
+    # The VESA BIOS extension, for its one mode that needs no more than a VGA's
+    # memory: 102h, 800 by 600 in 16 colours.
     foul serveVesa(service: Integer) -> Void do
       let bx = this.reg(16, 3)
-      let buffer = u32(this.peek(Slot.BASE) + this.reg(16, 7))
+      let buffer = low32(this.peek(Slot.BASE) + this.reg(16, 7))
       match service do
         0 => do
           this.describeAdapter(buffer)
@@ -583,7 +567,7 @@ make Machine do
 
     foul writeWords(at: Integer, words: [Integer]) -> Void do
       let u = this.user
-      numbered(words) { |word, i| this.wr(u, 16, u32(at + i * 2), word) }
+      numbered(words) { |word, i| this.wr(u, 16, low32(at + i * 2), word) }
     end
 
     foul describeAdapter(at: Integer) -> Void do
@@ -605,9 +589,7 @@ make Machine do
         800, 600, 0x1008, 0x0404, 0x0301, 0, 1
       ])
     end
-  end
 
-  private do
     foul showPage(page: Integer) -> Void do
       let start = page * this.data(16, 0x4C)
       this.setData(8, 0x62, page)
@@ -650,7 +632,7 @@ make Machine do
 
     foul palette(al: Integer, bh: Integer, bl: Integer, cx: Integer) -> Void do
       let u = this.user
-      let at = u32(this.peek(Slot.BASE) + this.reg(16, 2))
+      let at = low32(this.peek(Slot.BASE) + this.reg(16, 2))
       match al do
         0x00 => this.program(Slot.VGA_ATTR + Bits.and(bl, 31), bh)
         0x01 => this.program(Slot.VGA_ATTR + 17, bh)
@@ -714,7 +696,7 @@ make Machine do
           if this.virtual?
             this.copyGlyphs(this.peek(Slot.SELECTOR), this.reg(16, 5), cx, this.reg(16, 2), bh)
           else
-            this.loadGlyphs(u32(this.peek(Slot.BASE) + this.reg(16, 5)), cx, this.reg(16, 2), bh)
+            this.loadGlyphs(low32(this.peek(Slot.BASE) + this.reg(16, 5)), cx, this.reg(16, 2), bh)
           end
           this.setRows(bh) if al == 0x10
         end
@@ -754,7 +736,7 @@ make Machine do
     ) -> Void do
       let page = this.data(8, 0x62)
       let (oldRow, oldColumn) = this.cursor(page)
-      let from = u32(this.peek(Slot.BASE) + this.reg(16, 5))
+      let from = low32(this.peek(Slot.BASE) + this.reg(16, 5))
       let u = this.user
       let pairs? = any?(al, 2)
       this.placeCursor(page, row, column)
@@ -769,7 +751,7 @@ make Machine do
     # Function 1Bh: the state of the display, in 64 bytes.
     foul describeState -> Void do
       let u = this.user
-      let at = u32(this.peek(Slot.BASE) + this.reg(16, 7))
+      let at = low32(this.peek(Slot.BASE) + this.reg(16, 7))
       (0..15).each { |i| this.wr(u, 32, at + i * 4, 0) }
       this.wr(u, 32, at, 0xF000B800)
       (0..29).each { |i| this.wr(u, 8, at + 4 + i, this.data(8, 0x49 + i)) }
@@ -784,3 +766,5 @@ make Machine do
     end
   end
 end
+
+let fontRows -> [Byte] = Binary.fromHex(GLYPHS).or(Binary.empty).bytes

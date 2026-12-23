@@ -27,6 +27,60 @@ record Layout do
 end
 
 make Machine do
+  # ---------------------------------------------------------------------------
+  # Pixels
+  # ---------------------------------------------------------------------------
+
+  # The screen as it is now. The cursor of a text mode shows if +cursor?+,
+  # which whoever draws turns on and off to make it blink.
+  foul render(cursor?: Bool) -> Image do
+    let shape = this.layout
+    if !this.graphics?
+      this.renderText(shape, cursor?)
+    elif this.many?
+      let table = (0..255).map { |i| this.peek(Slot.VGA_DAC + i) }
+      useColours(table)
+      this.pixels(shape, 4) { |planes| [0, 8, 16, 24].map { |shift| table.at(Bits.and(
+        Bits.shiftRight(planes, shift), 255
+      )).or(0) } }
+    else
+      let table = this.colours
+      useColours(table)
+      if any?(this.peek(Slot.VGA_GC + 5), 0x20)
+        this.pixels(shape, 8) { |planes| pairs(planes, table) }
+      else
+        let enabled = Bits.and(this.peek(Slot.VGA_ATTR + 18), 15)
+        this.pixels(shape, 8) { |planes| planar(planes, enabled, table) }
+      end
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Text and files
+  # ---------------------------------------------------------------------------
+
+  # How many pixels wide the screen is now.
+  foul width -> Integer = this.layout.columns * (this.graphics? && this.many? then 4 else 8)
+
+  # The lines of a text mode, or a note of the size of a graphics mode.
+  foul text -> String do
+    let shape = this.layout
+    if this.graphics?
+      let width = shape.columns * (this.many? then 4 else 8)
+      let height = shape.folded? then shape.lines else shape.lines / shape.tall
+      "(graphics, ${width} by ${height})"
+    else
+      let rows = (0..shape.lines / shape.tall - 1).map do |row|
+        let line = (0..shape.columns - 1).map do |column|
+          let place = Bits.and(shape.start + row * shape.pitch + column * shape.stride, 0xFFFF)
+          character(Bits.and(this.peek(Slot.VRAM + place), 0xFF))
+        end
+        line.join("").trimEnd
+      end
+      rows.join("\n").trimEnd
+    end
+  end
+
   private do
     foul layout -> Layout do
       let register = { |index| this.peek(Slot.VGA_CRTC + index) }
@@ -64,85 +118,7 @@ make Machine do
         this.peek(Slot.VGA_DAC + low + Bits.and(chosen, 12) * 16)
       end
     end
-  end
-end
 
-private do
-  # A colour of 6 bits a part as three bytes.
-  let bytesOf(colour: Integer) -> Binary do
-    let parts = [16, 8, 0].map { |shift| Bits.and(Bits.shiftRight(colour, shift), 63) * 255 / 63 }
-    Binary.fromBytes(parts.map { |part| part.to(Byte).or(0) })
-  end
-
-  let joined(parts: [Binary]) -> Binary = parts.reduce(Binary.empty) { |whole, part| whole + part }
-
-  # What +work+ makes of +key+, worked out once.
-  foul known(key: Any, work: Any -> Binary) -> Binary do
-    match BEAM.erlang.get(key) do
-      # Inside a tuple, which keeps Erlang from getting the bare bytes.
-      (:kept, run) => run
-      _            => do
-        let run = work(key)
-        BEAM.erlang.put(key, (:kept, run))
-        run
-      end
-    end
-  end
-
-  # Forgets every run of pixels when the colours are not the ones they were
-  # made with, or when there are very many.
-  foul useColours(colours: [Integer]) -> Void do
-    let kept: Integer = BEAM.erlang.length(BEAM.erlang.get_keys())
-    if BEAM.erlang.get(:colours) != colours || kept > 200000
-      let keys: [Any] = BEAM.erlang.get_keys()
-      keys.each { |key| forget(key) }
-      BEAM.erlang.put(:colours, colours)
-      ()
-    end
-  end
-
-  # Whoever draws keeps things of its own in there too.
-  foul forget(key: Any) -> Void do
-    match key do
-      (:run, _) => do
-        BEAM.erlang.erase(key)
-        ()
-      end
-      _         => ()
-    end
-  end
-end
-
-# ---------------------------------------------------------------------------
-# Pixels
-# ---------------------------------------------------------------------------
-
-make Machine do
-  # The screen as it is now. The cursor of a text mode shows if +cursor?+,
-  # which whoever draws turns on and off to make it blink.
-  foul render(cursor?: Bool) -> Image do
-    let shape = this.layout
-    if !this.graphics?
-      this.renderText(shape, cursor?)
-    elif this.many?
-      let table = (0..255).map { |i| this.peek(Slot.VGA_DAC + i) }
-      useColours(table)
-      this.pixels(shape, 4) { |planes| [0, 8, 16, 24].map { |shift| table.at(Bits.and(
-        Bits.shiftRight(planes, shift), 255
-      )).or(0) } }
-    else
-      let table = this.colours
-      useColours(table)
-      if any?(this.peek(Slot.VGA_GC + 5), 0x20)
-        this.pixels(shape, 8) { |planes| pairs(planes, table) }
-      else
-        let enabled = Bits.and(this.peek(Slot.VGA_ATTR + 18), 15)
-        this.pixels(shape, 8) { |planes| planar(planes, enabled, table) }
-      end
-    end
-  end
-
-  private do
     # One line of the image for every line of memory. +decode+ makes the
     # colours that one place holds.
     foul pixels(shape: Layout, across: Integer, decode: Integer -> [Integer]) -> Image do
@@ -170,29 +146,7 @@ make Machine do
         [run | this.places(at + stride, stride, left - 1, decode)]
       end
     end
-  end
-end
 
-private do
-  let planar(planes: Integer, enabled: Integer, table: [Integer]) -> [Integer] do
-    [7, 6, 5, 4, 3, 2, 1, 0].map do |x|
-      let index = bit(
-        planes, x
-      ) + bit(planes, x + 8) * 2 + bit(planes, x + 16) * 4 + bit(planes, x + 24) * 8
-      table.at(Bits.and(index, enabled)).or(0)
-    end
-  end
-
-  # CGA's four colours: two bits a pixel, four pixels from each plane.
-  let pairs(planes: Integer, table: [Integer]) -> [Integer] do
-    [6, 4, 2, 0, 14, 12, 10, 8].map do |shift|
-      table.at(Bits.and(Bits.shiftRight(planes, shift), 3)).or(0)
-    end
-  end
-end
-
-make Machine do
-  private do
     foul renderText(shape: Layout, cursor?: Bool) -> Image do
       let table = this.colours
       useColours(table)
@@ -238,41 +192,81 @@ make Machine do
       end
     end
   end
-
-  # ---------------------------------------------------------------------------
-  # Text and files
-  # ---------------------------------------------------------------------------
-
-  # How many pixels wide the screen is now.
-  foul width -> Integer = this.layout.columns * (this.graphics? && this.many? then 4 else 8)
-
-  # The lines of a text mode, or a note of the size of a graphics mode.
-  foul text -> String do
-    let shape = this.layout
-    if this.graphics?
-      let width = shape.columns * (this.many? then 4 else 8)
-      let height = shape.folded? then shape.lines else shape.lines / shape.tall
-      "(graphics, ${width} by ${height})"
-    else
-      let rows = (0..shape.lines / shape.tall - 1).map do |row|
-        let line = (0..shape.columns - 1).map do |column|
-          let place = Bits.and(shape.start + row * shape.pitch + column * shape.stride, 0xFFFF)
-          character(Bits.and(this.peek(Slot.VRAM + place), 0xFF))
-        end
-        line.join("").trimEnd
-      end
-      rows.join("\n").trimEnd
-    end
-  end
 end
 
 private do
+  # A colour of 6 bits a part as three bytes.
+  let bytesOf(colour: Integer) -> Binary do
+    let parts = [16, 8, 0].map { |shift| Bits.and(Bits.shiftRight(colour, shift), 63) * 255 / 63 }
+    Binary.fromBytes(parts.map { |part| part.to(Byte).or(0) })
+  end
+
+  let joined(parts: [Binary]) -> Binary = parts.reduce(Binary.empty) { |whole, part| whole + part }
+
+  # What +work+ makes of +key+, worked out once.
+  foul known(key: Any, work: Any -> Binary) -> Binary do
+    match BEAM.erlang.get(key) do
+      # Inside a tuple, which keeps Erlang from getting the bare bytes.
+      (:kept, run) => run
+      _            => do
+        let run = work(key)
+        BEAM.erlang.put(key, (:kept, run))
+        run
+      end
+    end
+  end
+
+  # Forgets every run of pixels when the colours are not the ones they were
+  # made with, or when there are very many.
+  foul useColours(colours: [Integer]) -> Void do
+    let kept: Integer = BEAM.erlang.length(BEAM.erlang.get_keys())
+    if BEAM.erlang.get(:colours) != colours || kept > 200000
+      let keys: [Any] = BEAM.erlang.get_keys()
+      keys.each { |key| forget(key) }
+      BEAM.erlang.put(:colours, colours)
+      ()
+    end
+  end
+
+  # Whoever draws keeps things of its own in there too.
+  forget : Any -> Void
+  foul forget((:run, planes)) do
+    BEAM.erlang.erase((:run, planes))
+    ()
+  end
+  foul forget(_) = ()
+
+  let planar(planes: Integer, enabled: Integer, table: [Integer]) -> [Integer] do
+    [7, 6, 5, 4, 3, 2, 1, 0].map do |x|
+      let index = bit(
+        planes, x
+      ) + bit(planes, x + 8) * 2 + bit(planes, x + 16) * 4 + bit(planes, x + 24) * 8
+      table.at(Bits.and(index, enabled)).or(0)
+    end
+  end
+
+  # CGA's four colours: two bits a pixel, four pixels from each plane.
+  let pairs(planes: Integer, table: [Integer]) -> [Integer] do
+    [6, 4, 2, 0, 14, 12, 10, 8].map do |shift|
+      table.at(Bits.and(Bits.shiftRight(planes, shift), 3)).or(0)
+    end
+  end
+
   let character(code: Integer) -> String do
     if code >= 32 && code < 127
       String.fromCodepoint(code).or(" ")
     else
       code == 0 then " " else "."
     end
+  end
+
+  let number(value: Integer) -> [Integer] do
+    [24, 16, 8, 0].map { |shift| Bits.and(Bits.shiftRight(value, shift), 255) }
+  end
+
+  let chunk(name: String, content: Any) -> [Any] do
+    let sum: Integer = BEAM.erlang.crc32([name, content])
+    [number(BEAM.erlang.byte_size(content)), name, content, number(sum)]
   end
 end
 
@@ -291,15 +285,4 @@ let png(image: Image) -> Any do
     chunk("IDAT", BEAM.zlib.compress(lines)),
     chunk("IEND", "")
   ])
-end
-
-private do
-  let number(value: Integer) -> [Integer] do
-    [24, 16, 8, 0].map { |shift| Bits.and(Bits.shiftRight(value, shift), 255) }
-  end
-
-  let chunk(name: String, content: Any) -> [Any] do
-    let sum: Integer = BEAM.erlang.crc32([name, content])
-    [number(BEAM.erlang.byte_size(content)), name, content, number(sum)]
-  end
 end

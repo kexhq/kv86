@@ -19,39 +19,7 @@ private do
   let REST   = 150000000                       # of silence, before nothing is sent
   let CLOSE  = 3000000000                      # of silence, before the player is let go
   let RETRY  = 1000000000                      # between starts of a player that ended
-end
 
-record Speaker do
-  machine : Machine
-  port    : Any = :none
-  opened  : Integer = -1000000000              # the machine's time when it was
-  tone    : Integer = 0                        # the timer count of a period, or 0
-  quiet   : Integer = 0                        # when the last tone ended
-  until   : Integer = 0                        # the machine's time that has been played
-  spare   : Integer = 0                        # nanoseconds of it too short for a sample
-  phase   : Integer = 0                        # how far into a wave, in timer ticks * RATE
-end
-
-# Erlang wants the name as a list of characters.
-let player -> Any = BEAM.os.find_executable(BEAM.unicode.characters_to_list("ffplay"))
-
-# The samples of +count+ steps of a square wave, and the phase after them.
-let wave(tone: Integer, phase: Integer, count: Integer) -> (Binary, Integer) do
-  if tone == 0
-    (Binary.fromHex("0000".repeat(count)).or(Binary.empty), 0)
-  else
-    let whole = tone * RATE
-    let samples = (0..count - 1).map do |i|
-      let high? = (phase + i * 1193182) % whole < whole / 2
-      high? then LOUD else 0 - LOUD
-    end
-    let bytes = samples.map { |s| [Bits.and(s, 0xFF), Bits.and(Bits.shiftRight(s, 8), 0xFF)] }
-    let sound = Binary.fromBytes(bytes.flatten.map { |byte| byte.to(Byte).or(0) })
-    (sound, (phase + count * 1193182) % whole)
-  end
-end
-
-private do
   foul opened(program: Any) -> Any do
     BEAM.erlang.open_port((:spawn_executable, program), [
       :binary,
@@ -83,21 +51,7 @@ private do
       speaker
     end
   end
-end
 
-serving Speaker do
-  foul starting do
-    self.play if player != false
-  end
-
-  foul async slot play do
-    let now = @machine.peek(Slot.CLOCK) - LAG
-    new = played(attended(this, now), now)
-    self.after(PERIOD).play
-  end
-end
-
-private do
   # Plays the notes up to +now+, one after the other.
   foul played(speaker: Speaker, now: Integer) -> Speaker do
     let m = speaker.machine
@@ -135,5 +89,47 @@ private do
       hand(speaker, sound)
       Speaker { ...speaker, until: now, spare: units % 1000000000, phase: phase }
     end
+  end
+end
+
+record Speaker do
+  machine : Machine
+  port    : Any = :none
+  opened  : Integer = -1000000000              # the machine's time when it was
+  tone    : Integer = 0                        # the timer count of a period, or 0
+  quiet   : Integer = 0                        # when the last tone ended
+  until   : Integer = 0                        # the machine's time that has been played
+  spare   : Integer = 0                        # nanoseconds of it too short for a sample
+  phase   : Integer = 0                        # how far into a wave, in timer ticks * RATE
+end
+
+# Erlang wants the name as a list of characters.
+let player -> Any = BEAM.os.find_executable(BEAM.unicode.characters_to_list("ffplay"))
+
+# The samples of +count+ steps of a square wave, and the phase after them.
+let wave(tone: Integer, phase: Integer, count: Integer) -> (Binary, Integer) do
+  if tone == 0
+    (Binary.fromHex("0000".repeat(count)).or(Binary.empty), 0)
+  else
+    let whole = tone * RATE
+    let samples = (0..count - 1).map do |i|
+      let high? = (phase + i * 1193182) % whole < whole / 2
+      high? then LOUD else 0 - LOUD
+    end
+    let bytes = samples.map { |s| [Bits.and(s, 0xFF), Bits.and(Bits.shiftRight(s, 8), 0xFF)] }
+    let sound = Binary.fromBytes(bytes.flatten.map { |byte| byte.to(Byte).or(0) })
+    (sound, (phase + count * 1193182) % whole)
+  end
+end
+
+serving Speaker do
+  foul starting do
+    self.play if player != false
+  end
+
+  foul async slot play do
+    let now = @machine.peek(Slot.CLOCK) - LAG
+    new = played(attended(this, now), now)
+    self.after(PERIOD).play
   end
 end

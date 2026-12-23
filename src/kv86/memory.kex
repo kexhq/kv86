@@ -29,32 +29,6 @@ make Machine do
     end
   end
 
-  private do
-    # The exact check, for limits the packed form cannot tell: expand-down
-    # segments, large limits, and segments that cannot be used this way at all.
-    foul linearChecked(cell: Integer, offset: Integer, size: Integer) -> Integer do
-      let write? = cell >= Slot.WRITE
-      let segment = write? then cell - Slot.WRITE else cell - Slot.READ
-      let vector = segment == 2 then 12 else 13
-      let access = this.peek(Slot.ACCESS + segment)
-      let limit = this.peek(Slot.LIMIT + segment)
-      let data? = Bits.and(access, 8) == 0
-      let last = offset + size - 1
-      let usable? = access != 0 && (write? then data? && any?(
-        access, 2
-      ) else data? || any?(access, 2))
-      if !usable?
-        fault(13, 0)
-      elif data? && any?(access, 4)
-        let top = any?(access, 0x4000) then 0xFFFFFFFF else 0xFFFF
-        offset > limit && last <= top then u32(offset + this.peek(Slot.BASE + segment
-        )) else fault(vector, 0)
-      else
-        last <= limit then u32(offset + this.peek(Slot.BASE + segment)) else fault(vector, 0)
-      end
-    end
-  end
-
   # ---------------------------------------------------------------------------
   # Linear memory
   # ---------------------------------------------------------------------------
@@ -96,13 +70,10 @@ make Machine do
     end
   end
 
-  foul rd(user: Integer, width: Integer, at: Integer) -> Integer do
-    match width do
-      8  => this.rd8(user, at)
-      16 => this.rd16(user, at)
-      _  => this.rd32(user, at)
-    end
-  end
+  rd :> Integer -> Integer -> Integer -> Integer
+  foul rd(user, 8, at)  = this.rd8(user, at)
+  foul rd(user, 16, at) = this.rd16(user, at)
+  foul rd(user, _, at)  = this.rd32(user, at)
 
   foul wr(user: Integer, width: Integer, at: Integer, value: Integer) -> Void do
     let page = this.peek(Bits.shiftRight(at, 12) + user + Slot.TLB_WRITE)
@@ -131,64 +102,7 @@ make Machine do
   # Faults if any of +size+ bytes at +at+ cannot be written.
   foul checkWrite(user: Integer, at: Integer, size: Integer) -> Void do
     this.translate(user, at, 1)
-    this.translate(user, u32(at + size - 1), 1) if Bits.and(at, 4095) + size > 4096
-  end
-end
-
-private do
-  let merge(old: Integer, mask: Integer, value: Integer, shift: Integer) -> Integer do
-    Bits.or(
-      Bits.and(old, Bits.xor(0xFFFFFFFF, Bits.shiftLeft(mask, shift))),
-      Bits.shiftLeft(value, shift)
-    )
-  end
-end
-
-make Machine do
-  private do
-    foul readSlow(user: Integer, width: Integer, at: Integer) -> Integer do
-      if Bits.and(at, 4095) + width / 8 <= 4096
-        this.physRead(width, this.translate(user, at, 0))
-      else
-        let first = this.translate(user, at, 0)
-        let split = 4096 - Bits.and(at, 4095)
-        let second = this.translate(user, u32(at + split), 0)
-        this.joinBytes(first, split, second, width / 8 - split)
-      end
-    end
-
-    foul joinBytes(
-      first: Integer, split: Integer, second: Integer, rest: Integer
-    ) -> Integer do
-      var value = 0
-      var i = 0
-      while i < split do
-        value = Bits.or(value, Bits.shiftLeft(this.physRead(8, first + i), i * 8))
-        i += 1
-      end
-      var j = 0
-      while j < rest do
-        value = Bits.or(value, Bits.shiftLeft(this.physRead(8, second + j), (split + j) * 8))
-        j += 1
-      end
-      value
-    end
-
-    foul writeSlow(user: Integer, width: Integer, at: Integer, value: Integer) -> Void do
-      if Bits.and(at, 4095) + width / 8 <= 4096
-        this.physWrite(width, this.translate(user, at, 1), value)
-      else
-        let split = 4096 - Bits.and(at, 4095)
-        let first = this.translate(user, at, 1)
-        let second = this.translate(user, u32(at + split), 1)
-        var i = 0
-        while i < width / 8 do
-          let stop = i < split then first + i else second + i - split
-          this.physWrite(8, stop, Bits.and(Bits.shiftRight(value, i * 8), 0xFF))
-          i += 1
-        end
-      end
-    end
+    this.translate(user, low32(at + size - 1), 1) if Bits.and(at, 4095) + size > 4096
   end
 
   # ---------------------------------------------------------------------------
@@ -202,57 +116,6 @@ make Machine do
     let address = Bits.and(physical, this.peek(Slot.A20))
     this.rememberPage(user, at, address, write)
     address
-  end
-
-  private do
-    foul walk(user: Integer, at: Integer, write: Integer) -> Integer do
-      let code = Bits.shiftLeft(write, 1) + (user == 0 then 0 else 4)
-      let directoryAt = Bits.and(
-        this.peek(Slot.CR3), 0xFFFFF000
-      ) + Bits.shiftLeft(Bits.shiftRight(at, 22), 2)
-      let directory = this.physRead(32, directoryAt)
-      this.pageFault(at, code) if Bits.and(directory, 1) == 0
-      let entryAt = Bits.and(
-        directory, 0xFFFFF000
-      ) + Bits.shiftLeft(Bits.and(Bits.shiftRight(at, 12), 1023), 2)
-      let entry = this.physRead(32, entryAt)
-      this.pageFault(at, code) if Bits.and(entry, 1) == 0
-      # A 386 supervisor may write any page: there is no CR0.WP.
-      let rights = Bits.and(directory, entry)
-      if user != 0 && (Bits.and(rights, 4) == 0 || (write == 1 && Bits.and(rights, 2) == 0))
-        this.pageFault(at, code + 1)
-      end
-      this.physWrite(32, directoryAt, Bits.or(directory, 0x20)) if Bits.and(directory, 0x20) == 0
-      let used = Bits.or(entry, 0x20 + Bits.shiftLeft(write, 6))
-      this.physWrite(32, entryAt, used) if used != entry
-      Bits.and(entry, 0xFFFFF000) + Bits.and(at, 4095)
-    end
-
-    foul pageFault(at: Integer, code: Integer) -> Integer do
-      this.poke(Slot.CR2, at)
-      fault(14, code)
-    end
-
-    foul rememberPage(user: Integer, at: Integer, address: Integer, write: Integer) -> Void do
-      let page = Bits.shiftRight(address, 12)
-      if address < this.peek(Slot.RAM_TOP) && (page < 0xA0 || page >= 0xC0)
-        let cell = Slot.RAM + Bits.shiftLeft(page, 10)
-        this.learn(Bits.shiftRight(at, 12) + user + Slot.TLB_READ, cell)
-        if write == 1 && (page < 0xA0 || page >= 0x100) && this.peek(Slot.CODE_MAP + page) == 0
-          this.learn(Bits.shiftRight(at, 12) + user + Slot.TLB_WRITE, cell)
-        end
-      end
-    end
-
-    foul learn(entry: Integer, cell: Integer) -> Void do
-      if this.peek(entry) == 0
-        this.flushTlb if this.peek(Slot.LOGGED) >= 4096
-        let count = this.peek(Slot.LOGGED)
-        this.poke(Slot.LOG + count, entry)
-        this.poke(Slot.LOGGED, count + 1)
-      end
-      this.poke(entry, cell)
-    end
   end
 
   # Forgets every translation.
@@ -322,7 +185,7 @@ make Machine do
   foul store(width: Integer, at: Integer, value: Integer) -> Void do
     let cell = Slot.RAM + Bits.shiftRight(at, 2)
     let shift = Bits.and(at, 3) * 8
-    this.poke(cell, u32(merge(this.peek(cell), ones(width), value, shift)))
+    this.poke(cell, low32(merge(this.peek(cell), ones(width), value, shift)))
     if shift + width > 32
       let over = 32 - shift
       this.poke(
@@ -355,35 +218,125 @@ make Machine do
       ()
     end
   end
-end
 
-private do
-  foul codeIn(chunk: Integer) -> [(Integer, Integer, Integer)] do
-    match BEAM.erlang.get(-1 - chunk) do
-      :undefined => []
-      kept       => kept
-    end
-  end
-
-  # Calls +act+ with the number of each chunk that +from+ up to +stop+ touches.
-  foul eachChunk(from: Integer, stop: Integer, act: Integer -> Void) -> Void do
-    var chunk = Bits.shiftRight(from, 7)
-    while chunk <= Bits.shiftRight(stop - 1, 7) do
-      act(chunk)
-      chunk += 1
-    end
-  end
-
-  # The 128-byte chunks of its page that +from+ up to +stop+ touches, as bits.
-  let chunks(from: Integer, stop: Integer) -> Integer do
-    let first = Bits.shiftRight(Bits.and(from, 4095), 7)
-    let last = Bits.shiftRight(Bits.and(stop - 1, 4095), 7)
-    Bits.shiftLeft(Bits.shiftLeft(1, last - first + 1) - 1, first)
-  end
-end
-
-make Machine do
   private do
+    # The exact check, for limits the packed form cannot tell: expand-down
+    # segments, large limits, and segments that cannot be used this way at all.
+    foul linearChecked(cell: Integer, offset: Integer, size: Integer) -> Integer do
+      let write? = cell >= Slot.WRITE
+      let segment = write? then cell - Slot.WRITE else cell - Slot.READ
+      let vector = segment == 2 then 12 else 13
+      let access = this.peek(Slot.ACCESS + segment)
+      let limit = this.peek(Slot.LIMIT + segment)
+      let data? = Bits.and(access, 8) == 0
+      let last = offset + size - 1
+      let usable? = access != 0 && (write? then data? && any?(
+        access, 2
+      ) else data? || any?(access, 2))
+      if !usable?
+        fault(13, 0)
+      elif data? && any?(access, 4)
+        let top = any?(access, 0x4000) then 0xFFFFFFFF else 0xFFFF
+        offset > limit && last <= top then low32(offset + this.peek(Slot.BASE + segment
+        )) else fault(vector, 0)
+      else
+        last <= limit then low32(offset + this.peek(Slot.BASE + segment)) else fault(vector, 0)
+      end
+    end
+
+    foul readSlow(user: Integer, width: Integer, at: Integer) -> Integer do
+      if Bits.and(at, 4095) + width / 8 <= 4096
+        this.physRead(width, this.translate(user, at, 0))
+      else
+        let first = this.translate(user, at, 0)
+        let split = 4096 - Bits.and(at, 4095)
+        let second = this.translate(user, low32(at + split), 0)
+        this.joinBytes(first, split, second, width / 8 - split)
+      end
+    end
+
+    foul joinBytes(
+      first: Integer, split: Integer, second: Integer, rest: Integer
+    ) -> Integer do
+      var value = 0
+      var i = 0
+      while i < split do
+        value = Bits.or(value, Bits.shiftLeft(this.physRead(8, first + i), i * 8))
+        i += 1
+      end
+      var j = 0
+      while j < rest do
+        value = Bits.or(value, Bits.shiftLeft(this.physRead(8, second + j), (split + j) * 8))
+        j += 1
+      end
+      value
+    end
+
+    foul writeSlow(user: Integer, width: Integer, at: Integer, value: Integer) -> Void do
+      if Bits.and(at, 4095) + width / 8 <= 4096
+        this.physWrite(width, this.translate(user, at, 1), value)
+      else
+        let split = 4096 - Bits.and(at, 4095)
+        let first = this.translate(user, at, 1)
+        let second = this.translate(user, low32(at + split), 1)
+        var i = 0
+        while i < width / 8 do
+          let stop = i < split then first + i else second + i - split
+          this.physWrite(8, stop, Bits.and(Bits.shiftRight(value, i * 8), 0xFF))
+          i += 1
+        end
+      end
+    end
+
+    foul walk(user: Integer, at: Integer, write: Integer) -> Integer do
+      let code = Bits.shiftLeft(write, 1) + (user == 0 then 0 else 4)
+      let directoryAt = Bits.and(
+        this.peek(Slot.CR3), 0xFFFFF000
+      ) + Bits.shiftLeft(Bits.shiftRight(at, 22), 2)
+      let directory = this.physRead(32, directoryAt)
+      this.pageFault(at, code) if Bits.and(directory, 1) == 0
+      let entryAt = Bits.and(
+        directory, 0xFFFFF000
+      ) + Bits.shiftLeft(Bits.and(Bits.shiftRight(at, 12), 1023), 2)
+      let entry = this.physRead(32, entryAt)
+      this.pageFault(at, code) if Bits.and(entry, 1) == 0
+      # A 386 supervisor may write any page: there is no CR0.WP.
+      let rights = Bits.and(directory, entry)
+      if user != 0 && (Bits.and(rights, 4) == 0 || (write == 1 && Bits.and(rights, 2) == 0))
+        this.pageFault(at, code + 1)
+      end
+      this.physWrite(32, directoryAt, Bits.or(directory, 0x20)) if Bits.and(directory, 0x20) == 0
+      let used = Bits.or(entry, 0x20 + Bits.shiftLeft(write, 6))
+      this.physWrite(32, entryAt, used) if used != entry
+      Bits.and(entry, 0xFFFFF000) + Bits.and(at, 4095)
+    end
+
+    foul pageFault(at: Integer, code: Integer) -> Integer do
+      this.poke(Slot.CR2, at)
+      fault(14, code)
+    end
+
+    foul rememberPage(user: Integer, at: Integer, address: Integer, write: Integer) -> Void do
+      let page = Bits.shiftRight(address, 12)
+      if address < this.peek(Slot.RAM_TOP) && (page < 0xA0 || page >= 0xC0)
+        let cell = Slot.RAM + Bits.shiftLeft(page, 10)
+        this.learn(Bits.shiftRight(at, 12) + user + Slot.TLB_READ, cell)
+        if write == 1 && (page < 0xA0 || page >= 0x100) && this.peek(Slot.CODE_MAP + page) == 0
+          this.learn(Bits.shiftRight(at, 12) + user + Slot.TLB_WRITE, cell)
+        end
+      end
+    end
+
+    foul learn(entry: Integer, cell: Integer) -> Void do
+      if this.peek(entry) == 0
+        this.flushTlb if this.peek(Slot.LOGGED) >= 4096
+        let count = this.peek(Slot.LOGGED)
+        this.poke(Slot.LOG + count, entry)
+        this.poke(Slot.LOGGED, count + 1)
+      end
+      this.poke(entry, cell)
+    end
+
     # Takes the write entries for a page out of the TLB.
     foul protect(cell: Integer) -> Void do
       var i = this.peek(Slot.LOGGED) - 1
@@ -422,5 +375,37 @@ make Machine do
         end
       end
     end
+  end
+end
+
+private do
+  let merge(old: Integer, mask: Integer, value: Integer, shift: Integer) -> Integer do
+    Bits.or(
+      Bits.and(old, Bits.xor(0xFFFFFFFF, Bits.shiftLeft(mask, shift))),
+      Bits.shiftLeft(value, shift)
+    )
+  end
+
+  foul codeIn(chunk: Integer) -> [(Integer, Integer, Integer)] do
+    match BEAM.erlang.get(-1 - chunk) do
+      :undefined => []
+      kept       => kept
+    end
+  end
+
+  # Calls +act+ with the number of each chunk that +from+ up to +stop+ touches.
+  foul eachChunk(from: Integer, stop: Integer, act: Integer -> Void) -> Void do
+    var chunk = Bits.shiftRight(from, 7)
+    while chunk <= Bits.shiftRight(stop - 1, 7) do
+      act(chunk)
+      chunk += 1
+    end
+  end
+
+  # The 128-byte chunks of its page that +from+ up to +stop+ touches, as bits.
+  let chunks(from: Integer, stop: Integer) -> Integer do
+    let first = Bits.shiftRight(Bits.and(from, 4095), 7)
+    let last = Bits.shiftRight(Bits.and(stop - 1, 4095), 7)
+    Bits.shiftLeft(Bits.shiftLeft(1, last - first + 1) - 1, first)
   end
 end
