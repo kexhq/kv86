@@ -176,8 +176,8 @@ tey bench                   # all the workloads
 tey bench sieve paging   # only these
 ```
 
-runs small 386 programs from `packages/core/bench` and checks their answers. It
-says how fast Kex runs the emulator, so it is also a benchmark of Kex:
+runs small 386 programs and checks their answers. It says how fast Kex runs the
+emulator, so it is also a benchmark of Kex:
 
 | | |
 | --- | --- |
@@ -190,13 +190,22 @@ says how fast Kex runs the emulator, so it is also a benchmark of Kex:
 | `draw` | Pixels through the VGA latches |
 | `render` | Turning the screen into a picture |
 
-`bench.kex` holds the programs assembled, in hexadecimal. After changing one,
-assemble it with [Yasm](https://yasm.tortall.net) and put the result there:
+The programs are in `bench.kex`, in the assembler of `packages/assembler`:
 
-```sh
-yasm -f bin -o /tmp/sieve.bin packages/core/bench/sieve.asm
-xxd -p /tmp/sieve.bin | tr -d '\n'
+```kex
+compiled do
+  let COUNTDOWN = assemble do
+    mov(CX, 10)
+  label("again")
+    dec(CX)
+    jnz("again")
+    hlt
+  end.try
+end
 ```
+
+They are assembled while Kex compiles, so only their bytes are in the program.
+The BIOS's own code is written the same way, in `KV86.Rom`.
 
 A workload executes the same 386 instructions every time. The time varies, by
 a third on a busy computer; `--runs 5` shows the fastest of five. Reductions
@@ -208,7 +217,8 @@ script and start Erlang directly, since `time` does not see the programs that
 `kex` starts:
 
 ```sh
-kex -c --source-root packages/core/src -o /tmp/bench packages/core/script/bench.kex
+kex -c --source-root packages/core/src --source-root packages/assembler/src \
+  -o /tmp/bench packages/core/script/bench.kex
 /usr/bin/time -l erl -noshell -pa /tmp/bench \
   -eval 'kex_bench:main([<<"--runs">>, <<"3">>, <<"calls">>]), halt().'
 ```

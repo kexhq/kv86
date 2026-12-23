@@ -1,0 +1,143 @@
+# The code in the BIOS's ROM, assembled while Kex compiles.
+module KV86.Rom
+
+using Assembler, except: [cld, hlt, iret, movsb, popa, pusha, sti, stosw]
+
+# In a module's +compiled+ block, Kex 0.4.0-rc.6 does not call a function
+# without parameters from another module by its bare name. These are called.
+let cld -> Entry = Assembler.cld
+let hlt -> Entry = Assembler.hlt
+let iret -> Entry = Assembler.iret
+let movsb -> Entry = Assembler.movsb
+let popa -> Entry = Assembler.popa
+let pusha -> Entry = Assembler.pusha
+let sti -> Entry = Assembler.sti
+let stosw -> Entry = Assembler.stosw
+
+# Asks KV86.Bios.serve for a service: 0F 3F n, which no 386 has.
+let ask(service: Integer) -> Entry = db([0x0F, 0x3F, service])
+
+compiled do
+  # Count the tick, let programs know, end the interrupt.
+  let TICK = assemble do
+    ask(0x08)
+    int(0x1C)
+    push(AX)
+    mov(AL, 0x20)
+    out(0x20, AL)
+    pop(AX)
+    iret
+  end.try
+
+  # Read the key, take note of it, end the interrupt.
+  let KEY = assemble do
+    push(AX)
+    in(AL, 0x60)
+    ask(0x09)
+    mov(AL, 0x20)
+    out(0x20, AL)
+    pop(AX)
+    iret
+  end.try
+
+  # End an interrupt of the first controller, and of the second.
+  let FIRST = assemble do
+    push(AX)
+    mov(AL, 0x20)
+    out(0x20, AL)
+    pop(AX)
+    iret
+  end.try
+
+  let SECOND = assemble do
+    push(AX)
+    mov(AL, 0x20)
+    out(0xA0, AL)
+    out(0x20, AL)
+    pop(AX)
+    iret
+  end.try
+
+  let SERVICES = (0x10..0x1A).map do |vector|
+    assemble do
+      ask(vector)
+      iret
+    end.try
+  end
+
+  let NOTHING = assemble { iret }.try
+
+  # After an answer return, else wait for an interrupt and ask again.
+  let KEY_WAIT = assemble do
+    sti
+  label("again")
+    ask(0x16)
+    iret
+    hlt
+    jmp("again")
+  end.try
+
+  # Takes the steps a video service left behind; see KV86.Adapter.nextStep.
+  let REPLAY = assemble do
+    pusha
+    push(DS)
+    push(ES)
+    cld
+  label("next")
+    ask(0x76)                                  # answers in the flags
+    jc("done")
+    jz("read")
+    js("copy")
+    jp("fill")
+    out(DX, AL)
+    jmp("next")
+  label("read")
+    in(AL, DX)
+    jmp("next")
+  label("copy")
+    rep(movsb)
+    jmp("next")
+  label("fill")
+    rep(stosw)
+    jmp("next")
+  label("done")
+    pop(ES)
+    pop(DS)
+    popa
+    iret
+  end.try
+
+  # Read a byte from the mouse and end the interrupt. A finished packet
+  # makes service 75h call the program's handler, which returns to the ADD.
+  let MOUSE = assemble do
+    pusha
+    push(DS)
+    push(ES)
+    in(AL, 0x60)
+    ask(0x74)
+    mov(AL, 0x20)
+    out(0xA0, AL)
+    out(0x20, AL)
+    ask(0x75)
+    add(SP, 8)
+    pop(ES)
+    pop(DS)
+    popa
+    iret
+  end.try
+end
+
+# The code for an interrupt.
+stub : Integer -> [Integer]
+let stub(0x00..0x07) = NOTHING
+let stub(0x08)       = TICK
+let stub(0x09)       = KEY
+let stub(0x0A..0x0F) = FIRST
+let stub(0x16)       = NOTHING
+let stub(0x70..0x73) = SECOND
+let stub(0x75..0x77) = SECOND
+let stub(vector)     = SERVICES.at(vector - 0x10).or(NOTHING)
+
+let keyWait -> [Integer] = KEY_WAIT
+let replay -> [Integer] = REPLAY
+let mouse -> [Integer] = MOUSE
