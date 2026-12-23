@@ -15,6 +15,7 @@ using KV86.Segments
 using KV86.Strings
 using KV86.Devices, only: [portIn, portOut]
 using KV86.Extended
+using KV86.Opcodes
 
 # Decodes the instruction at the start of +code+.
 foul instruction(code: Code) -> Step = prefixed(code, 0)
@@ -151,7 +152,7 @@ private do
   # ---------------------------------------------------------------------------
   foul general(code: Code, opcode: Integer, at: Integer) -> Step do
     match Bits.shiftRight(opcode, 4) do
-      4, 5, 6 => decoded(Code { ...code, opcode: opcode, at: at }, opcode)
+      4, 5, 6 => instructionAt(opcode).map { |found| listed(code, opcode, at, found) }.or { undefined }
       7  => jumpIf(code, Bits.and(opcode, 15), at, 8)
       8  => eighties(code, opcode, at)
       9  => nineties(code, opcode, at)
@@ -169,30 +170,92 @@ private do
     end
   end
 
-  # The opcodes 40-6F. Each says what its encoding holds, and gets that to
-  # make the closure that will run.
-  decoded : Code -> Integer -> Step
-  foul decoded(code, 0x40..0x47) = code.register { |w, r| { |m| m.setReg(w, r, m.increment(w, m.reg(w, r))) } }
-  foul decoded(code, 0x48..0x4F) = code.register { |w, r| { |m| m.setReg(w, r, m.decrement(w, m.reg(w, r))) } }
-  foul decoded(code, 0x50..0x57) = code.register { |w, r| { |m| m.push(w, m.reg(w, r)) } }
-  foul decoded(code, 0x58..0x5F) = code.register { |w, r| { |m| m.setReg(w, r, m.pop(w)) } }
-  foul decoded(code, 0x60)       = code.alone { |w| { |m| m.pushAll(w) } }
-  foul decoded(code, 0x61)       = code.alone { |w| { |m| m.popAll(w) } }
-  foul decoded(code, 0x62) do
-    let user = code.user
-    code.memory { |w, r, from| { |m| m.bound(user, w, from(m), signed(m.reg(w, r), w)) } }
+  # An instruction that is in the opcode map.
+  foul listed(code: Code, opcode: Integer, at: Integer, instruction: Instruction) -> Step do
+    match instruction.operation do
+      Ins, Outs => stringOf(code, opcode, at)
+      operation => do
+        let found = encoded(code, opcode, at, instruction.operands)
+        found.valid? then plain(found.past, work(found, operation, instruction.operands)) else undefined
+      end
+    end
   end
-  foul decoded(code, 0x63)       = code.changed(16) { |r, load, save| { |m| m.adjusted(r, load, save) } }
-  foul decoded(code, 0x68)       = code.number { |w, value| { |m| m.push(w, value) } }
-  foul decoded(code, 0x6A)       = code.signedByte { |w, value| { |m| m.push(w, value) } }
-  foul decoded(code, 0x69)       = code.product(width(code))
-  foul decoded(code, 0x6B)       = code.product(8)
-  foul decoded(code, 0x6C..0x6F) = stringOf(code, code.opcode, code.at)
-  foul decoded(_, _)             = undefined
 
-  # The low +size+ bits of +value+, with their sign, in +width+ bits.
-  let extendedTo(width: Integer, value: Integer, size: Integer) -> Integer
-    = Bits.and(signed(value, size), ones(width))
+  # What the bytes of an instruction say, once they are read.
+  record Encoding do
+    code   : Code
+    width  : Integer
+    low    : Integer                           # the opcode's low three bits
+    where  : Operand?                          # what ModRM names
+    number : Integer                           # the immediate
+    past   : Integer
+    valid? : Bool
+  end
+
+  foul encoded(code: Code, opcode: Integer, at: Integer, operands: [Place]) -> Encoding do
+    let w = width(code)
+    let where = operands.any?(~modrm?) then Just(operand(code, at)) else None
+    let following = where.map(&.past).or(at)
+    let size = operands.map { |place| sizeOf(place, w) }.sum
+    let number = size == 0 then 0 else Bits.and(signed(immediate(code, following, size), size), ones(w))
+    let valid? = !operands.contains?(Opcodes.Memory) || where.map(~memory?).or(false)
+    Encoding {
+      code: code, width: w, low: Bits.and(opcode, 7), where: where, number: number,
+      past: following + size / 8, valid?: valid?
+    }
+  end
+
+  let modrm?(place: Place) -> Bool = [Field, Either, Opcodes.Memory].contains?(place)
+
+  # The bits that follow for an immediate operand.
+  sizeOf : Place -> Integer -> Integer
+  let sizeOf(Immediate, w)  = w
+  let sizeOf(SignedByte, _) = 8
+  let sizeOf(_, _)          = 0
+
+  # What an instruction does.
+  work : Encoding -> Operation -> [Place] -> (Machine -> Void)
+  foul work(found, Inc, [to]) = found.change(to) { |m, old| m.increment(found.width, old) }
+  foul work(found, Dec, [to]) = found.change(to) { |m, old| m.decrement(found.width, old) }
+  foul work(found, Push, [from]) do
+    let w = found.width
+    let value = found.value(from, w)
+    { |m| m.push(w, value(m)) }
+  end
+  foul work(found, Pop, [to]) do
+    let w = found.width
+    let save = found.saving(to, w)
+    { |m| save(m, m.pop(w)) }
+  end
+  foul work(found, Pusha, _) do
+    let w = found.width
+    { |m| m.pushAll(w) }
+  end
+  foul work(found, Popa, _) do
+    let w = found.width
+    { |m| m.popAll(w) }
+  end
+  foul work(found, Bound, [index, limits]) do
+    let w = found.width
+    let user = found.code.user
+    let value = found.value(index, w)
+    let place = found.address(limits, w)
+    { |m| m.bound(user, w, place(m), signed(value(m), w)) }
+  end
+  foul work(found, Arpl, [to, from]) do
+    let load = found.value(to, 16)
+    let save = found.saving(to, 16)
+    let level = found.value(from, 16)
+    { |m| m.raiseLevel(load, save, level) }
+  end
+  foul work(found, Imul, [to, from, by]) do
+    let w = found.width
+    let save = found.saving(to, w)
+    let a = found.value(from, w)
+    let b = found.value(by, w)
+    { |m| save(m, m.multiplySigned(w, a(m), b(m))) }
+  end
+  foul work(_, _, _) = { |_| fault(6, -1) }
 
   foul stringOf(code: Code, opcode: Integer, at: Integer) -> Step do
     let work = Strings.decoded(code, opcode, at)
@@ -567,61 +630,42 @@ private do
   end
 end
 
-# What can follow an opcode. Each reads it, and gives it to a block that
-# answers the closure to run.
-make Code do
+# How an operand is read and written.
+make Encoding do
   private do
-    # Nothing.
-    foul alone(run: Integer -> (Machine -> Void)) -> Step = plain(@at, run(width(this)))
-
-    # Nothing: the opcode's low three bits are a register.
-    foul register(run: Integer -> Integer -> (Machine -> Void)) -> Step
-      = plain(@at, run(width(this), Bits.and(@opcode, 7)))
-
-    # A number as wide as the operands.
-    foul number(run: Integer -> Integer -> (Machine -> Void)) -> Step do
-      let w = width(this)
-      plain(@at + w / 8, run(w, immediate(this, @at, w)))
+    # The operand that ModRM names, or a register as one.
+    foul named(place: Place) -> Operand do
+      match place do
+        Register => registerOperand(@low)
+        Field    => registerOperand(@where.map(&.field).or(0))
+        _        => @where.or(registerOperand(0))
+      end
     end
 
-    # A byte with a sign.
-    foul signedByte(run: Integer -> Integer -> (Machine -> Void)) -> Step do
-      let w = width(this)
-      plain(@at + 1, run(w, extendedTo(w, immediate(this, @at, 8), 8)))
+    foul value(place: Place, w: Integer) -> (Machine -> Integer) do
+      let number = @number
+      match place do
+        Immediate, SignedByte => { |_| number }
+        _                     => reader(@code, this.named(place), w)
+      end
     end
 
-    # ModRM: a register, and a place in memory. Another register is undefined.
-    foul memory(run: Integer -> Integer -> (Machine -> Integer) -> (Machine -> Void)) -> Step do
-      let w = width(this)
-      let where = operand(this, @at)
-      memory?(where) then plain(where.past, run(w, where.field, source(where, w))) else undefined
-    end
+    foul saving(place: Place, w: Integer) -> (Machine -> Integer -> Void) = writer(@code, this.named(place), w)
 
-    # ModRM: a register, and an operand to read and to write.
-    foul changed(w: Integer, run: Integer -> (Machine -> Integer) -> (Machine -> Integer -> Void) -> (Machine -> Void)) -> Step do
-      let where = operand(this, @at)
-      plain(where.past, run(where.field, reader(this, where, w), writer(this, where, w)))
-    end
+    foul address(place: Place, w: Integer) -> (Machine -> Integer) = source(this.named(place), w)
 
-    # ModRM and a number of +size+ bits: IMUL with three operands.
-    foul product(size: Integer) -> Step do
-      let w = width(this)
-      let where = operand(this, @at)
-      let r = where.field
-      let from = reader(this, where, w)
-      let value = extendedTo(w, immediate(this, where.past, size), size)
-      plain(where.past + size / 8) { |m| m.setReg(w, r, m.multiplySigned(w, from(m), value)) }
-    end
+    foul change(place: Place, by: Machine -> Integer -> Integer) -> (Machine -> Void)
+      = changing(@code, this.named(place), @width, by)
   end
 end
 
 make Machine do
   private do
     # ARPL. A level that stays is not written, even to memory that is read-only.
-    foul adjusted(r: Integer, load: Machine -> Integer, save: Machine -> Integer -> Void) -> Void do
+    foul raiseLevel(load: Machine -> Integer, save: Machine -> Integer -> Void, level: Machine -> Integer) -> Void do
       fault(6, -1) if !this.protected? || this.virtual?
       let old = load(this)
-      let raised = this.adjustLevel(old, this.reg(16, r))
+      let raised = this.adjustLevel(old, level(this))
       save(this, raised) if raised != old
     end
 

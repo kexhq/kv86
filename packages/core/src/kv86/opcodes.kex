@@ -1,0 +1,70 @@
+# The opcode map: which instruction each opcode is, and where its operands
+# are. It is only data, made while Kex compiles; KV86.Decoder turns an entry
+# into the closure that runs.
+module KV86.Opcodes
+
+# Where an operand is.
+type Place = Register                          # the opcode's low three bits
+           | Field                             # the register that ModRM names
+           | Either                            # the register or the memory that ModRM names
+           | Memory                            # the same, but a register is undefined
+           | Immediate                         # a number as wide as the operands
+           | SignedByte                        # a byte, extended with its sign
+
+type Operation = Inc | Dec | Push | Pop | Pusha | Popa | Bound | Arpl | Imul | Ins | Outs
+
+record Instruction do
+  operation : Operation
+  operands  : [Place] = []
+end
+
+private do
+  let register -> Place = Register
+  let field -> Place = Field
+  let operand -> Place = Either
+  let memory -> Place = Memory
+  let immediate -> Place = Immediate
+  let signedByte -> Place = SignedByte
+
+  let inc(to: Place) -> Instruction = Instruction { operation: Inc, operands: [to] }
+  let dec(to: Place) -> Instruction = Instruction { operation: Dec, operands: [to] }
+  let push(from: Place) -> Instruction = Instruction { operation: Push, operands: [from] }
+  let pop(to: Place) -> Instruction = Instruction { operation: Pop, operands: [to] }
+  let pusha -> Instruction = Instruction { operation: Pusha }
+  let popa -> Instruction = Instruction { operation: Popa }
+  let bound(index: Place, limits: Place) -> Instruction
+    = Instruction { operation: Bound, operands: [index, limits] }
+  let arpl(to: Place, from: Place) -> Instruction = Instruction { operation: Arpl, operands: [to, from] }
+  let imul(to: Place, from: Place, by: Place) -> Instruction
+    = Instruction { operation: Imul, operands: [to, from, by] }
+  let ins -> Instruction = Instruction { operation: Ins }
+  let outs -> Instruction = Instruction { operation: Outs }
+
+  let opcode(number: Integer, instruction: Block<Instruction>) -> ([Integer], Instruction) = ([number], instruction())
+  let opcodes(numbers: Range<Integer>, instruction: Block<Instruction>) -> ([Integer], Instruction)
+    = (numbers.map { |number| number }, instruction())
+
+  let instructions(entries: Block<[([Integer], Instruction)]>) -> Map<Integer, Instruction>
+    = Map.from(entries().into { |numbers, instruction| numbers.map { |number| (number, instruction) } })
+end
+
+compiled do
+  let OPCODES = instructions do
+    opcodes(0x40..0x47) { inc(register) }
+    opcodes(0x48..0x4F) { dec(register) }
+    opcodes(0x50..0x57) { push(register) }
+    opcodes(0x58..0x5F) { pop(register) }
+    opcode(0x60)        { pusha }
+    opcode(0x61)        { popa }
+    opcode(0x62)        { bound(field, memory) }
+    opcode(0x63)        { arpl(operand, field) }
+    opcode(0x68)        { push(immediate) }
+    opcode(0x69)        { imul(field, operand, immediate) }
+    opcode(0x6A)        { push(signedByte) }
+    opcode(0x6B)        { imul(field, operand, signedByte) }
+    opcodes(0x6C..0x6D) { ins }
+    opcodes(0x6E..0x6F) { outs }
+  end
+end
+
+let instructionAt(opcode: Integer) -> Instruction? = OPCODES.get(opcode)
