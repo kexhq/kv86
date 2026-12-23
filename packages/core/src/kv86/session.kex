@@ -116,6 +116,9 @@ serving Session do
   # The state of the processor, between two instructions.
   foul slot cpu -> CpuState = @machine.cpu
 
+  # +count+ bytes of physical memory from +at+.
+  foul slot memory(at: Integer, count: Integer) -> Binary = @machine.bytesAt(at, count)
+
   # Runs for +time+ on the machine's own clock.
   foul slot pass(time: Duration) -> Reply<Stop> do
     new.waiting = [Waiter { sender: sender, goal: Clock(this.later(time)) } | @waiting]

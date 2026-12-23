@@ -5,8 +5,6 @@
 #
 # Tests that touch A0000-FFFFF are skipped: the recordings have plain memory
 # there, this machine a video adapter and ROM.
-using FS
-using OptionParser
 using KV86.Cells
 using KV86.Word
 using KV86.Slot, as: Slot

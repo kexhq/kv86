@@ -1,10 +1,11 @@
 {
   "version": 1,
-  "workspace": {"members": {"kv86": ".", "kv86-core": "packages/core"}, "manifest_fingerprint": "480194e517123898c388b8ae927dac8ed212f8e8ddf88693d98be0b3805c341f"},
+  "workspace": {"members": {"kv86": ".", "kv86-core": "packages/core"}, "manifest_fingerprint": "c28eb76745ce60db7c6767b1c4c25598d9c4c9f3957aaead82aaef6a1dbe4cb9"},
   "toolchain": {"kex": "0.4.0", "kex_requirement": ">= 0.4.0-rc.6", "otp": 29, "otp_requirement": ""},
   "packages": {
-    "kv86": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": ".", "sha256": "", "groups": [], "dependencies": ["kv86-core"], "plugins": {}, "workspace": true},
-    "kv86-core": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": "packages/core", "sha256": "", "groups": [], "dependencies": [], "plugins": {}, "workspace": true}
+    "kv86": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": ".", "sha256": "", "groups": [], "dependencies": ["kv86-core", "rodolfo"], "plugins": {}, "workspace": true},
+    "kv86-core": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": "packages/core", "sha256": "", "groups": [], "dependencies": [], "plugins": {}, "workspace": true},
+    "rodolfo": {"version": "0.2.0", "source": "git", "git": "https://github.com/kexhq/rodolfo", "resolved": "a236f2a8f618008ad86d97a7baf718ee61c50a25", "commit": "a236f2a8f618008ad86d97a7baf718ee61c50a25", "subdir": ".", "path": "", "sha256": "74d253f344dab0843843f160b57a2c761d7ce98743d4b2be64b948ece418776d", "groups": [], "dependencies": [], "plugins": {}, "workspace": false}
   },
   "plugins": {"approvals": {}}
 }

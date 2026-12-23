@@ -80,6 +80,39 @@ The machine stands still between requests, so the time a program takes to
 think changes nothing. Give `create` a date too, and every run is the same.
 `resume` and `pause` let it run freely.
 
+### Over HTTP
+
+For programs in any other language, `serve` answers requests, on this
+computer only:
+
+```sh
+tey run -- serve --images images --port 8086
+
+curl localhost:8086/machines -d '{"hda": "dos.img"}'            # {"machine":1, …}
+curl localhost:8086/machines/1/wait -d '{"text": "C:\>", "seconds": 60}'
+curl localhost:8086/machines/1/keys -d '{"text": "dir\n"}'
+curl localhost:8086/machines/1/run -d '{"seconds": 1}'
+curl localhost:8086/machines/1/screen.txt
+```
+
+| Request | Body or query | |
+| --- | --- | --- |
+| `POST /machines` | `memory`, `fda`, `fdb`, `hda`, `hdb`, `scratch`, `realTime` | Start one, standing still |
+| `GET /machines`, `GET /machines/1` | | Clock and instructions so far |
+| `DELETE /machines/1` | | End it |
+| `POST /machines/1/run` | `seconds` | Run for so long |
+| `POST /machines/1/wait` | `text`, `seconds` | Run until the text is on the screen |
+| `POST /machines/1/keys` | `text` | Type |
+| `POST /machines/1/mouse` | `across`, `down`, `buttons` | Move the mouse |
+| `POST /machines/1/resume`, `/pause` | | Run freely, and stop |
+| `GET /machines/1/screen.txt`, `/screen.png` | | The screen |
+| `GET /machines/1/cpu` | | Registers, flags, segments, tables |
+| `GET /machines/1/memory` | `at=0xB8000&count=4000` | Physical memory, as bytes |
+
+Images are names of files in the `--images` folder. They stay as they are
+unless `scratch` is `false`. `seconds` are on the machine's clock, and
+`realTime` makes that clock keep up with the one on the wall.
+
 ## What is in the machine
 
 - An 80386: real, protected and virtual 8086 mode, paging, task switching,

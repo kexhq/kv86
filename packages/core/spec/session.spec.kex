@@ -12,7 +12,7 @@ let SOME_DAY -> DateTime.DateTime = DateTime.fromEpochSeconds(757382400)
 # With no disk, the BIOS says so and waits for a key.
 foul started -> (Machine, Server<Session>) do
   let machine = create(2, SOME_DAY)
-  (machine, KV86.Session.open(machine))
+  (machine, open(machine))
 end
 
 describe("a session") do
@@ -75,6 +75,15 @@ describe("a session") do
     let state = session.cpu
     assert(state.map(&.eip) == Ok(machine.peek(Slot.EIP)))
     assert(state.map(&.instructions) == Ok(machine.peek(Slot.STEPS)))
+    session.close
+  end
+
+  it("shows the memory") do
+    let (_, session) = started
+    session.waitFor("No bootable disk.", 10.second)
+    let screen = session.memory(0xB8000, 0x8000).or(Binary.empty)
+    assert(screen.length == 0x8000)
+    assert((0..0x3FFF).any? { |i| screen.slice(i * 2, 4) == Binary.fromBytes([0x4E, 7, 0x6F, 7]) })
     session.close
   end
 

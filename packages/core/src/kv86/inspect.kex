@@ -7,6 +7,7 @@ module KV86.Inspect
 using KV86.Registers, only: [eflags, protected?, virtual?]
 using KV86.Slot
 using KV86.Cells
+using KV86.Memory
 using KV86.Word
 
 type CpuMode = RealMode
@@ -89,6 +90,16 @@ make Machine do
       instructions: this.peek(Slot.STEPS),
       clock: this.peek(Slot.CLOCK)
     }
+  end
+
+  # +count+ bytes of physical memory from +at+: ROM and video memory too, and
+  # FFh where there is nothing.
+  foul bytesAt(at: Integer, count: Integer) -> Binary do
+    # Reading video memory fills the adapter's latches, which a program would see.
+    let latch = this.peek(Slot.VGA_LATCH)
+    let bytes: [Integer] = (0..count - 1).map { |i| this.physRead(8, at + i) }
+    this.poke(Slot.VGA_LATCH, latch)
+    BEAM.erlang.list_to_binary(bytes)
   end
 
   private do

@@ -1,0 +1,89 @@
+# Machines over HTTP. With no disk, the BIOS says so and waits for a key.
+using KV86.Server, only: [site]
+using Net.HTTP, only: [Client, Headers, Server]
+
+record Caller do
+  client : Server<Client>
+  port   : Integer
+  host   : String = "127.0.0.1"
+end
+
+make Caller do
+  # The same computer under another name.
+  let at(host: String) -> This = New { host: host }
+
+  # The status and the body of the answer, or why there is none.
+  foul ask(method: String, path: String, body: String, headers: Headers) -> (Integer, String) do
+    let address = "http://${@host}:${@port}${path}"
+    match @client.request(method, address, headers, body.to(Binary).or(Binary.empty)) do
+      Ok(response) => (response.status.code, response.body.to(String).or("bytes"))
+      Error(why)   => (0, why.message)
+    end
+  end
+
+  foul get(path: String) -> (Integer, String) = this.ask("GET", path, "", Headers.empty)
+
+  foul post(path: String, body: String) -> (Integer, String) do
+    this.ask("POST", path, body, Headers.empty)
+  end
+end
+
+# Runs +act+ against a server of its own. Its folder has no disk images.
+foul served(act: Caller -> Void) -> Void or! Net.NetError do
+  let server = site("spec").background("127.0.0.1", 0).try
+  let client = Client.open.try
+  act(Caller { client: client, port: server.localAddress.port.value })
+  client.close
+  server.stop.try
+  Ok(())
+end
+
+describe("the server") do
+  it("starts a machine, runs it and shows its screen") do
+    let outcome = served do |caller|
+      let (made, about) = caller.post("/machines", `{"memory": 2}`)
+      assert(made == 201)
+      assert(about.contains?(`"machine":1`))
+      let (_, waited) = caller.post("/machines/1/wait", `{"text": "No bootable", "seconds": 10}`)
+      assert(waited.contains?(`"stopped":"reached"`))
+      let (_, screen) = caller.get("/machines/1/screen.txt")
+      assert(screen.contains?("No bootable disk."))
+      let (_, processor) = caller.get("/machines/1/cpu")
+      assert(processor.contains?(`"mode":"RealMode"`))
+      assert(caller.get("/machines/1/screen.png") == (200, "bytes"))
+    end
+    assert(outcome == Ok(()))
+  end
+
+  it("ends a machine") do
+    let outcome = served do |caller|
+      caller.post("/machines", "")
+      assert(caller.ask("DELETE", "/machines/1", "", Headers.empty) == (204, ""))
+      assert(caller.get("/machines") == (200, "[]"))
+      let (status, _) = caller.get("/machines/1")
+      assert(status == 404)
+    end
+    assert(outcome == Ok(()))
+  end
+
+  it("takes only the name of an image in its folder") do
+    let outcome = served do |caller|
+      ["../LICENSE", "/etc/hosts", "..", ".hidden", "", "missing.img"].each do |name|
+        let (status, _) = caller.post("/machines", `{"hda": "NAME"}`.replace("NAME", name))
+        assert(status == 400, name)
+      end
+      assert(caller.get("/machines") == (200, "[]"))
+    end
+    assert(outcome == Ok(()))
+  end
+
+  it("turns web pages away") do
+    let outcome = served do |caller|
+            let foreign = Headers.empty.add("Origin", "http://evil.example").or(Headers.empty)
+      let (first, _) = caller.at("127.1").get("/machines")
+      let (second, _) = caller.ask("POST", "/machines", "", foreign)
+      assert((first, second) == (403, 403))
+    end
+    assert(outcome == Ok(()))
+  end
+end

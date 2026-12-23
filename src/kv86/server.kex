@@ -1,0 +1,354 @@
+# Machines over HTTP, for programs in any language to drive.
+#
+#   POST   /machines                {"memory": 16, "hda": "dos.img"}
+#   GET    /machines
+#   GET    /machines/1
+#   DELETE /machines/1
+#   POST   /machines/1/run          {"seconds": 2.5}
+#   POST   /machines/1/wait         {"text": "C:\\>", "seconds": 30}
+#   POST   /machines/1/keys         {"text": "dir\n"}
+#   POST   /machines/1/mouse        {"across": 5, "down": -3, "buttons": 1}
+#   POST   /machines/1/resume
+#   POST   /machines/1/pause
+#   GET    /machines/1/screen.txt
+#   GET    /machines/1/screen.png
+#   GET    /machines/1/cpu
+#   GET    /machines/1/memory?at=0xB8000&count=4000
+#
+# A machine stands still but for +run+, +wait+ and +keys+, which answer when
+# they are done, and between +resume+ and +pause+. All seconds are on the
+# machine's own clock.
+#
+# This gives whoever can reach it the disk images in one folder, so it only
+# answers this computer, and turns web pages away.
+module KV86.Server
+
+using KV86.Cells
+using KV86.Disk, only: [DiskError]
+using KV86.Machine
+using KV86.Screen
+using KV86.Session
+using KV86.Slot
+using Rodolfo
+
+private do
+  let FOREVER = 4294967295                     # the longest call there can be, in milliseconds
+  let MOST_BYTES = 16777216                    # of memory in one answer
+  let DRIVES = [("fda", 0), ("fdb", 1), ("hda", 0x80), ("hdb", 0x81)]
+
+  # Every machine starts at the same moment, so that its runs are all the same.
+  let SOME_DAY -> DateTime.DateTime = DateTime.fromEpochSeconds(757382400)
+
+  # An answer that is not what was asked for: its HTTP status, and why.
+  type Refusal = | Refusal(Integer, String)
+
+  # A web page can reach this computer under a name of its own (DNS rebinding);
+  # the browser then sends that name.
+  let localOnly = Plug.around do |inner, env|
+    let host = env.request.headers.get("Host").or("").lowerCase
+    if ["localhost", "127.0.0.1"].any? { |name| host == name || host.startsWith?("${name}:") }
+      inner(env)
+    else
+      Response.JSON { status: 403, body: problem("only for this computer") }
+    end
+  end
+
+  let problem(why: String) -> String = JSON.stringify({ "error": why })
+
+  let answer(result: Rodolfo.Reply or! Refusal) -> Rodolfo.Reply do
+    result.or { |refusal| refused(refusal) }
+  end
+
+  refused : Refusal -> Rodolfo.Reply
+  let refused(Refusal(status, why)) do
+    Response.JSON { status: status, body: problem(why) }
+  end
+
+  # ---------------------------------------------------------------------------
+  # What a request says
+  # ---------------------------------------------------------------------------
+
+  required : X? -> Integer -> String -> X or! Refusal
+  let required(Just(found), _, _) = Ok(found)
+  let required(None, status, why) = Error(Refusal(status, why))
+
+  # The fields of the JSON object in the body; an empty body has none.
+  let fields(env: Context) -> Map<String, JSON.Value> or! Refusal do
+    let text = env.request.body.to(String).or("?")
+    return Ok({}) if text.trim.empty?
+    let value = JSON.parse(text).mapError { |_| Refusal(400, "the body is not JSON") }.try
+    required(JSON.fields(value), 400, "the body is not a JSON object")
+  end
+
+  let textIn(body: Map<String, JSON.Value>, name: String) -> String or! Refusal do
+    match body.get(name) do
+      Just(text: String) => Ok(text)
+      _                  => Error(Refusal(400, "\"${name}\" has to be a text"))
+    end
+  end
+
+  let integerIn(
+    body: Map<String, JSON.Value>, name: String, otherwise: Integer
+  ) -> Integer or! Refusal do
+    match body.get(name) do
+      Just(number: Integer) => Ok(number)
+      None                  => Ok(otherwise)
+      _                     => Error(Refusal(400, "\"${name}\" has to be a whole number"))
+    end
+  end
+
+  let flagIn(body: Map<String, JSON.Value>, name: String, otherwise: Bool) -> Bool or! Refusal do
+    match body.get(name) do
+      Just(flag: Bool) => Ok(flag)
+      None             => Ok(otherwise)
+      _                => Error(Refusal(400, "\"${name}\" has to be true or false"))
+    end
+  end
+
+  let timeIn(body: Map<String, JSON.Value>) -> Duration or! Refusal do
+    match body.get("seconds") do
+      Just(number: Integer) when number >= 0 => Ok(number.second)
+      Just(number: Float) when number >= 0.0 => Ok((number * 1000.0).round.millisecond)
+      _                                      => do
+        Error(Refusal(400, "\"seconds\" has to be a number"))
+      end
+    end
+  end
+
+  # A number in the query, which may be written as 0xB8000.
+  let integerInQuery(env: Context, name: String) -> Integer or! Refusal do
+    let text = env.query(name).or("")
+    let number = if text.startsWith?("0x")
+      Integer.parse(text.drop(2), 16)
+    else
+      Integer.parse(text)
+    end
+    let refusal = Refusal(400, "\"${name}\" has to be a number")
+    number.mapError { |_| refusal }.filter(refusal) { |value| value >= 0 }
+  end
+
+  foul chosen(machines: Server<Machines>, env: Context) -> Running or! Refusal do
+    let number = env.param("number").or("")
+    let found = alive(machines.find(Integer.parse(number).or(0))).try
+    required(found, 404, "there is no machine ${number}")
+  end
+
+  # ---------------------------------------------------------------------------
+  # The answers
+  # ---------------------------------------------------------------------------
+
+  let nothing -> Rodolfo.Reply = Response.Empty {}
+
+  foul summary(it: Running) -> Map<String, Integer> do
+    {
+      "machine": it.number,
+      "clock": it.machine.peek(Slot.CLOCK),
+      "instructions": it.machine.peek(Slot.STEPS)
+    }
+  end
+
+  # What a session answers, unless its machine has crashed.
+  let alive(result: X or! MessageError) -> X or! Refusal do
+    result.mapError { |_| Refusal(500, "the machine has crashed") }
+  end
+
+  # Why the machine stopped, and where it is now.
+  foul stopped(it: Running, result: Stop or! MessageError) -> Rodolfo.Reply or! Refusal do
+    let why = match alive(result).try do
+      Reached   => "reached"
+      OutOfTime => "out of time"
+      Paused    => "paused"
+      Off       => "off"
+    end
+    Ok(Response.JSON { body: JSON.stringify({ "stopped": why, "now": summary(it) }) })
+  end
+
+  foul started(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let body = fields(env).try
+    let megabytes = integerIn(body, "memory", 16).try
+    let scratch? = flagIn(body, "scratch", true).try
+    let pace = flagIn(body, "realTime", false).try then Real else Counted
+    return Error(Refusal(400, "\"memory\" is 2 to 64")) if megabytes != megabytes.clamp(2, 64)
+    let images = imagesIn(body, alive(machines.folder).try, DRIVES).try
+    let it = alive(machines.add(megabytes, pace)).try
+    match inserted(it.session, scratch?, images) do
+      Ok(_)          => Ok(Response.JSON { status: 201, body: JSON.stringify(summary(it)) })
+      Error(refusal) => do
+        discard(machines, it)
+        Error(refusal)
+      end
+    end
+  end
+
+  # The images that +body+ names, each with the number of its drive.
+  imagesIn : Map<String, JSON.Value> -> String -> [(String, Integer)]
+             -> [(Integer, String)] or! Refusal
+  let imagesIn(_, _, []) = Ok([])
+  let imagesIn(body, folder, [(name, drive) | rest]) do
+    let others = imagesIn(body, folder, rest).try
+    return Ok(others) if !body.has?(name)
+    Ok([(drive, imagePath(folder, textIn(body, name).try).try) | others])
+  end
+
+  inserted : Server<Session> -> Bool -> [(Integer, String)] -> Void or! Refusal
+  foul inserted(_, _, []) = Ok(())
+  foul inserted(session, scratch?, [(drive, path) | rest]) do
+    match session.insert(drive, path, scratch?) do
+      Ok(_)    => inserted(session, scratch?, rest)
+      Error(_) => do
+        let name = FS.Path.basename(path)
+        Error(Refusal(400, "\"${name}\" is no disk image, or cannot be opened"))
+      end
+    end
+  end
+
+  # Only the name of a file in the folder will do, not a path out of it.
+  let imagePath(folder: String, name: String) -> String or! Refusal do
+    if name.blank? || name.startsWith?(".") || name.contains?("/") || name.contains?("\0")
+      Error(Refusal(400, "\"${name}\" is not the name of an image"))
+    else
+      Ok(FS.Path.join(folder, name))
+    end
+  end
+
+  foul discard(machines: Server<Machines>, it: Running) -> Void do
+    it.session.close
+    machines.forget(it.number)
+  end
+
+  foul shown(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    Ok(Response.JSON { body: JSON.stringify(summary(chosen(machines, env).try)) })
+  end
+
+  foul ended(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    discard(machines, chosen(machines, env).try)
+    Ok(nothing)
+  end
+
+  foul ran(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let it = chosen(machines, env).try
+    let time = timeIn(fields(env).try).try
+    stopped(it, it.session.pass(time))
+  end
+
+  foul waited(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let it = chosen(machines, env).try
+    let body = fields(env).try
+    let wanted = textIn(body, "text").try
+    let time = timeIn(body).try
+    stopped(it, it.session.waitFor(wanted, time))
+  end
+
+  foul typed(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let it = chosen(machines, env).try
+    let text = textIn(fields(env).try, "text").try
+    stopped(it, it.session.type(text))
+  end
+
+  foul moved(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let it = chosen(machines, env).try
+    let body = fields(env).try
+    let across = integerIn(body, "across", 0).try
+    let down = integerIn(body, "down", 0).try
+    let buttons = integerIn(body, "buttons", 0).try
+    it.session.mouse(across, down, buttons)
+    Ok(nothing)
+  end
+
+  foul resumed(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    chosen(machines, env).try.session.resume
+    Ok(nothing)
+  end
+
+  foul paused(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    chosen(machines, env).try.session.pause
+    Ok(nothing)
+  end
+
+  foul processor(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let state = alive(chosen(machines, env).try.session.cpu).try
+    Ok(Response.JSON { body: JSON.stringify(state) })
+  end
+
+  foul screenText(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    Ok(Response.Text { body: chosen(machines, env).try.machine.text })
+  end
+
+  foul screenPicture(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let image = chosen(machines, env).try.machine.render(true)
+    Ok(Response.Raw { body: Screen.png(image), contentType: "image/png" })
+  end
+
+  foul memory(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let it = chosen(machines, env).try
+    let at = integerInQuery(env, "at").try
+    let count = integerInQuery(env, "count").try
+    if count < 1 || count > MOST_BYTES
+      return Error(Refusal(400, "\"count\" is 1 to ${MOST_BYTES}"))
+    end
+    Ok(Response.Raw { body: alive(it.session.memory(at, count)).try })
+  end
+end
+
+# A machine that is switched on.
+record Running do
+  number  : Integer
+  machine : Machine
+  session : Server<Session>
+end
+
+# The machines there are. They belong to this process, and end with it, so the
+# one that answers a request does not start them itself.
+record Machines do
+  images  : String                             # the folder with the disk images
+  running : Map<Integer, Running> = Map.from([])
+  newest  : Integer = 0
+end
+
+serving Machines do
+  slot all -> [Running] = @running.values.sortBy(&.number)
+
+  slot find(number: Integer) -> Running? = @running.get(number)
+
+  foul slot add(megabytes: Integer, pace: Pace) -> Running do
+    let machine = create(megabytes, SOME_DAY)
+    let session = open(machine, pace).within(FOREVER)
+    let added = Running { number: @newest + 1, machine: machine, session: session }
+    new.newest = added.number
+    new.running = @running.put(added.number, added)
+    added
+  end
+
+  async slot forget(number: Integer) do
+    new.running = @running.delete(number)
+  end
+
+  slot folder -> String = @images
+end
+
+# What the server at +images+, a folder with disk images, answers.
+foul site(images: String) -> Rodolfo.Router do
+  let machines = Process.spawn(Machines { images: images })
+  Rodolfo.router do
+    plug(localOnly)
+    plug(Plug.sameOrigin())
+
+    post "/machines" do |env| answer(started(machines, env)) end
+    get "/machines" do |_|
+      Response.JSON { body: JSON.stringify(machines.all.or([]).map { |it| summary(it) }) }
+    end
+
+    get "/machines/:number" do |env| answer(shown(machines, env)) end
+    delete "/machines/:number" do |env| answer(ended(machines, env)) end
+    post "/machines/:number/run" do |env| answer(ran(machines, env)) end
+    post "/machines/:number/wait" do |env| answer(waited(machines, env)) end
+    post "/machines/:number/keys" do |env| answer(typed(machines, env)) end
+    post "/machines/:number/mouse" do |env| answer(moved(machines, env)) end
+    post "/machines/:number/resume" do |env| answer(resumed(machines, env)) end
+    post "/machines/:number/pause" do |env| answer(paused(machines, env)) end
+    get "/machines/:number/cpu" do |env| answer(processor(machines, env)) end
+    get "/machines/:number/screen.txt" do |env| answer(screenText(machines, env)) end
+    get "/machines/:number/screen.png" do |env| answer(screenPicture(machines, env)) end
+    get "/machines/:number/memory" do |env| answer(memory(machines, env)) end
+  end
+end

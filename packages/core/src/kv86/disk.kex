@@ -5,7 +5,6 @@
 # process dictionary, and so waits for a server only the first time.
 module KV86.Disk
 
-using FS
 using KV86.Local
 
 record Drive do
