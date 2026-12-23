@@ -13,6 +13,7 @@ using KV86.Local
 using KV86.Slot
 using KV86.Registers, only: [virtual?, setReg]
 using KV86.Segments, only: [setReal]
+using KV86.Video, only: [closePages]
 
 # What the ROM is asked to do. +Write+ has a port and a value, +Read+ a port,
 # +Fill+ a segment, a number of words and their value. +Copy+ has a segment and
@@ -35,6 +36,10 @@ private do
     elif cell >= Slot.VGA_DAC
       let parts = [16, 8, 0].map { |shift| Bits.and(Bits.shiftRight(value, shift), 63) }
       [Write(0x3C8, cell - Slot.VGA_DAC), ...parts.map { |part| Write(0x3C9, part) }]
+    elif cell >= Slot.VGA_MORE
+      [Write(0x3D4, cell - Slot.VGA_MORE + 0x30), Write(0x3D5, value)]
+    elif cell == Slot.VGA_BANK
+      [Write(0x3CD, value)]
     elif cell >= Slot.VGA_ATTR
       [Read(0x3DA), Write(0x3C0, cell - Slot.VGA_ATTR), Write(0x3C0, value), Write(0x3C0, 0x20)]
     elif cell >= Slot.VGA_CRTC
@@ -53,6 +58,7 @@ make Machine do
     if this.virtual?
       PENDING.keep([...PENDING.value.or([]), ...writesFor(cell, value)])
     else
+      this.closePages
       this.poke(cell, value)
       this.poke(Slot.VGA_FLIP, 0) if cell == Slot.VGA_INDEX + 3
     end
