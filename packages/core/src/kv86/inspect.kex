@@ -1,0 +1,119 @@
+# The state of the processor, for people and programs that look inside.
+#
+# Any process can call +cpu+ on a machine. While it runs, the parts may be
+# from different moments; +KV86.Session.cpu+ takes them all from one.
+module KV86.Inspect
+
+using KV86.Registers, only: [eflags, protected?, virtual?]
+using KV86.Slot
+using KV86.Word
+
+type CpuMode = RealMode
+             | ProtectedMode
+             | Virtual8086
+
+record SegmentState do
+  selector : Integer
+  base     : Integer
+  limit    : Integer
+  access   : Integer                           # descriptor bits 8 to 15, with G and D/B above them
+end
+
+record TableState do
+  base  : Integer
+  limit : Integer
+end
+
+record CpuState do
+  mode         : CpuMode
+  privilege    : Integer                       # 0 to 3
+  halted?      : Bool
+  code32?      : Bool                          # whether CS holds 32-bit code
+  eax          : Integer
+  ebx          : Integer
+  ecx          : Integer
+  edx          : Integer
+  esi          : Integer
+  edi          : Integer
+  ebp          : Integer
+  esp          : Integer
+  eip          : Integer
+  eflags       : Integer
+  flags        : [String]                      # the names of those that are set
+  es           : SegmentState
+  cs           : SegmentState
+  ss           : SegmentState
+  ds           : SegmentState
+  fs           : SegmentState
+  gs           : SegmentState
+  cr0          : Integer
+  cr2          : Integer
+  cr3          : Integer
+  gdt          : TableState
+  idt          : TableState
+  instructions : Integer                       # since power-on
+  clock        : Integer                       # nanoseconds since power-on
+end
+
+make Machine do
+  foul cpu -> CpuState do
+    let eflags = this.eflags
+    CpuState {
+      mode: this.cpuMode,
+      privilege: this.peek(Slot.CPL),
+      halted?: any?(this.peek(Slot.ATTN), 4),
+      code32?: any?(this.peek(Slot.MODE), 1),
+      eax: this.peek(Slot.EAX),
+      ebx: this.peek(Slot.EBX),
+      ecx: this.peek(Slot.ECX),
+      edx: this.peek(Slot.EDX),
+      esi: this.peek(Slot.ESI),
+      edi: this.peek(Slot.EDI),
+      ebp: this.peek(Slot.EBP),
+      esp: this.peek(Slot.ESP),
+      eip: this.peek(Slot.EIP),
+      eflags: eflags,
+      flags: flagNames(eflags),
+      es: this.segmentState(0),
+      cs: this.segmentState(1),
+      ss: this.segmentState(2),
+      ds: this.segmentState(3),
+      fs: this.segmentState(4),
+      gs: this.segmentState(5),
+      cr0: this.peek(Slot.CR0),
+      cr2: this.peek(Slot.CR2),
+      cr3: this.peek(Slot.CR3),
+      gdt: TableState { base: this.peek(Slot.GDT_BASE), limit: this.peek(Slot.GDT_LIMIT) },
+      idt: TableState { base: this.peek(Slot.IDT_BASE), limit: this.peek(Slot.IDT_LIMIT) },
+      instructions: this.peek(Slot.STEPS),
+      clock: this.peek(Slot.CLOCK)
+    }
+  end
+
+  private do
+    foul cpuMode -> CpuMode do
+      if !this.protected?
+        RealMode
+      else
+        this.virtual? then Virtual8086 else ProtectedMode
+      end
+    end
+
+    foul segmentState(index: Integer) -> SegmentState do
+      SegmentState {
+        selector: this.peek(Slot.SELECTOR + index),
+        base: this.peek(Slot.BASE + index),
+        limit: this.peek(Slot.LIMIT + index),
+        access: this.peek(Slot.ACCESS + index)
+      }
+    end
+  end
+end
+
+# The names of the flags that are set in +eflags+, by their usual two letters.
+let flagNames(eflags: Integer) -> [String] do
+  [
+    ("CF", 0), ("PF", 2), ("AF", 4), ("ZF", 6), ("SF", 7), ("TF", 8), ("IF", 9),
+    ("DF", 10), ("OF", 11), ("NT", 14), ("RF", 16), ("VM", 17)
+  ].filter { |_, index| bit(eflags, index) == 1 }.map { |name, _| name }
+end

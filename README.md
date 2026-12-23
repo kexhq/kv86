@@ -71,6 +71,7 @@ main do
   session.type("dir\n")
   session.pass(1.second)
   IO.printLine(machine.text)
+  IO.inspect(session.cpu)                  # registers, flags, segments
   session.close
 end
 ```

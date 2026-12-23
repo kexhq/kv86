@@ -68,6 +68,15 @@ describe("a session") do
     session.close
   end
 
+  it("shows the processor") do
+    let (machine, session) = started
+    session.waitFor("No bootable disk.", 10.second)
+    let state = session.cpu
+    assert(state.map(&.eip) == Ok(machine.peek(Slot.EIP)))
+    assert(state.map(&.instructions) == Ok(machine.peek(Slot.STEPS)))
+    session.close
+  end
+
   it("refuses an image that is not there") do
     let (_, session) = started
     let answer = session.insert(0, "/no/such.img", true)

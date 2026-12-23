@@ -12,6 +12,7 @@ module KV86.Session
 using KV86.Word
 using KV86.Slot
 using KV86.Disk
+using KV86.Inspect
 using KV86.Keys, only: [scansFor]
 using KV86.Machine
 using KV86.Screen, only: [text]
@@ -110,6 +111,9 @@ serving Session do
   foul slot insert(number: Integer, path: String, scratch?: Bool) -> Void or! DiskError do
     Disk.insert(number, path, scratch?).map { |_| () }
   end
+
+  # The state of the processor, between two instructions.
+  foul slot cpu -> CpuState = @machine.cpu
 
   # Runs for +time+ on the machine's own clock.
   foul slot pass(time: Duration) -> Reply<Stop> do
