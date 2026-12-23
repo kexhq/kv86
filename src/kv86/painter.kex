@@ -39,7 +39,7 @@ let fitted(width: Integer, height: Integer) -> (Integer, Integer, Integer, Integ
 end
 
 private do
-  foul now -> Integer = BEAM.erlang.monotonic_time(:millisecond)
+  foul now -> Integer = Time.monotonicNanos / 1000000
 
   foul drawImage(painter: Painter, image: Image) -> Void do
     BEAM.wxGLCanvas.setCurrent(painter.canvas, painter.context)

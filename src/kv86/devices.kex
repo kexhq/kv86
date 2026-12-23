@@ -642,15 +642,16 @@ private do
 
   foul clockIn(m: Any, index: Integer) -> Integer do
     if index < 10
-      let ((year, month, day), (hour, minute, second)) = BEAM.calendar.local_time()
+      let now = DateTime.now
       match index do
-        0 => decimal(second)
-        2 => decimal(minute)
-        4 => decimal(hour)
-        6 => BEAM.calendar.day_of_the_week(year, month, day) % 7 + 1
-        7 => decimal(day)
-        8 => decimal(month)
-        9 => decimal(year % 100)
+        0 => decimal(now.second)
+        2 => decimal(now.minute)
+        4 => decimal(now.hour)
+        # From Sunday, which is 1.
+        6 => now.weekday.number % 7 + 1
+        7 => decimal(now.day)
+        8 => decimal(now.month)
+        9 => decimal(now.year % 100)
         _ => peek(m, Slot.CMOS + index)
       end
     else

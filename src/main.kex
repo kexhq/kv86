@@ -74,14 +74,14 @@ foul headless(options: ParsedOptions) -> Integer do
     end
     Ok(m)        => do
       let seconds = options.integerValue("seconds").or(30).to(Float).or(30.0)
-      let begun: Integer = BEAM.erlang.monotonic_time(:millisecond)
+      let begun = Time.monotonicNanos
       runFor(m, seconds)
       options.list("type").each do |text|
         perform(m, text)
         runFor(m, seconds)
       end
       Disk.settle
-      let spent: Integer = BEAM.erlang.monotonic_time(:millisecond) - begun
+      let spent = (Time.monotonicNanos - begun) / 1000000
       IO.printLine(Screen.text(m))
       IO.printError("${peek(m, KV86.Slot.STEPS)} instructions in ${spent} ms")
       IO.printError(registersText(m))

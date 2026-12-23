@@ -45,12 +45,10 @@ end
 # Runs until the window closes or +enough?+ says so, which is asked between
 # slices.
 foul run(m: Any, pace: Pace, enough?: Any -> Bool) -> Ending do
-  turn(m, pace, wallClock - peek(m, Slot.CLOCK), enough?)
+  turn(m, pace, Time.monotonicNanos - peek(m, Slot.CLOCK), enough?)
 end
 
 private do
-  foul wallClock -> Integer = BEAM.erlang.monotonic_time(:nanosecond)
-
   foul turn(m: Any, pace: Pace, origin: Integer, enough?: Any -> Bool) -> Ending do
     if peek(m, Slot.STOP) == 1
       Closed
@@ -81,12 +79,11 @@ private do
         poke(m, Slot.CLOCK, idle? then due else clock + steps.max(1) * KV86.Machine.INSTRUCTION)
       end
       Real => do
-        let now = wallClock - origin
+        let now = Time.monotonicNanos - origin
         if halted? && due > now
-          let rest: Integer = ((due - now) / 1000000).clamp(1, 5)
-          BEAM.timer.sleep(rest)
+          Task.sleep(((due - now) / 1000000).clamp(1, 5))
         end
-        poke(m, Slot.CLOCK, (wallClock - origin).max(clock))
+        poke(m, Slot.CLOCK, (Time.monotonicNanos - origin).max(clock))
       end
     end
   end
