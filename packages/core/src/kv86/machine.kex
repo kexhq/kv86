@@ -63,8 +63,8 @@ make Machine do
 
   # Moves the mouse, with these buttons down (1 left, 2 right, 4 middle).
   foul sendMouse(dx: Integer, dy: Integer, buttons: Integer) -> Void do
-    let across = dx.clamp(-255, 255) + 256
-    let down = dy.clamp(-255, 255) + 256
+    let across = dx.clamp(-511, 511) + 512
+    let down = dy.clamp(-511, 511) + 512
     this.enqueue(0x1000000 + Bits.shiftLeft(buttons, 20) + Bits.shiftLeft(across, 10) + down)
   end
 
@@ -132,8 +132,8 @@ make Machine do
         if event < 0x1000000
           this.sendKey(event)
         else
-          let across = Bits.and(Bits.shiftRight(event, 10), 1023) - 256
-          this.moveMouse(across, Bits.and(event, 1023) - 256, Bits.and(Bits.shiftRight(event, 20), 7))
+          let across = Bits.and(Bits.shiftRight(event, 10), 1023) - 512
+          this.moveMouse(across, Bits.and(event, 1023) - 512, Bits.and(Bits.shiftRight(event, 20), 7))
         end
         this.poke(Slot.INPUT_HEAD, Bits.and(head + 1, 511))
         this.takeInput

@@ -507,9 +507,12 @@ make Machine do
           this.send(0x100 + Bits.and(dx, 0xFF))
           this.send(0x100 + Bits.and(dy, 0xFF))
         end
-        this.poke(Slot.MOUSE + MOVED_X, 0)
-        this.poke(Slot.MOUSE + MOVED_Y, 0)
-        this.poke(Slot.MOUSE + CHANGED, 0)
+        # A packet holds no more than 255 each way. The rest goes in the next.
+        let across = this.peek(Slot.MOUSE + MOVED_X) - dx
+        let down = this.peek(Slot.MOUSE + MOVED_Y) + dy
+        this.poke(Slot.MOUSE + MOVED_X, across)
+        this.poke(Slot.MOUSE + MOVED_Y, down)
+        this.poke(Slot.MOUSE + CHANGED, (across, down) == (0, 0) then 0 else 1)
       end
     end
 

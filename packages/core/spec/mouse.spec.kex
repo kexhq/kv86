@@ -1,0 +1,31 @@
+using KV86.Cells
+using KV86.Devices, only: [REPORTING, deliver, moveMouse, portIn]
+using KV86.Machine, only: [create]
+using KV86.Slot, as: Slot
+
+describe("the mouse") do
+  it("sends a long way in several packets") do
+    let m = create(2)
+    m.poke(Slot.MOUSE + REPORTING, 1)
+    m.moveMouse(600, -300, 0)
+    assert(packets(m, 3) == [(255, 255), (255, 45), (90, 0)])
+  end
+end
+
+# How far across and up the next +count+ packets say it went.
+foul packets(m: Machine, count: Integer) -> [(Integer, Integer)] do
+  (1..count).map do |_|
+    let signs = m.byte
+    let across = m.byte
+    let up = m.byte
+    (across - Bits.and(signs, 0x10) * 16, up - Bits.and(signs, 0x20) * 8)
+  end
+end
+
+make Machine do
+  # The next byte the controller has.
+  foul byte -> Integer do
+    this.deliver
+    this.portIn(8, 0x60)
+  end
+end
