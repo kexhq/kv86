@@ -5,6 +5,16 @@ module KV86.Keys
 let plainText -> String = "??1234567890-=\u{8}\tqwertyuiop[]\r?asdfghjkl;'`?\\zxcvbnm,./?*? "
 let shiftText -> String = "??!@#$%^&*()_+\u{8}\tQWERTYUIOP{}\r?ASDFGHJKL:\"~?|ZXCVBNM<>??*? "
 
+# The keys that have a name rather than a character, by wxWidgets' numbers.
+let NAMED -> Map<String, Integer> = {
+  "backspace": 8, "tab": 9, "enter": 13, "escape": 27, "esc": 27, "space": 32,
+  "shift": 306, "alt": 307, "ctrl": 308, "capslock": 311, "numlock": 364, "scrolllock": 365,
+  "left": 314, "up": 315, "right": 316, "down": 317, "end": 312, "home": 313,
+  "pageup": 366, "pagedown": 367, "insert": 322, "delete": 127,
+  "f1": 340, "f2": 341, "f3": 342, "f4": 343, "f5": 344, "f6": 345,
+  "f7": 346, "f8": 347, "f9": 348, "f10": 349, "f11": 350, "f12": 351
+}
+
 # The bit of 0040:0017 that a key held down sets, or 0.
 shiftOf : Integer -> Bool -> Integer
 let shiftOf(0x2A, extended?) = extended? then 0 else 2
@@ -173,6 +183,39 @@ let scansFor(text: String) -> [Integer] do
       _                  => []
     end
   end.flatten
+end
+
+# A scan code to send, and the nanoseconds to the next one.
+record Stroke do
+  scan : Integer
+  wait : Integer
+end
+
+# What presses the keys of a chord such as "up", "a" or "ctrl+alt+delete", with
+# +apart+ between them, holds them all for +hold+ and lets go. The error is
+# the name that is no key.
+let strokesFor(chord: String, hold: Integer, apart: Integer) -> [Stroke] or! String do
+  let names = chord.split("+").map { |name| name.trim.lowerCase }
+  let unknown = names.find { |name| !codeCalled(name).set? }
+  if let Just(name) = unknown
+    return Error(name)
+  end
+  let codes = names.filterMap(~codeCalled)
+  let downs = codes.map { |code| scansOf(code, true) }.flatten
+  let ups = codes.reverse.map { |code| scansOf(code, false) }.flatten
+  let last = downs.count - 1
+  # E0h is only the first half of a code.
+  let wait(scan: Integer) -> Integer = scan == 0xE0 then 0 else apart
+  let held = downs.mapIndexed do |scan, i|
+    Stroke { scan: scan, wait: i == last then hold else wait(scan) }
+  end
+  Ok([...held, ...ups.map { |scan| Stroke { scan: scan, wait: wait(scan) } }])
+end
+
+# The number wxWidgets has for the key called +name+.
+let codeCalled(name: String) -> Integer? do
+  return NAMED.get(name) if name.count != 1
+  name.first.map(&.codepoint).filter { |code| code > 32 && code < 127 }
 end
 
 # The scan codes of the key that wxWidgets calls +code+, for going down or

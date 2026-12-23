@@ -1,0 +1,187 @@
+# The machines that programs drive, for the servers that offer them: over HTTP
+# in +KV86.Server+, and to language models in +KV86.Mcp+.
+#
+# A request comes as the fields of a JSON object. Whoever sends one reaches the
+# disk images in one folder, and nothing else.
+module KV86.Machines
+
+using KV86.Cells
+using KV86.Disk, only: [DiskError]
+using KV86.Keys, only: [Stroke, strokesFor]
+using KV86.Machine
+using KV86.Session
+using KV86.Slot
+
+# Why there is no answer.
+type Refusal = Invalid(String)                 # the request makes no sense
+             | Missing(String)                 # there is no such machine
+             | Crashed
+
+# The fields of a request.
+type Fields = Map<String, JSON.Value>
+
+private do
+  let FOREVER = 4294967295                     # the longest call there can be, in milliseconds
+  let DRIVES = [("fda", 0), ("fdb", 1), ("hda", 0x80), ("hdb", 0x81)]
+
+  # Every machine starts at the same moment, so that its runs are all the same.
+  let SOME_DAY -> DateTime.DateTime = DateTime.fromEpochSeconds(757382400)
+end
+
+# A machine that is switched on.
+record Running do
+  number  : Integer
+  machine : Machine
+  session : Server<Session>
+end
+
+# The machines there are. They belong to this process, and end with it, so the
+# one that answers a request does not start them itself.
+record Machines do
+  images  : String                             # the folder with the disk images
+  running : Map<Integer, Running> = Map.from([])
+  newest  : Integer = 0
+end
+
+serving Machines do
+  slot all -> [Running] = @running.values.sortBy(&.number)
+
+  slot find(number: Integer) -> Running? = @running.get(number)
+
+  foul slot add(megabytes: Integer, pace: Pace) -> Running do
+    let machine = create(megabytes, SOME_DAY)
+    let session = open(machine, pace).within(FOREVER)
+    let added = Running { number: @newest + 1, machine: machine, session: session }
+    new.newest = added.number
+    new.running = @running.put(added.number, added)
+    added
+  end
+
+  async slot forget(number: Integer) do
+    new.running = @running.delete(number)
+  end
+
+  slot folder -> String = @images
+end
+
+# -----------------------------------------------------------------------------
+# What a request says
+# -----------------------------------------------------------------------------
+
+let textIn(fields: Fields, name: String) -> String or! Refusal do
+  match fields.get(name) do
+    Just(text: String) => Ok(text)
+    _                  => Error(Invalid("\"${name}\" has to be a text"))
+  end
+end
+
+let integerIn(fields: Fields, name: String, otherwise: Integer) -> Integer or! Refusal do
+  match fields.get(name) do
+    Just(number: Integer) => Ok(number)
+    None                  => Ok(otherwise)
+    _                     => Error(Invalid("\"${name}\" has to be a whole number"))
+  end
+end
+
+let flagIn(fields: Fields, name: String, otherwise: Bool) -> Bool or! Refusal do
+  match fields.get(name) do
+    Just(flag: Bool) => Ok(flag)
+    None             => Ok(otherwise)
+    _                => Error(Invalid("\"${name}\" has to be true or false"))
+  end
+end
+
+# A time in seconds; without +otherwise+ there has to be one.
+let timeIn(fields: Fields, name: String, otherwise: Duration? = None) -> Duration or! Refusal do
+  match (fields.get(name), otherwise) do
+    (Just(number: Integer), _) when number >= 0 => Ok(number.second)
+    (Just(number: Float), _) when number >= 0.0 => Ok((number * 1000.0).round.millisecond)
+    (None, Just(time))                          => Ok(time)
+    _                                           => do
+      Error(Invalid("\"${name}\" has to be a number of seconds"))
+    end
+  end
+end
+
+# -----------------------------------------------------------------------------
+# What it asks for
+# -----------------------------------------------------------------------------
+
+# What a session answers, unless its machine has crashed.
+let alive(result: X or! MessageError) -> X or! Refusal = result.mapError { |_| Crashed }
+
+let reason(stop: Stop) -> String do
+  match stop do
+    Reached   => "reached"
+    OutOfTime => "out of time"
+    Paused    => "paused"
+    Off       => "off"
+  end
+end
+
+# Starts the machine that +fields+ describe, standing still.
+foul started(machines: Server<Machines>, fields: Fields) -> Running or! Refusal do
+  let megabytes = integerIn(fields, "memory", 16).try
+  let scratch? = flagIn(fields, "scratch", true).try
+  let pace = flagIn(fields, "realTime", false).try then Real else Counted
+  return Error(Invalid("\"memory\" is 2 to 64")) if megabytes != megabytes.clamp(2, 64)
+  let images = imagesIn(fields, alive(machines.folder).try, DRIVES).try
+  let it = alive(machines.add(megabytes, pace)).try
+  match inserted(it.session, scratch?, images) do
+    Ok(_)          => Ok(it)
+    Error(refusal) => do
+      discard(machines, it)
+      Error(refusal)
+    end
+  end
+end
+
+foul discard(machines: Server<Machines>, it: Running) -> Void do
+  it.session.close
+  machines.forget(it.number)
+end
+
+# Presses each of +chords+ in turn, its keys held down together for +hold+.
+foul pressed(it: Running, chords: [String], hold: Duration) -> Stop or! Refusal do
+  alive(it.session.strike(strokesOf(chords, hold.wholeNanoseconds).try))
+end
+
+private do
+  strokesOf : [String] -> Integer -> [Stroke] or! Refusal
+  let strokesOf([], _) = Ok([])
+  let strokesOf([chord | rest], hold) do
+    let first = strokesFor(chord, hold, KEY_TIME)
+      .mapError { |name| Invalid("there is no key \"${name}\"") }
+    Ok([...first.try, ...strokesOf(rest, hold).try])
+  end
+
+  # The images that +fields+ name, each with the number of its drive.
+  imagesIn : Fields -> String -> [(String, Integer)] -> [(Integer, String)] or! Refusal
+  let imagesIn(_, _, []) = Ok([])
+  let imagesIn(fields, folder, [(name, drive) | rest]) do
+    let others = imagesIn(fields, folder, rest).try
+    return Ok(others) if !fields.has?(name)
+    Ok([(drive, imagePath(folder, textIn(fields, name).try).try) | others])
+  end
+
+  inserted : Server<Session> -> Bool -> [(Integer, String)] -> Void or! Refusal
+  foul inserted(_, _, []) = Ok(())
+  foul inserted(session, scratch?, [(drive, path) | rest]) do
+    match session.insert(drive, path, scratch?) do
+      Ok(_)    => inserted(session, scratch?, rest)
+      Error(_) => do
+        let name = FS.Path.basename(path)
+        Error(Invalid("\"${name}\" is no disk image, or cannot be opened"))
+      end
+    end
+  end
+
+  # Only the name of a file in the folder will do, not a path out of it.
+  let imagePath(folder: String, name: String) -> String or! Refusal do
+    if name.blank? || name.startsWith?(".") || name.contains?("/") || name.contains?("\0")
+      Error(Invalid("\"${name}\" is not the name of an image"))
+    else
+      Ok(FS.Path.join(folder, name))
+    end
+  end
+end

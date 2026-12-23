@@ -1,0 +1,461 @@
+# Machines for language models to use: a server for the Model Context Protocol,
+# over standard input and output, one JSON message to a line.
+#
+# Every tool that lets a machine run answers with its screen, as text or as a
+# picture, so that one call is one look. Between calls the machine stands
+# still, however long the model thinks.
+#
+# It speaks the version of the protocol without a handshake, 2026-07-28, and
+# the ones before it that begin with +initialize+.
+module KV86.Mcp
+
+using JSON
+using KV86.Cells
+using KV86.Inspect
+using KV86.Machine
+using KV86.Machines
+using KV86.Screen
+using KV86.Session
+using KV86.Slot
+
+private do
+  let MODERN = ["2026-07-28"]
+  let WITH_HANDSHAKE = ["2025-11-25", "2025-06-18", "2025-03-26"]
+
+  let ABOUT = `
+    These are 386 PCs, without a disk unless you give them one: see "images", then "start".
+    A machine stands still between calls, and all seconds are on its own clock.
+    Wait for a text such as a prompt with "wait"; in a graphics mode "run" and look.
+    Use "type" for text and "press" for all other keys, and to hold keys down in games.
+  `
+
+  # What a caller has done wrong, as JSON-RPC counts it.
+  let NOT_JSON = -32700
+  let NOT_A_REQUEST = -32600
+  let NO_SUCH_METHOD = -32601
+  let BAD_PARAMETERS = -32602
+  let OTHER_VERSION = -32022
+
+  # At about real time, a call is then over before a client gives up on it.
+  let LONGEST = 60.second
+  let MOST_BYTES = 4096                        # of memory in one answer
+  let CLICK = 100.millisecond
+
+  record Field do
+    name      : String
+    kind      : String                         # its type in JSON Schema
+    about     : String
+    required? : Bool = false
+  end
+
+  record Tool do
+    name   : String
+    about  : String
+    fields : [Field] = []
+    act    : Server<Machines> -> Fields -> [Value] or! Refusal
+  end
+
+  let MACHINE = Field {
+    name: "machine", kind: "integer", about: "Its number; without one, the newest machine"
+  }
+
+  let after(seconds: String) -> Field do
+    Field { name: "seconds", kind: "number", about: "How long to run afterwards; ${seconds} if left out" }
+  end
+
+  let image(name: String, drive: String) -> Field do
+    Field { name: name, kind: "string", about: "The image in drive ${drive}, a name that \"images\" gives" }
+  end
+
+  let TOOLS = [
+    Tool {
+      name: "images",
+      about: "List the disk images there are.",
+      act: ~images
+    },
+    Tool {
+      name: "start",
+      about: "Switch on a new machine, which then stands still before its first instruction.",
+      fields: [
+        image("hda", "C:"), image("hdb", "D:"), image("fda", "A:"), image("fdb", "B:"),
+        Field { name: "memory", kind: "integer", about: "Megabytes, 2 to 64; 16 if left out" },
+        Field {
+          name: "scratch", kind: "boolean",
+          about: "Forget what the machine writes to its disks; true if left out. False changes the images"
+        }
+      ],
+      act: ~switchedOn
+    },
+    Tool {
+      name: "run",
+      about: "Let the machine run, and show its screen.",
+      fields: [
+        Field { name: "seconds", kind: "number", about: "How long, up to 60", required?: true },
+        MACHINE
+      ],
+      act: ~ran
+    },
+    Tool {
+      name: "wait",
+      about: "Run until a text is on the screen of a text mode, and show the screen.",
+      fields: [
+        Field { name: "text", kind: "string", about: "The text", required?: true },
+        Field { name: "seconds", kind: "number", about: "For how long at most, up to 60; 30 if left out" },
+        MACHINE
+      ],
+      act: ~waited
+    },
+    Tool {
+      name: "type",
+      about: "Type a text, such as a command, and show the screen.",
+      fields: [
+        Field { name: "text", kind: "string", about: "The text", required?: true },
+        Field { name: "enter", kind: "boolean", about: "Press Enter after the text" },
+        after("0.5"),
+        MACHINE
+      ],
+      act: ~typed
+    },
+    Tool {
+      name: "press",
+      about: "Press keys, or hold them down, and show the screen.",
+      fields: [
+        Field {
+          name: "keys", kind: "string", required?: true,
+          about: "One key such as up, enter, escape, f1 or a; with + several held together, such as ctrl+c or up+right; with spaces one after the other, such as down down enter"
+        },
+        Field { name: "hold", kind: "number", about: "Seconds to hold each down; 0.05 if left out" },
+        after("0.5"),
+        MACHINE
+      ],
+      act: ~pressedKeys
+    },
+    Tool {
+      name: "mouse",
+      about: "Move the mouse from where it is, press its buttons, and show the screen.",
+      fields: [
+        Field { name: "across", kind: "integer", about: "To the right, -500 to 500; software may speed it up" },
+        Field { name: "down", kind: "integer", about: "Down, -500 to 500" },
+        Field { name: "buttons", kind: "integer", about: "Held down from now on: 1 left, 2 right, 4 middle, or a sum; 0 if left out" },
+        Field { name: "click", kind: "boolean", about: "Let go of the buttons again after the move" },
+        after("0.2"),
+        MACHINE
+      ],
+      act: ~moved
+    },
+    Tool {
+      name: "screen",
+      about: "Show the screen, without running.",
+      fields: [MACHINE],
+      act: ~looked
+    },
+    Tool {
+      name: "cpu",
+      about: "Show the registers, flags, segments and tables of the processor.",
+      fields: [MACHINE],
+      act: ~processor
+    },
+    Tool {
+      name: "memory",
+      about: "Show physical memory, in hexadecimal.",
+      fields: [
+        Field { name: "at", kind: "integer", about: "The first address", required?: true },
+        Field { name: "count", kind: "integer", about: "How many bytes, up to 4096; 256 if left out" },
+        MACHINE
+      ],
+      act: ~bytesShown
+    },
+    Tool {
+      name: "stop",
+      about: "Switch the machine off for good.",
+      fields: [MACHINE],
+      act: ~switchedOff
+    }
+  ]
+
+  # ---------------------------------------------------------------------------
+  # What the tools do
+  # ---------------------------------------------------------------------------
+
+  let text(words: String) -> Value = { "type": "text", "text": words }
+
+  foul picture(machine: Machine) -> Value do
+    { "type": "image", "mimeType": "image/png", "data": Screen.png(machine.render(true)).base64 }
+  end
+
+  # The screen, under a line on why the machine stopped.
+  foul shown(it: Running, why: String) -> [Value] do
+    let seconds = it.machine.peek(Slot.CLOCK) / 1000000000.0
+    let heading = "machine ${it.number}, ${why}, at ${(seconds * 1000).round / 1000.0} s"
+    if it.machine.graphics?
+      [text("${heading} ${it.machine.text}"), picture(it.machine)]
+    else
+      [text("${heading}\n${it.machine.text}")]
+    end
+  end
+
+  # What it shows after another +time+, unless it stopped before that.
+  foul settled(it: Running, stop: Stop, time: Duration) -> [Value] or! Refusal do
+    let last = stop == Reached then alive(it.session.pass(time)).try else stop
+    Ok(shown(it, last == Reached then "stands still" else reason(last)))
+  end
+
+  foul chosen(machines: Server<Machines>, fields: Fields) -> Running or! Refusal do
+    let newest = alive(machines.all).try.last.map(&.number).or(0)
+    let number = integerIn(fields, "machine", newest).try
+    let why = newest == 0 then "no machine is on: use \"start\"" else "there is no machine ${number}"
+    alive(machines.find(number)).try.to(Result, Missing(why))
+  end
+
+  let timeOf(fields: Fields, name: String, otherwise: Duration? = None) -> Duration or! Refusal do
+    let time = timeIn(fields, name, otherwise).try
+    time > LONGEST then Error(Invalid("\"${name}\" is 60 at most")) else Ok(time)
+  end
+
+  foul images(machines: Server<Machines>, _: Fields) -> [Value] or! Refusal do
+    let folder = alive(machines.folder).try
+    let names = FS.Directory.files(folder).or([]).reject(&.startsWith?(".")).sort
+    Ok([text(names.empty? then "there are none in ${folder}" else names.join("\n"))])
+  end
+
+  foul switchedOn(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = started(machines, fields).try
+    Ok([text("machine ${it.number} is on, and stands still: use \"wait\" or \"run\"")])
+  end
+
+  foul ran(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = chosen(machines, fields).try
+    settled(it, Reached, timeOf(fields, "seconds").try)
+  end
+
+  foul waited(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = chosen(machines, fields).try
+    let wanted = textIn(fields, "text").try
+    let time = timeOf(fields, "seconds", Just(30.second)).try
+    let stop = alive(it.session.waitFor(wanted, time)).try
+    Ok(shown(it, stop == Reached then "found the text" else "did not find the text (${reason(stop)})"))
+  end
+
+  foul typed(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = chosen(machines, fields).try
+    let words = textIn(fields, "text").try
+    let ending = flagIn(fields, "enter", false).try then "\n" else ""
+    let time = timeOf(fields, "seconds", Just(500.millisecond)).try
+    settled(it, alive(it.session.type(words + ending)).try, time)
+  end
+
+  foul pressedKeys(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = chosen(machines, fields).try
+    let chords = textIn(fields, "keys").try.split(" ").reject(&.empty?)
+    let hold = timeOf(fields, "hold", Just(50.millisecond)).try
+    let time = timeOf(fields, "seconds", Just(500.millisecond)).try
+    settled(it, pressed(it, chords, hold).try, time)
+  end
+
+  foul moved(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = chosen(machines, fields).try
+    let across = integerIn(fields, "across", 0).try
+    let down = integerIn(fields, "down", 0).try
+    let buttons = integerIn(fields, "buttons", 0).try
+    let click? = flagIn(fields, "click", false).try
+    let time = timeOf(fields, "seconds", Just(200.millisecond)).try
+    # First there, so that what is pressed is what the pointer is on.
+    it.session.mouse(across, down, 0) if click?
+    let there = click? then alive(it.session.pass(CLICK)).try else Reached
+    it.session.mouse(click? then 0 else across, click? then 0 else down, buttons)
+    let held = click? && there == Reached then alive(it.session.pass(CLICK)).try else there
+    it.session.mouse(0, 0, 0) if click?
+    settled(it, held, time)
+  end
+
+  foul looked(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    Ok(shown(chosen(machines, fields).try, "stands still"))
+  end
+
+  foul processor(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let state = alive(chosen(machines, fields).try.session.cpu).try
+    Ok([text(JSON.stringify(state))])
+  end
+
+  foul bytesShown(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = chosen(machines, fields).try
+    let at = integerIn(fields, "at", 0).try
+    let count = integerIn(fields, "count", 256).try
+    return Error(Invalid("\"count\" is 1 to ${MOST_BYTES}")) if count != count.clamp(1, MOST_BYTES)
+    return Error(Invalid("\"at\" is 0 or more")) if at < 0
+    let bytes = alive(it.session.memory(at, count)).try
+    let lines = (0..(count - 1) / 16).map do |line|
+      let digits = bytes.slice(line * 16, 16.min(count - line * 16)).bytes
+        .map { |byte| Binary.fromBytes([byte]).hex }
+      "${at + line * 16}: ${digits.join(" ")}"
+    end
+    Ok([text(lines.join("\n"))])
+  end
+
+  foul switchedOff(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = chosen(machines, fields).try
+    discard(machines, it)
+    Ok([text("machine ${it.number} is off")])
+  end
+
+  # ---------------------------------------------------------------------------
+  # The protocol
+  # ---------------------------------------------------------------------------
+
+  let schema(tool: Tool) -> Value do
+    let properties = tool.fields.map do |field|
+      (field.name, { "type": field.kind, "description": field.about })
+    end
+    {
+      "name": tool.name,
+      "description": tool.about,
+      "inputSchema": {
+        "type": "object",
+        "properties": Map.from(properties),
+        "required": tool.fields.filter(&.required?).map(&.name),
+        "additionalProperties": false
+      }
+    }
+  end
+
+  let IDENTITY = { "name": "kv86", "version": "0.1.0" }
+
+  # A result, with what each version wants to find in it.
+  let result(id: Value, fields: Fields) -> String do
+    let identity = { "io.modelcontextprotocol/serverInfo": IDENTITY }
+    let whole = fields.put("resultType", "complete").put("_meta", identity)
+    JSON.stringify({ "jsonrpc": "2.0", "id": id, "result": whole })
+  end
+
+  # A result that stays the same as long as this program runs.
+  let lasting(id: Value, fields: Fields) -> String do
+    result(id, fields.put("ttlMs", 3600000).put("cacheScope", "public"))
+  end
+
+  let problem(id: Value, code: Integer, why: String) -> String do
+    JSON.stringify({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": why } })
+  end
+
+  let otherVersion(id: Value, wanted: String) -> String do
+    let versions = { "supported": [...MODERN, ...WITH_HANDSHAKE], "requested": wanted }
+    let error = { "code": OTHER_VERSION, "message": "Unsupported protocol version", "data": versions }
+    JSON.stringify({ "jsonrpc": "2.0", "id": id, "error": error })
+  end
+
+  # The fields of the object called +name+, or none.
+  let inside(fields: Fields, name: String) -> Fields do
+    fields.get(name).into { |value| JSON.fields(value) }.or({})
+  end
+
+  let textAt(fields: Fields, name: String) -> String? do
+    match fields.get(name) do
+      Just(text: String) => Just(text)
+      _                  => None
+    end
+  end
+
+  # The version to speak with a client that would like +wanted+.
+  let agreed(wanted: String?) -> String do
+    wanted.filter { |it| WITH_HANDSHAKE.contains?(it) }.or(WITH_HANDSHAKE.first.or(""))
+  end
+
+  let wrong(why: String) -> Fields = { "content": [text(why)], "isError": true }
+
+  # What a tool has to say. Its refusals are for the model to read, so they are
+  # results as well.
+  foul called(machines: Server<Machines>, tool: Tool, fields: Fields) -> Fields do
+    let names = tool.fields.map(&.name)
+    if let Just(name) = fields.keys.find { |key| !names.contains?(key) }
+      return wrong("\"${tool.name}\" takes no \"${name}\", only: ${names.join(", ")}")
+    end
+    match (tool.act)(machines, fields) do
+      Ok(content)         => { "content": content, "isError": false }
+      Error(Invalid(why)) => wrong(why)
+      Error(Missing(why)) => wrong(why)
+      Error(Crashed)      => wrong("the machine has crashed")
+    end
+  end
+
+  foul answered(machines: Server<Machines>, id: Value, method: String, params: Fields) -> String do
+    let version = textAt(inside(params, "_meta"), "io.modelcontextprotocol/protocolVersion")
+    if let Just(wanted) = version.filter { |it| !MODERN.contains?(it) }
+      return otherVersion(id, wanted)
+    end
+    let abilities = { "tools": {} }
+    match method do
+      "initialize"      => do
+        result(id, {
+          "protocolVersion": agreed(textAt(params, "protocolVersion")),
+          "capabilities": abilities, "serverInfo": IDENTITY, "instructions": ABOUT
+        })
+      end
+      "server/discover" => do
+        lasting(id, {
+          "supportedVersions": MODERN, "capabilities": abilities, "instructions": ABOUT
+        })
+      end
+      "ping"            => result(id, {})
+      "tools/list"      => lasting(id, { "tools": TOOLS.map(~schema) })
+      "tools/call"      => do
+        let name = textAt(params, "name")
+        match TOOLS.find { |tool| name == Just(tool.name) } do
+          Just(tool) => result(id, called(machines, tool, inside(params, "arguments")))
+          None       => problem(id, BAD_PARAMETERS, "there is no such tool")
+        end
+      end
+      _                 => problem(id, NO_SUCH_METHOD, "there is no method ${method}")
+    end
+  end
+
+  foul listen(machines: Server<Machines>) -> Void do
+    match IO.readLine do
+      Ok(Just(line)) => do
+        if let Just(answer) = reply(machines, line)
+          IO.printLine(answer)
+        end
+        listen(machines)
+      end
+      Ok(None)       => ()
+      Error(_)       => do
+        IO.printLine(problem(Null, NOT_JSON, "that is not text in UTF-8"))
+        listen(machines)
+      end
+    end
+  end
+end
+
+# The answer to the message in +line+; a notification has none.
+foul reply(machines: Server<Machines>, line: String) -> String? do
+  match JSON.parse(line).map(~JSON.fields) do
+    Error(_)           => Just(problem(Null, NOT_JSON, "that is not JSON"))
+    Ok(None)           => Just(problem(Null, NOT_A_REQUEST, "that is not a request"))
+    Ok(Just(message))  => do
+      match (message.get("id"), message.get("method")) do
+        (Just(id), Just(method: String)) => do
+          Just(answered(machines, id, method, inside(message, "params")))
+        end
+        (None, Just(_))                  => None
+        (id, _)                          => do
+          Just(problem(id.or(Null), NOT_A_REQUEST, "a request has a \"method\""))
+        end
+      end
+    end
+  end
+end
+
+# Answers messages until standard input ends, for machines with the disk
+# images in the folder +images+.
+foul talk(images: String) -> Void do
+  logToStandardError
+  let machines = Process.spawn(Machines { images: images })
+  listen(machines)
+  machines.all.or([]).each { |it| discard(machines, it) }
+end
+
+# Erlang tells of a crash on standard output, where only messages may go.
+foul logToStandardError -> Void do
+  let config = Map.from([(:config, Map.from([(:type, :standard_error)]))])
+  BEAM.logger.remove_handler(:default)
+  BEAM.logger.add_handler(:default, :logger_std_h, config)
+  ()
+end
