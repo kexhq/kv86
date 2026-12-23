@@ -59,7 +59,7 @@ make Machine do
     repeat(1024) { |i| this.store(8, 0xFA800 + i, GLYPHS.at(1024 + i).or(0)) }
     this.burn(0xE05B, [0x0F, 0x3F, 0xFF])
     this.burn(0xFFF0, [0xEA, 0x5B, 0xE0, 0x00, 0xF0])
-    this.burn(0xFFF5, "12/22/26".bytes)
+    this.burn(0xFFF5, "12/22/94".bytes)
     this.burn(0xFFFE, [0xFC])
   end
 
