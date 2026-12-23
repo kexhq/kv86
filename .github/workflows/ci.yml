@@ -1,0 +1,28 @@
+# Builds the emulator and runs its specs.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and specs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: kexhq/setup-tey@v1
+        with:
+          kex-version: 0.4.0-rc.6
+      - run: tey install
+      - run: tey build
+      - run: tey test
