@@ -1,6 +1,10 @@
 using KV86.Bios, only: [installBios, serve]
 using KV86.Machine, only: [create]
-using KV86.Memory, only: [physRead]
+using KV86.Cells
+using KV86.Memory, only: [flushTlb, physRead, store]
+using KV86.Registers, only: [setReg]
+using KV86.Segments, only: [restore, setReal]
+using KV86.Slot, as: Slot
 
 describe("the ROM") do
   # Every routine ends in an IRET; one written over another loses its end.
@@ -13,5 +17,38 @@ describe("the ROM") do
     assert((at(KV86.Bios.REPLAY), at(KV86.Bios.REPLAY + 32)) == (0x60, 0xCF))
     assert((at(KV86.Bios.TABLE), at(KV86.Bios.TABLE + 2)) == (8, 0xFC))
     assert((at(KV86.Bios.FLOPPY), at(KV86.Bios.FLOPPY + 10)) == (0xAF, 8))
+  end
+end
+
+describe("a request to the ROM") do
+  # Paging is on, with every page of the first megabyte where it is but 3000h.
+  it("starts again after a page fault") do
+    let m = create(2)
+    m.installBios
+    m.serve(0xFF, 0)
+    [0, 1, 2, 3].each { |segment| m.setReal(segment, 0) }
+    m.store(32, 0x10000, 0x11007)
+    (0..255).each { |page| m.store(32, 0x11000 + page * 4, page == 3 then 0 else page * 4096 + 7) }
+    m.poke(Slot.CR3, 0x10000)
+    m.poke(Slot.CR0, 0x80000001)
+    m.flushTlb
+    m.poke(Slot.EIP, 0x8130)
+    m.setReg(16, 0, 0x1300)                    # write the string
+    m.setReg(16, 1, 1)                         # of one character
+    m.setReg(16, 5, 0x3000)                    # at 0000:3000
+    let result = interrupted(m)
+    m.restore
+    assert((result, m.peek(Slot.EIP)) == ((:fault, 14), 0x8130))
+  end
+end
+
+# What a request for video stops with.
+foul interrupted(m: Machine) -> (Atom, Integer) do
+  m.serve(0x10, 0x8133)
+  (:done, 0)
+rescue |error|
+  match error do
+    (:fault, vector, _) => (:fault, vector)
+    _                   => (:other, 0)
   end
 end

@@ -124,6 +124,7 @@ make Machine do
       i -= 1
     end
     this.poke(Slot.LOGGED, 0)
+    this.closePages
   end
 
   # ---------------------------------------------------------------------------
@@ -133,13 +134,7 @@ make Machine do
   # Reads +width+ bits that do not cross a page.
   foul physRead(width: Integer, at: Integer) -> Integer do
     if at >= 0xA0000 && at < 0xC0000
-      var value = 0
-      var i = 0
-      while i < width / 8 do
-        value = Bits.or(value, Bits.shiftLeft(this.readVideo(at + i), i * 8))
-        i += 1
-      end
-      value
+      this.videoRead(width, at)
     elif at < this.peek(Slot.RAM_TOP)
       let cell = Slot.RAM + Bits.shiftRight(at, 2)
       let shift = Bits.and(at, 3) * 8
@@ -168,11 +163,7 @@ make Machine do
         this.store(width, at, value)
       end
     elif at < 0xC0000
-      var i = 0
-      while i < width / 8 do
-        this.writeVideo(at + i, Bits.and(Bits.shiftRight(value, i * 8), 0xFF))
-        i += 1
-      end
+      this.videoWrite(width, at, value)
     end
   end
 
@@ -312,6 +303,11 @@ make Machine do
         if write == 1 && (page < 0xA0 || page >= 0x100) && this.peek(Slot.CODE_MAP + page) == 0
           this.learn(Bits.shiftRight(at, 12) + user + Slot.TLB_WRITE, cell)
         end
+      elif page >= 0xA0 && page < 0xB0
+        let cell = this.openPage(address)
+        let table = write == 1 then Slot.TLB_WRITE else Slot.TLB_READ
+        let entry = Bits.shiftRight(at, 12) + user + table
+        this.openTo(entry, cell) if cell != 0 && this.peek(entry) == 0
       end
     end
 

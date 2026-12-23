@@ -28,6 +28,7 @@ record Workload do
   work   : Work
   answer : Integer                             # EAX at the end, or the sum of the picture's bytes
   code   : [Integer]
+  mode   : Integer = 0x12                      # of the screen, at the start
 end
 
 # What a run cost. Reductions and words are the same in every run; the time
@@ -347,6 +348,45 @@ compiled do
     mov(EAX, EBX)
     hlt
   end.try
+
+  # Starts in 800 by 600 with 256 colours. Fills the screen, moves it down a line in
+  # pieces of 200 pixels and adds it up, 64K at a time.
+  let COLOURS = assemble(0x7C00) do
+    cld
+    mov(AX, 0xA000)
+    mov(ES, AX)
+    mov(DS, AX)
+    xor(EBX, EBX)
+    mov(BP, 7)
+  label("bank")
+    mov(AX, BP)
+    imul(AX, AX, 0x11)                  # to read from and to write to
+    mov(DX, 0x3CD)
+    out(DX, AL)
+    imul(EAX, EAX, 0x01030507)
+    xor(DI, DI)
+    mov(CX, 16384)
+    rep(stosd)
+    mov(DX, 80)
+    xor(SI, SI)
+  label("piece")
+    lea(DI, at(SI, 800))
+    mov(CX, 200)
+    rep(movsb)
+    add(SI, 600)
+    dec(DX)
+    jnz("piece")
+    xor(SI, SI)
+  label("sum")
+    lodsd
+    add(EBX, EAX)
+    or(SI, SI)
+    jnz("sum")
+    dec(BP)
+    jns("bank")
+    mov(EAX, EBX)
+    hlt
+  end.try
 end
 
 let WORKLOADS = [
@@ -358,6 +398,8 @@ let WORKLOADS = [
   Workload { name: "paging", work: Running, answer: 454970871, code: PAGING },
   Workload { name: "draw", work: Running, answer: 979800, code: DRAW },
   Workload { name: "render", work: Drawing(10), answer: 21046000, code: DRAW },
+  Workload { name: "colours", work: Running, answer: 1447100416, code: COLOURS, mode: 0x30 },
+  Workload { name: "show", work: Drawing(10), answer: 141480448, code: COLOURS, mode: 0x30 },
 ]
 
 let CLI = OptionParser.define("bench", "Measure how fast Kex runs the emulator")
@@ -417,12 +459,12 @@ make Workload do
     end
   end
 
-  # A machine about to run the program at 0000:7C00, in the 16-colour mode.
+  # A machine about to run the program at 0000:7C00.
   foul loaded -> Machine do
     let m = create(2, DateTime.fromEpochSeconds(757382400))
     numbered(@code) { |byte, i| m.store(8, 0x7C00 + i, byte) }
     [0, 1, 2, 3].each { |segment| m.setReal(segment, 0) }
-    m.setMode(0x12)
+    m.setMode(@mode)
     m.poke(Slot.ESP, 0x7000)
     m.poke(Slot.EIP, 0x7C00)
     m

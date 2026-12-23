@@ -2,8 +2,8 @@
 #
 # A captured pointer has no edge of the window to stop at: when it gets far
 # from the middle it is put back there. Movements from before that may still
-# be on their way then, so each event is measured from the one before it, and
-# the jump to the middle is recognised when it arrives.
+# be on their way then, and arrive after the first ones from the middle. So
+# for a while there are two trails, and an event belongs to the nearer one.
 module KV86.Pointer
 
 # A place in the window, or a movement.
@@ -15,13 +15,22 @@ end
 record Pointer do
   middle : Point
   last   : Point
-  sent?  : Bool = false                        # back to the middle, not seen there yet
+  before : Point? = None                       # the end of the trail that the way back cut off
+  late   : Integer = 0                         # events until nothing can be left of that
   spare  : Point = Point { x: 0, y: 0 }        # movement too small to pass on so far
+end
+
+private do
+  let LATE = 8                                 # events
+
+  # Closer than this the two trails cannot be told apart, and need not be.
+  let NEAR = 40
 end
 
 # A pointer at +place+ that has just been sent to +middle+.
 let pointerSent(place: Point, middle: Point) -> Pointer do
-  Pointer { middle: middle, last: place, sent?: true }
+  let before = distance(place, middle) < NEAR then None else Just(place)
+  Pointer { middle: middle, last: middle, before: before, late: LATE }
 end
 
 let distance(a: Point, b: Point) -> Integer
@@ -31,21 +40,22 @@ make Pointer do
   # The pointer after an event at +place+, and how far the machine's mouse
   # moves: +wide+ of its pixels for every +shown+ of the window's.
   let follow(place: Point, wide: Integer, shown: Integer) -> (This, Integer, Integer) do
-    let back? = @sent? && distance(place, @middle) <= distance(place, @last)
-    let from = back? then @middle else @last
+    let late = @before.filter { |trail| distance(place, trail) < distance(place, @last) }
+    let from = late.or(@last)
     let across = (place.x - from.x) * wide + @spare.x
     let down = (place.y - from.y) * wide + @spare.y
-    let moved = New {
-      last: place,
-      sent?: @sent? && !back?,
-      spare: Point { x: across % shown, y: down % shown }
-    }
+    let spare = Point { x: across % shown, y: down % shown }
+    let moved = if late.set?
+      New { before: Just(place), spare: spare }
+    else
+      New { last: place, before: @late > 0 then @before else None, late: @late - 1, spare: spare }
+    end
     (moved, across / shown, down / shown)
   end
 
   # Whether it is time to put the pointer back in the middle, +room+ away
   # from which is the edge.
-  let astray?(room: Integer) -> Bool = !@sent? && distance(@last, @middle) > room / 2
+  let astray?(room: Integer) -> Bool = distance(@last, @middle) > room / 2
 
-  let sentBack -> This = New { sent?: true }
+  let sentBack -> This = New { last: @middle, before: Just(@last), late: LATE }
 end

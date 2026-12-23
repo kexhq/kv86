@@ -126,8 +126,9 @@ unless `scratch` is `false`. `seconds` are on the machine's clock, and
   privilege levels, debug traps. No 387; programs are told so.
 - Two 8259 interrupt controllers, an 8254 timer, a CMOS clock, a PS/2 keyboard
   and mouse.
-- VGA with 256 KB: text, CGA, planar and 256-colour modes, and 800 by 600 in
-  16 colours (mode 6Ah, or VESA mode 102h).
+- A Tseng ET4000 with 1 MB: all of VGA's modes, 800 by 600 in 16 colours (mode
+  6Ah, or VESA mode 102h), and 256 colours in 640 by 480 and 800 by 600 (modes
+  2Eh and 30h, or VESA modes 101h and 103h).
 - Up to four disks, through the BIOS. There is no IDE or floppy controller to
   talk to directly, so leave 32-bit disk access off in Windows.
 - The PC speaker, played through `ffplay` if FFmpeg is installed; `--mute`
@@ -149,6 +150,8 @@ Tried, and working:
 - MS-DOS 6.22, from a hard disk.
 - Windows 3.11 on MS-DOS 6.22, in 386 enhanced mode: Program Manager, and a DOS
   prompt both full screen and in a window.
+- Windows 3.11 in 800 by 600 with 256 colours: choose "Super VGA 800x600 256
+  colors Small Fonts" in its setup.
 - Windows 3.11 on FreeDOS: its setup, and Program Manager in standard mode.
   Enhanced mode does not start on FreeDOS, here or in QEMU: with kernel 2043
   it says "Unsupported MS-DOS version", with 2046 it just ends.

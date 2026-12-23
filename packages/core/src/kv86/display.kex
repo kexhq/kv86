@@ -28,6 +28,15 @@ record Mode do
   graphics   : [Byte]
 end
 
+record VesaMode do
+  number  : Integer
+  own     : Integer                            # the adapter's own number for it
+  width   : Integer
+  height  : Integer
+  pitch   : Integer                            # bytes from one line to the next
+  colours : Integer                            # bits of a pixel
+end
+
 private do
   let EGA_COLOURS -> [Byte] = [
     0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07, 0x38, 0x39, 0x3A, 0x3B,
@@ -72,6 +81,20 @@ private do
       crtc: crtc,
       attributes: [...colours, 0x01, 0x00, 0x0F, 0x00, 0x00],
       graphics: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0F, 0xFF]
+    }
+  end
+
+  # One of a byte to a pixel, larger than a VGA has.
+  let richMode(columns: Integer, rows: Integer, misc: Integer, crtc: [Byte]) -> Mode do
+    Mode {
+      text?: false, columns: columns, rows: rows, glyph: 16, page: 0xFFFF, misc: misc,
+      sequencer: [0x03, 0x01, 0x0F, 0x00, 0x0E],
+      crtc: crtc,
+      attributes: [
+        0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
+        0x0C, 0x0D, 0x0E, 0x0F, 0x01, 0x00, 0x0F, 0x00, 0x00
+      ],
+      graphics: [0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x05, 0x0F, 0xFF]
     }
   end
 
@@ -159,7 +182,33 @@ private do
       0x00, 0x00, 0x00, 0x59, 0x8D, 0x57, 0x32, 0x00, 0x57, 0x73, 0xE3, 0xFF
     ]
   ))
+  # The Tseng's own, with 256 colours.
+  let known(0x2E) = Just(richMode(
+    columns: 80, rows: 30, misc: 0xE3,
+    crtc: [
+      0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0x0B, 0x3E, 0x00, 0x40, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0xEA, 0x8C, 0xDF, 0x50, 0x00, 0xE7, 0x04, 0xE3, 0xFF
+    ]
+  ))
+  let known(0x30) = Just(richMode(
+    columns: 100, rows: 37, misc: 0xE3,
+    crtc: [
+      0x7F, 0x63, 0x63, 0x83, 0x6B, 0x1B, 0x72, 0xF0, 0x00, 0x60, 0x00, 0x00, 0x00,
+      0x00, 0x00, 0x00, 0x59, 0x8D, 0x57, 0x64, 0x00, 0x57, 0x73, 0xE3, 0xFF
+    ]
+  ))
   let known(_) = None
+
+  # The modes VESA has a number for too.
+  let VESA_MODES -> [VesaMode] = [
+    VesaMode { number: 0x101, own: 0x2E, width: 640, height: 480, pitch: 640, colours: 8 },
+    VesaMode { number: 0x102, own: 0x6A, width: 800, height: 600, pitch: 100, colours: 4 },
+    VesaMode { number: 0x103, own: 0x30, width: 800, height: 600, pitch: 800, colours: 8 }
+  ]
+
+  # The modes with 256 colours, and those of them larger than a VGA's.
+  let many?(number: Integer) -> Bool = number == 0x13 || larger?(number)
+  let larger?(number: Integer) -> Bool = number == 0x2E || number == 0x30
 
   # ---------------------------------------------------------------------------
   # Colours
@@ -213,9 +262,11 @@ make Machine do
       this.fillRegisters(Slot.VGA_GC, mode.graphics)
       this.program(Slot.VGA_MISC, mode.misc)
       this.program(Slot.VGA_INDEX + 3, 0x20)
-      let colours = plain == 0x13 then vgaColours else (0..63).map { |i| egaColour(i) }
+      this.program(Slot.VGA_BANK, 0)
+      this.program(Slot.VGA_MORE + 3, 0)
+      let colours = many?(plain) then vgaColours else (0..63).map { |i| egaColour(i) }
       this.fillRegisters(Slot.VGA_DAC, colours)
-      this.clear(mode) if !any?(number, 0x80)
+      this.clear(mode, larger?(plain)) if !any?(number, 0x80)
       this.loadFont(16) if mode.text?
       this.remember(plain, mode)
       this.placeCursor(0, 0, 0)
@@ -366,16 +417,19 @@ make Machine do
       numbered(values) { |value, i| this.program(cell + i, value) }
     end
 
-    foul clear(mode: Mode) -> Void do
+    foul clear(mode: Mode, larger?: Bool) -> Void do
       let blank = mode.text? then 0x0720 else 0
-      if this.virtual?
+      if this.virtual? && larger?
+        let fills = (0..7).map { |bank| [Write(0x3CD, bank), Fill(0xA000, 0x8000, blank)] }
+        leave([...fills.flatten, Write(0x3CD, 0)])
+      elif this.virtual?
         match Bits.and(Bits.shiftRight(mode.graphics.at(6).or(0), 2), 3) do
           3 => leave([Fill(0xB800, 0x4000, blank)])
           2 => leave([Fill(0xB000, 0x4000, blank)])
           _ => leave([Fill(0xA000, 0x8000, blank)])
         end
       else
-        (0..0xFFFF).each { |place| this.poke(Slot.VRAM + place, blank) }
+        (0..(larger? then 0x3FFFF else 0xFFFF)).each { |place| this.poke(Slot.VRAM + place, blank) }
       end
     end
 
@@ -463,10 +517,9 @@ make Machine do
       let number = this.data(8, 0x49)
       repeat(height) do |line|
         let bits = glyph.at(height == 8 then line else line * 8 / height).or(0)
-        if number == 0x13
-          let start = (row * height + line) * 320 + column * 8
+        if many?(number)
           (0..7).each do |x|
-            this.writeVideo(0xA0000 + start + x, bit(bits, 7 - x) == 1 then colour else 0)
+            this.setPixel(column * 8 + x, row * height + line, bit(bits, 7 - x) == 1 then colour else 0)
           end
         elif number >= 0x0D
           let start = Slot.VRAM + page * this.data(16, 0x4C)
@@ -499,7 +552,7 @@ make Machine do
             this.wr(u, 16, this.cellAt(page, row, column), value)
           end
         end
-      elif this.data(8, 0x49) >= 0x0D && this.data(8, 0x49) != 0x13
+      elif this.data(8, 0x49) >= 0x0D && !many?(this.data(8, 0x49))
         let tall = this.data(8, 0x85)
         let across = this.data(16, 0x4A)
         repeat(height * tall) do |i|
@@ -517,8 +570,7 @@ make Machine do
       end
     end
 
-    # The VESA BIOS extension, for its one mode that needs no more than a VGA's
-    # memory: 102h, 800 by 600 in 16 colours.
+    # The VESA BIOS extension.
     foul serveVesa(service: Integer) -> Void do
       let bx = this.reg(16, 3)
       let buffer = low32(this.peek(Slot.BASE) + this.reg(16, 7))
@@ -528,28 +580,35 @@ make Machine do
           this.vesaAnswer(true)
         end
         1 => do
-          let known? = Bits.and(this.reg(16, 1), 0x3FFF) == 0x102
-          this.describeVesaMode(buffer) if known?
-          this.vesaAnswer(known?)
+          let wanted = Bits.and(this.reg(16, 1), 0x3FFF)
+          let mode = VESA_MODES.find { |mode| mode.number == wanted }
+          if let Just(found) = mode
+            this.describeVesaMode(buffer, found)
+          end
+          this.vesaAnswer(mode.set?)
         end
         2 => do
           let wanted = Bits.and(bx, 0x3FFF)
-          let number = wanted == 0x102 then 0x6A else wanted
+          let number = VESA_MODES.find { |mode| mode.number == wanted }.map(&.own).or(wanted)
           let known? = number < 0x80 && known(number).set?
           this.setMode(number + bit(bx, 15) * 0x80) if known?
           this.vesaAnswer(known?)
         end
         3 => do
           let number = this.data(8, 0x49)
-          this.setReg(16, 3, number == 0x6A then 0x102 else number)
+          this.setReg(16, 3, VESA_MODES.find { |mode| mode.own == number }.map(&.number).or(number))
           this.vesaAnswer(true)
         end
         5 => do
-          # All of it fits in the window, which has nowhere else to go.
+          # Which 64K the window shows.
           let asked? = any?(bx, 0x100)
-          let there? = asked? || this.reg(16, 2) == 0
-          this.setReg(16, 2, 0) if asked?
-          this.vesaAnswer(there?)
+          let bank = this.reg(16, 2)
+          if asked?
+            this.setReg(16, 2, Bits.and(this.peek(Slot.VGA_BANK), 15))
+          elif bank < 16
+            this.program(Slot.VGA_BANK, bank * 0x11)
+          end
+          this.vesaAnswer(asked? || bank < 16)
         end
         _ => ()
       end
@@ -566,17 +625,18 @@ make Machine do
       let modes = this.reg(16, 7) + 0x22
       let segment = this.peek(Slot.SELECTOR)
       # "VESA", version 1.2, the maker's name, abilities, the modes, 64K blocks.
-      this.writeWords(at, [0x4556, 0x4153, 0x0102, modes + 4, segment, 0, 0, modes, segment, 4])
+      this.writeWords(at, [0x4556, 0x4153, 0x0102, modes + 8, segment, 0, 0, modes, segment, 16])
       # The list of modes, and an empty name after it.
-      this.writeWords(at + 0x22, [0x102, 0xFFFF, 0])
+      this.writeWords(at + 0x22, [...VESA_MODES.map(&.number), 0xFFFF, 0])
     end
 
-    foul describeVesaMode(at: Integer) -> Void do
+    foul describeVesaMode(at: Integer, mode: VesaMode) -> Void do
+      let (pixel, model) = mode.colours == 8 then (0x0801, 0x0401) else (0x0404, 0x0301)
       # What it can do, the window (64K at A000), bytes to a line; then width,
       # height, character size, planes and bits, banks and memory model.
       this.writeWords(at, [
-        0x1F, 7, 64, 64, 0xA000, 0, 0, 0, 100,
-        800, 600, 0x1008, 0x0404, 0x0301, 0, 1
+        0x1F, 7, 64, 64, 0xA000, 0, 0, 0, mode.pitch,
+        mode.width, mode.height, 0x1008, pixel, model, 0, 1
       ])
     end
 
@@ -591,9 +651,22 @@ make Machine do
       this.placeCursor(page, row, column)
     end
 
-    foul plot(x: Integer, y: Integer, colour: Integer) -> Void do
-      if this.data(8, 0x49) == 0x13
+    # A pixel in a mode with 256 colours.
+    foul setPixel(x: Integer, y: Integer, colour: Integer) -> Void do
+      if larger?(this.data(8, 0x49))
+        let at = y * this.data(16, 0x4A) * 8 + x
+        let cell = Slot.VRAM + at / 4
+        let shift = at % 4 * 8
+        let others = Bits.and(this.peek(cell), Bits.xor(0xFFFFFFFF, Bits.shiftLeft(0xFF, shift)))
+        this.poke(cell, Bits.or(others, Bits.shiftLeft(colour, shift)))
+      else
         this.writeVideo(0xA0000 + y * 320 + x, colour)
+      end
+    end
+
+    foul plot(x: Integer, y: Integer, colour: Integer) -> Void do
+      if many?(this.data(8, 0x49))
+        this.setPixel(x, y, colour)
       else
         let cell = Slot.VRAM + y * this.data(16, 0x4A) + x / 8
         let mask = Bits.shiftRight(0x80, Bits.and(x, 7)) * 0x01010101
@@ -607,6 +680,9 @@ make Machine do
     foul plotted(x: Integer, y: Integer) -> Integer do
       if this.data(8, 0x49) == 0x13
         this.readVideo(0xA0000 + y * 320 + x)
+      elif larger?(this.data(8, 0x49))
+        let at = y * this.data(16, 0x4A) * 8 + x
+        Bits.and(Bits.shiftRight(this.peek(Slot.VRAM + at / 4), at % 4 * 8), 0xFF)
       else
         let planes = this.peek(Slot.VRAM + y * this.data(16, 0x4A) + x / 8)
         let from = 7 - Bits.and(x, 7)
