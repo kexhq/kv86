@@ -5,112 +5,122 @@ using KV86.Word
 using KV86.Slot
 using KV86.Memory
 
-foul reg(m: Any, width: Integer, index: Integer) -> Integer do
-  match width do
-    32 => peek(m, Slot.REG + index)
-    16 => Bits.and(peek(m, Slot.REG + index), 0xFFFF)
-    _  => reg8(m, index)
-  end
-end
-
-foul setReg(m: Any, width: Integer, index: Integer, value: Integer) -> Void do
-  match width do
-    32 => poke(m, Slot.REG + index, value)
-    16 => poke(m, Slot.REG + index, Bits.or(Bits.and(peek(m, Slot.REG + index), 0xFFFF0000), value))
-    _  => setReg8(m, index, value)
-  end
-end
-
-private do
-  # AL, CL, DL, BL, then AH, CH, DH, BH.
-  foul reg8(m: Any, index: Integer) -> Integer do
-    if index < 4
-      Bits.and(peek(m, Slot.REG + index), 0xFF)
-    else
-      Bits.and(Bits.shiftRight(peek(m, Slot.REG + index - 4), 8), 0xFF)
+make Machine do
+  foul reg(width: Integer, index: Integer) -> Integer do
+    match width do
+      32 => this.peek(Slot.REG + index)
+      16 => Bits.and(this.peek(Slot.REG + index), 0xFFFF)
+      _  => this.reg8(index)
     end
   end
 
-  foul setReg8(m: Any, index: Integer, value: Integer) -> Void do
-    if index < 4
-      poke(m, Slot.REG + index, Bits.or(Bits.and(peek(m, Slot.REG + index), 0xFFFFFF00), value))
-    else
-      let cell = Slot.REG + index - 4
-      poke(m, cell, Bits.or(Bits.and(peek(m, cell), 0xFFFF00FF), Bits.shiftLeft(value, 8)))
+  foul setReg(width: Integer, index: Integer, value: Integer) -> Void do
+    match width do
+      32 => this.poke(Slot.REG + index, value)
+      16 => this.poke(
+        Slot.REG + index, Bits.or(Bits.and(this.peek(Slot.REG + index), 0xFFFF0000), value)
+      )
+      _  => this.setReg8(index, value)
     end
   end
-end
 
-# ---------------------------------------------------------------------------
-# EFLAGS
-# ---------------------------------------------------------------------------
+  private do
+    # AL, CL, DL, BL, then AH, CH, DH, BH.
+    foul reg8(index: Integer) -> Integer do
+      if index < 4
+        Bits.and(this.peek(Slot.REG + index), 0xFF)
+      else
+        Bits.and(Bits.shiftRight(this.peek(Slot.REG + index - 4), 8), 0xFF)
+      end
+    end
 
-foul eflags(m: Any) -> Integer = Bits.or(Bits.or(peek(m, Slot.FLAGS), peek(m, Slot.SYSTEM)), 2)
+    foul setReg8(index: Integer, value: Integer) -> Void do
+      if index < 4
+        this.poke(
+          Slot.REG + index, Bits.or(Bits.and(this.peek(Slot.REG + index), 0xFFFFFF00), value)
+        )
+      else
+        let cell = Slot.REG + index - 4
+        this.poke(cell, Bits.or(Bits.and(this.peek(cell), 0xFFFF00FF), Bits.shiftLeft(value, 8)))
+      end
+    end
+  end
 
-# Replaces the bits of EFLAGS that +mask+ names.
-foul setEflags(m: Any, value: Integer, mask: Integer) -> Void do
-  let flags = Bits.or(Bits.and(eflags(m), Bits.xor(mask, 0xFFFFFFFF)), Bits.and(value, mask))
-  poke(m, Slot.FLAGS, Bits.and(flags, 0x8D5))
-  setSystem(m, Bits.and(flags, 0x37700))
-end
+  # ---------------------------------------------------------------------------
+  # EFLAGS
+  # ---------------------------------------------------------------------------
 
-foul setSystem(m: Any, value: Integer) -> Void do
-  poke(m, Slot.SYSTEM, value)
-  # Single stepping needs a look between instructions.
-  attend(m, 2, any?(value, 0x100))
-end
+  foul eflags -> Integer = Bits.or(Bits.or(this.peek(Slot.FLAGS), this.peek(Slot.SYSTEM)), 2)
 
-# Sets or clears a reason to look before the next block: 1 for an interrupt
-# request, 2 for single stepping, 4 for a halt.
-foul attend(m: Any, reason: Integer, on?: Bool) -> Void do
-  let old = peek(m, Slot.ATTN)
-  let fresh = on? then Bits.or(old, reason) else Bits.and(old, Bits.xor(reason, 0xFF))
-  poke(m, Slot.ATTN, fresh) if fresh != old
-end
+  # Replaces the bits of EFLAGS that +mask+ names.
+  foul setEflags(value: Integer, mask: Integer) -> Void do
+    let flags = Bits.or(Bits.and(this.eflags, Bits.xor(mask, 0xFFFFFFFF)), Bits.and(value, mask))
+    this.poke(Slot.FLAGS, Bits.and(flags, 0x8D5))
+    this.setSystem(Bits.and(flags, 0x37700))
+  end
 
-foul protected?(m: Any) -> Bool = Bits.and(peek(m, Slot.CR0), 1) == 1
-foul virtual?(m: Any) -> Bool = any?(peek(m, Slot.SYSTEM), 0x20000)
-foul ioLevel(m: Any) -> Integer = Bits.and(Bits.shiftRight(peek(m, Slot.SYSTEM), 12), 3)
+  foul setSystem(value: Integer) -> Void do
+    this.poke(Slot.SYSTEM, value)
+    # Single stepping needs a look between instructions.
+    this.attend(2, any?(value, 0x100))
+  end
 
-# ---------------------------------------------------------------------------
-# The stack
-# ---------------------------------------------------------------------------
+  # Sets or clears a reason to look before the next block: 1 for an interrupt
+  # request, 2 for single stepping, 4 for a halt.
+  foul attend(reason: Integer, on?: Bool) -> Void do
+    let old = this.peek(Slot.ATTN)
+    let fresh = on? then Bits.or(old, reason) else Bits.and(old, Bits.xor(reason, 0xFF))
+    this.poke(Slot.ATTN, fresh) if fresh != old
+  end
 
-# +Slot.USER+ in ring 3, else 0: whose half of the TLB to use.
-foul user(m: Any) -> Integer = Bits.shiftLeft(Bits.and(peek(m, Slot.MODE), 4), 19)
+  foul protected? -> Bool = Bits.and(this.peek(Slot.CR0), 1) == 1
+  foul virtual? -> Bool = any?(this.peek(Slot.SYSTEM), 0x20000)
+  foul ioLevel -> Integer = Bits.and(Bits.shiftRight(this.peek(Slot.SYSTEM), 12), 3)
 
-foul bigStack?(m: Any) -> Bool = any?(peek(m, Slot.MODE), 2)
+  # ---------------------------------------------------------------------------
+  # The stack
+  # ---------------------------------------------------------------------------
 
-foul push(m: Any, width: Integer, value: Integer) -> Void do
-  let mode = peek(m, Slot.MODE)
-  let old = peek(m, Slot.ESP)
-  let size = width / 8
-  let mask = any?(mode, 2) then 0xFFFFFFFF else 0xFFFF
-  let top = Bits.and(old - size, mask)
-  wr(m, Bits.shiftLeft(Bits.and(mode, 4), 19), width, linear(m, Slot.WRITE + 2, top, size), value)
-  poke(m, Slot.ESP, Bits.or(Bits.and(old, Bits.xor(mask, 0xFFFFFFFF)), top))
-end
+  # +Slot.USER+ in ring 3, else 0: whose half of the TLB to use.
+  foul user -> Integer = Bits.shiftLeft(Bits.and(this.peek(Slot.MODE), 4), 19)
 
-foul pop(m: Any, width: Integer) -> Integer do
-  let value = stackAt(m, width, 0)
-  release(m, width / 8)
-  value
-end
+  foul bigStack? -> Bool = any?(this.peek(Slot.MODE), 2)
 
-# Reads the stack +offset+ bytes above its top.
-foul stackAt(m: Any, width: Integer, offset: Integer) -> Integer do
-  let mode = peek(m, Slot.MODE)
-  let at = peek(m, Slot.ESP) + offset
-  let from = any?(mode, 2) then Bits.and(at, 0xFFFFFFFF) else Bits.and(at, 0xFFFF)
-  rd(m, Bits.shiftLeft(Bits.and(mode, 4), 19), width, linear(m, Slot.READ + 2, from, width / 8))
-end
+  foul push(width: Integer, value: Integer) -> Void do
+    let mode = this.peek(Slot.MODE)
+    let old = this.peek(Slot.ESP)
+    let size = width / 8
+    let mask = any?(mode, 2) then 0xFFFFFFFF else 0xFFFF
+    let top = Bits.and(old - size, mask)
+    this.wr(
+      Bits.shiftLeft(Bits.and(mode, 4), 19), width, this.linear(Slot.WRITE + 2, top, size), value
+    )
+    this.poke(Slot.ESP, Bits.or(Bits.and(old, Bits.xor(mask, 0xFFFFFFFF)), top))
+  end
 
-# Drops +bytes+ from the stack.
-foul release(m: Any, bytes: Integer) -> Void do
-  let old = peek(m, Slot.ESP)
-  if bigStack?(m)
-    poke(m, Slot.ESP, Bits.and(old + bytes, 0xFFFFFFFF))
-  else
-    poke(m, Slot.ESP, Bits.or(Bits.and(old, 0xFFFF0000), Bits.and(old + bytes, 0xFFFF)))
+  foul pop(width: Integer) -> Integer do
+    let value = this.stackAt(width, 0)
+    this.release(width / 8)
+    value
+  end
+
+  # Reads the stack +offset+ bytes above its top.
+  foul stackAt(width: Integer, offset: Integer) -> Integer do
+    let mode = this.peek(Slot.MODE)
+    let at = this.peek(Slot.ESP) + offset
+    let from = any?(mode, 2) then Bits.and(at, 0xFFFFFFFF) else Bits.and(at, 0xFFFF)
+    this.rd(
+      Bits.shiftLeft(Bits.and(mode, 4), 19), width, this.linear(Slot.READ + 2, from, width / 8)
+    )
+  end
+
+  # Drops +bytes+ from the stack.
+  foul release(bytes: Integer) -> Void do
+    let old = this.peek(Slot.ESP)
+    if this.bigStack?
+      this.poke(Slot.ESP, Bits.and(old + bytes, 0xFFFFFFFF))
+    else
+      this.poke(Slot.ESP, Bits.or(Bits.and(old, 0xFFFF0000), Bits.and(old + bytes, 0xFFFF)))
+    end
   end
 end

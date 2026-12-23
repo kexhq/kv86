@@ -7,18 +7,18 @@ using KV86.Machine, only: [create]
 # A Sunday.
 let someDay -> DateTime.DateTime = DateTime.fromEpochSeconds(1766930585)
 
-foul cmos(m: Any, index: Integer) -> Integer do
-  portOut(m, 8, 0x70, index)
-  portIn(m, 8, 0x71)
+foul cmos(m: Machine, index: Integer) -> Integer do
+  m.portOut(8, 0x70, index)
+  m.portIn(8, 0x71)
 end
 
 # CX and DX after interrupt 1Ah with +service+ in AH.
 foul asked(service: Integer) -> (Integer, Integer) do
   let m = create(2)
-  poke(m, Slot.ESP, 0x1000)
-  poke(m, Slot.EAX, service * 256)
-  serve(m, 0x1A, 0)
-  (peek(m, Slot.ECX), peek(m, Slot.EDX))
+  m.poke(Slot.ESP, 0x1000)
+  m.poke(Slot.EAX, service * 256)
+  m.serve(0x1A, 0)
+  (m.peek(Slot.ECX), m.peek(Slot.EDX))
 end
 
 describe("the clock") do

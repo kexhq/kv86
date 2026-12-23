@@ -38,7 +38,7 @@ main(args) do
 end
 
 # The machine the options ask for, or why there is none.
-foul assembled(options: ParsedOptions) -> Any or! DiskError do
+foul assembled(options: ParsedOptions) -> Machine or! DiskError do
   let scratch? = options.flagEnabled?("scratch")
   let m = Machine.create(options.integerValue("memory").or(16).clamp(2, 64))
   [("fda", 0), ("fdb", 1), ("hda", 0x80), ("hdb", 0x81)].each do |name, number|
@@ -59,7 +59,7 @@ foul inWindow(options: ParsedOptions) -> Integer do
     Ok(m)        => do
       Window.open(m)
       Process.spawn(Speaker { machine: m }) if !options.flagEnabled?("mute")
-      Machine.run(m, Real) { |_| false }
+      m.run(Real) { |_| false }
       Disk.settle
       0
     end
@@ -82,12 +82,12 @@ foul headless(options: ParsedOptions) -> Integer do
       end
       Disk.settle
       let spent = (Time.monotonicNanos - begun) / 1000000
-      IO.printLine(Screen.text(m))
-      IO.printError("${peek(m, KV86.Slot.STEPS)} instructions in ${spent} ms")
-      IO.printError(registersText(m))
+      IO.printLine(m.text)
+      IO.printError("${m.peek(KV86.Slot.STEPS)} instructions in ${spent} ms")
+      IO.printError(m.registersText)
       let picture = options.value("picture", "")
       if !picture.empty?
-        BEAM.file.write_file(picture, Screen.png(Screen.render(m, true)))
+        BEAM.file.write_file(picture, Screen.png(m.render(true)))
       end
       0
     end
@@ -95,23 +95,23 @@ foul headless(options: ParsedOptions) -> Integer do
 end
 
 # Types +text+, or for "@dx,dy,buttons" moves the mouse with those buttons down.
-foul perform(m: Any, text: String) -> Void do
+foul perform(m: Machine, text: String) -> Void do
   if text.startsWith?("@")
     let numbers = text.drop(1).split(",").map { |part| Integer.parse(part).or(0) }
-    Machine.sendMouse(m, numbers.at(0).or(0), numbers.at(1).or(0), numbers.at(2).or(0))
+    m.sendMouse(numbers.at(0).or(0), numbers.at(1).or(0), numbers.at(2).or(0))
   else
     scansFor(text.replace("\\n", "\n")).each do |scan|
       # A typist, not a flood: the BIOS keeps 15 keys.
-      Machine.sendScan(m, scan)
+      m.sendScan(scan)
       runFor(m, 0.03)
     end
   end
 end
 
 # Runs for +seconds+ of the machine's own time.
-foul runFor(m: Any, seconds: Float) -> Void do
-  let until = peek(m, KV86.Slot.CLOCK) + (seconds * 1000000000).round
-  Machine.run(m, Counted) { |machine| peek(machine, KV86.Slot.CLOCK) >= until }
+foul runFor(m: Machine, seconds: Float) -> Void do
+  let until = m.peek(KV86.Slot.CLOCK) + (seconds * 1000000000).round
+  m.run(Counted) { |machine| machine.peek(KV86.Slot.CLOCK) >= until }
   ()
 end
 

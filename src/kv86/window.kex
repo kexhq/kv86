@@ -26,7 +26,7 @@ record Window do
   frame     : Any
   canvas    : Any
   painter   : Server<Painter>
-  machine   : Any
+  machine   : Machine
   pointer   : Pointer? = None                  # there is one while the machine has the mouse
   buttons   : Integer = 0                      # down, as the machine counts them
   held      : [Integer] = []                   # keys the machine thinks are down
@@ -41,7 +41,7 @@ let freeTitle -> String = "kv86: click to give it the mouse"
 let capturedTitle -> String = "kv86: press ${hostKey} to get the mouse back"
 
 # Opens a window on +machine+.
-foul open(machine: Any) -> Server<Window> do
+foul open(machine: Machine) -> Server<Window> do
   let wx = BEAM.wx.new()
   let frame = BEAM.wxFrame.new(wx, -1, freeTitle, [(:size, (960, 740))])
   # Colours of red, green and blue, and two buffers.
@@ -99,7 +99,7 @@ private do
   foul capture(window: Window, place: (Integer, Integer)) -> Pointer do
     let size: (Integer, Integer) = BEAM.wxWindow.getClientSize(window.canvas)
     let (width, height) = size
-    showPointer(window, KV86.Window.BLANK_CURSOR)
+    showPointer(window, BLANK_CURSOR)
     BEAM.wxFrame.setTitle(window.frame, capturedTitle)
     BEAM.wxWindow.warpPointer(window.canvas, width / 2, height / 2)
     pointerSent(place, (width / 2, height / 2))
@@ -107,10 +107,10 @@ private do
 
   # Takes the mouse back, and lets go of all that is down in the machine.
   foul release(window: Window) -> Void do
-    window.held.each { |code| scansOf(code, false).each { |scan| sendScan(window.machine, scan) } }
+    window.held.each { |code| scansOf(code, false).each { |scan| window.machine.sendScan(scan) } }
     if window.pointer.set?
-      sendMouse(window.machine, 0, 0, 0) if window.buttons != 0
-      showPointer(window, KV86.Window.ARROW_CURSOR)
+      window.machine.sendMouse(0, 0, 0) if window.buttons != 0
+      showPointer(window, ARROW_CURSOR)
       BEAM.wxFrame.setTitle(window.frame, freeTitle)
       ()
     end
@@ -145,7 +145,7 @@ serving Window do
       self.leave if down?
     else
       let machine = @machine
-      scansOf(code, down?).each { |scan| sendScan(machine, scan) }
+      scansOf(code, down?).each { |scan| machine.sendScan(scan) }
       let others = @held.reject { |other| other == code }
       new.held = down? then [code | others] else others
     end
@@ -159,7 +159,7 @@ serving Window do
       end
       Just(_) => do
         let buttons = Bits.or(@buttons, button)
-        sendMouse(@machine, 0, 0, buttons)
+        @machine.sendMouse(0, 0, buttons)
         new.buttons = buttons
       end
     end
@@ -168,7 +168,7 @@ serving Window do
   foul async slot lift(button: Integer) do
     if @pointer.set? && any?(@buttons, button)
       let buttons = @buttons - button
-      sendMouse(@machine, 0, 0, buttons)
+      @machine.sendMouse(0, 0, buttons)
       new.buttons = buttons
     end
   end
@@ -179,9 +179,9 @@ serving Window do
       Just(pointer) => do
         let (width, height) = BEAM.wxWindow.getClientSize(@canvas)
         let (_, _, shown, _) = fitted(width, height)
-        let wide = Screen.width(@machine).max(640)
+        let wide = @machine.width.max(640)
         let (moved, across, down) = pointer.follow(place, wide, shown)
-        sendMouse(@machine, across, down, @buttons) if across != 0 || down != 0
+        @machine.sendMouse(across, down, @buttons) if across != 0 || down != 0
         if moved.astray?(width.min(height) / 2)
           let (middleX, middleY) = moved.middle
           BEAM.wxWindow.warpPointer(@canvas, middleX, middleY)
@@ -195,14 +195,14 @@ serving Window do
 
   # The host key, or another window coming to the front.
   foul async slot leave do
-    release(this)
+    this.release
     new.pointer = None
     new.buttons = 0
     new.held = []
   end
 
   foul async slot close -> Async do
-    stop(@machine)
+    @machine.stop
     @painter.finish
     # Only hidden: wx destroys it when the program ends, and must not do it twice.
     BEAM.wxFrame.hide(@frame)
