@@ -68,8 +68,10 @@ make Machine do
   # ---------------------------------------------------------------------------
 
   # Runs the service a stub asked for. +following+ is the address after the
-  # request, where the stub goes on.
+  # request, where the stub goes on. A page that is missing makes the whole
+  # request start again, once it is there.
   foul serve(service: Integer, following: Integer) -> Void do
+    this.begin
     this.poke(Slot.EIP, following)
     match service do
       0x08 => this.tickAway
@@ -93,6 +95,7 @@ make Machine do
       0x77 => this.greet
       _    => this.start
     end
+    this.finish
   end
 
   private do
