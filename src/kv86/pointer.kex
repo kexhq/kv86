@@ -24,7 +24,8 @@ let pointerSent(place: Point, middle: Point) -> Pointer do
   Pointer { middle: middle, last: place, sent?: true }
 end
 
-let distance(a: Point, b: Point) -> Integer = (a.x - b.x).abs + (a.y - b.y).abs
+let distance(a: Point, b: Point) -> Integer
+  = (a.x - b.x).abs + (a.y - b.y).abs
 
 make Pointer do
   # The pointer after an event at +place+, and how far the machine's mouse
