@@ -35,10 +35,18 @@ let signed(a: Integer, width: Integer) -> Integer do
   end
 end
 
-foul peek(m: Any, cell: Integer) -> Integer = BEAM.atomics.get(m, cell)
+# The machine: its slots, in an Erlang +:atomics+ array. Every module of the
+# emulator adds functions to it. A copy of the record is the same machine.
+record Machine do
+  cells : Any
+end
 
-foul poke(m: Any, cell: Integer, value: Integer) -> Void do
-  BEAM.atomics.put(m, cell, value)
+make Machine do
+  foul peek(cell: Integer) -> Integer = BEAM.atomics.get(@cells, cell)
+
+  foul poke(cell: Integer, value: Integer) -> Void do
+    BEAM.atomics.put(@cells, cell, value)
+  end
 end
 
 # Leaves the instruction with a processor exception. +code+ is the error

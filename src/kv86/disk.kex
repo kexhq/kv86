@@ -40,7 +40,7 @@ serving ImageFile do
     match @file do
       None       => Binary.empty
       Just(file) => do
-        file.seek(index * KV86.Disk.CHUNK)
+        file.seek(index * CHUNK)
         match file.get do
           Ok(Just(data)) => data
           _              => Binary.empty
@@ -107,13 +107,13 @@ end
 # The 512 bytes of the sector +at+ from the start of the disk.
 foul read(drive: Drive, at: Integer) -> Binary do
   let offset = at * 512
-  chunk(drive, offset / KV86.Disk.CHUNK).slice(offset % KV86.Disk.CHUNK, 512)
+  chunk(drive, offset / CHUNK).slice(offset % CHUNK, 512)
 end
 
 foul write(drive: Drive, at: Integer, data: Binary) -> Void do
   let offset = at * 512
-  let index = offset / KV86.Disk.CHUNK
-  let start = offset % KV86.Disk.CHUNK
+  let index = offset / CHUNK
+  let start = offset % CHUNK
   let old = chunk(drive, index)
   let changed = old.take(start) + data + old.drop(start + 512)
   BEAM.erlang.put((:chunk, drive.number, index), (:kept, changed))

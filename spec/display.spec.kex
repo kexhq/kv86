@@ -7,37 +7,37 @@ using KV86.Screen, only: [text]
 using KV86.Segments, only: [setReal]
 
 # A machine after interrupt 10h with these in AX, BX and CX, ES:DI at 7000h.
-foul asked(ax: Integer, bx: Integer, cx: Integer) -> Any do
+foul asked(ax: Integer, bx: Integer, cx: Integer) -> Machine do
   let m = create(2)
-  setReal(m, 0, 0x700)
-  poke(m, Slot.EAX, ax)
-  poke(m, Slot.EBX, bx)
-  poke(m, Slot.ECX, cx)
-  poke(m, Slot.EDI, 0)
-  serveVideo(m)
+  m.setReal(0, 0x700)
+  m.poke(Slot.EAX, ax)
+  m.poke(Slot.EBX, bx)
+  m.poke(Slot.ECX, cx)
+  m.poke(Slot.EDI, 0)
+  m.serveVideo
   m
 end
 
 describe("the video BIOS") do
   it("has 800 by 600 as mode 6Ah") do
-    assert(text(asked(0x6A, 0, 0)) == "(graphics, 800 by 600)")
+    assert(asked(0x6A, 0, 0).text == "(graphics, 800 by 600)")
   end
 
   it("has it as VESA mode 102h too") do
     let m = asked(0x4F02, 0x102, 0)
-    assert(text(m) == "(graphics, 800 by 600)")
-    assert(peek(m, Slot.EAX) == 0x4F)
+    assert(m.text == "(graphics, 800 by 600)")
+    assert(m.peek(Slot.EAX) == 0x4F)
   end
 
   it("describes that mode") do
     let m = asked(0x4F01, 0, 0x102)
-    assert(physRead(m, 16, 0x7012) == 800)
-    assert(physRead(m, 16, 0x7014) == 600)
-    assert(physRead(m, 8, 0x7019) == 4)
+    assert(m.physRead(16, 0x7012) == 800)
+    assert(m.physRead(16, 0x7014) == 600)
+    assert(m.physRead(8, 0x7019) == 4)
   end
 
   it("refuses VESA modes it does not have") do
     let m = asked(0x4F02, 0x101, 0)
-    assert(peek(m, Slot.EAX) == 0x14F)
+    assert(m.peek(Slot.EAX) == 0x14F)
   end
 end

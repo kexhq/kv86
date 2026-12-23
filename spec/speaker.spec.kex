@@ -28,13 +28,13 @@ describe("the speaker") do
 
   it("notes a tone when it is switched on, and its end") do
     let m = create(2)
-    portOut(m, 8, 0x43, 0xB6)
-    portOut(m, 8, 0x42, 0xA9)
-    portOut(m, 8, 0x42, 0x04)
-    portOut(m, 8, 0x61, 3)
-    portOut(m, 8, 0x61, 0)
-    assert(peek(m, Slot.TONE_TAIL) == 2)
-    assert(peek(m, Slot.TONES + 1) == 0x4A9)
-    assert(peek(m, Slot.TONES + 3) == 0)
+    m.portOut(8, 0x43, 0xB6)
+    m.portOut(8, 0x42, 0xA9)
+    m.portOut(8, 0x42, 0x04)
+    m.portOut(8, 0x61, 3)
+    m.portOut(8, 0x61, 0)
+    assert(m.peek(Slot.TONE_TAIL) == 2)
+    assert(m.peek(Slot.TONES + 1) == 0x4A9)
+    assert(m.peek(Slot.TONES + 3) == 0)
   end
 end

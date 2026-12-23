@@ -11,55 +11,58 @@ using KV86.Slot
 # Memory, at A0000-BFFFF
 # ---------------------------------------------------------------------------
 
-foul read(m: Any, at: Integer) -> Integer do
-  let offset = window(m, at)
-  if offset < 0
-    0xFF
-  elif chained?(m)
-    let cell = Slot.VRAM + Bits.and(offset, 0xFFFC)
-    Bits.and(Bits.shiftRight(peek(m, cell), Bits.and(offset, 3) * 8), 0xFF)
-  else
-    let mode = peek(m, Slot.VGA_GC + 5)
-    let pairs? = any?(mode, 0x10)
-    let place = pairs? then Bits.and(offset, 0xFFFE) else Bits.and(offset, 0xFFFF)
-    let planes = peek(m, Slot.VRAM + place)
-    poke(m, Slot.VGA_LATCH, planes)
-    if any?(mode, 8)
-      let care = planesOf(peek(m, Slot.VGA_GC + 7))
-      let differs = Bits.and(Bits.xor(planes, planesOf(peek(m, Slot.VGA_GC + 2))), care)
-      let folded = Bits.or(
-        Bits.or(differs, Bits.shiftRight(differs, 8)),
-        Bits.or(Bits.shiftRight(differs, 16), Bits.shiftRight(differs, 24))
-      )
-      Bits.xor(Bits.and(folded, 0xFF), 0xFF)
+make Machine do
+  foul readVideo(at: Integer) -> Integer do
+    let offset = this.window(at)
+    if offset < 0
+      0xFF
+    elif this.chained?
+      let cell = Slot.VRAM + Bits.and(offset, 0xFFFC)
+      Bits.and(Bits.shiftRight(this.peek(cell), Bits.and(offset, 3) * 8), 0xFF)
     else
-      let chosen = Bits.and(peek(m, Slot.VGA_GC + 4), 3)
-      let plane = pairs? then Bits.or(Bits.and(chosen, 2), Bits.and(offset, 1)) else chosen
-      Bits.and(Bits.shiftRight(planes, plane * 8), 0xFF)
+      let mode = this.peek(Slot.VGA_GC + 5)
+      let pairs? = any?(mode, 0x10)
+      let place = pairs? then Bits.and(offset, 0xFFFE) else Bits.and(offset, 0xFFFF)
+      let planes = this.peek(Slot.VRAM + place)
+      this.poke(Slot.VGA_LATCH, planes)
+      if any?(mode, 8)
+        let care = planesOf(this.peek(Slot.VGA_GC + 7))
+        let differs = Bits.and(Bits.xor(planes, planesOf(this.peek(Slot.VGA_GC + 2))), care)
+        let folded = Bits.or(
+          Bits.or(differs, Bits.shiftRight(differs, 8)),
+          Bits.or(Bits.shiftRight(differs, 16), Bits.shiftRight(differs, 24))
+        )
+        Bits.xor(Bits.and(folded, 0xFF), 0xFF)
+      else
+        let chosen = Bits.and(this.peek(Slot.VGA_GC + 4), 3)
+        let plane = pairs? then Bits.or(Bits.and(chosen, 2), Bits.and(offset, 1)) else chosen
+        Bits.and(Bits.shiftRight(planes, plane * 8), 0xFF)
+      end
     end
   end
-end
 
-foul write(m: Any, at: Integer, value: Integer) -> Void do
-  let offset = window(m, at)
-  if offset >= 0
-    let enabled = peek(m, Slot.VGA_SEQ + 2)
-    if chained?(m)
-      let plane = Bits.and(offset, 3)
-      if bit(enabled, plane) == 1
-        put(
-          m,
-          Bits.and(offset, 0xFFFC),
-          Bits.shiftLeft(value, plane * 8),
-          Bits.shiftLeft(0xFF, plane * 8)
+  foul writeVideo(at: Integer, value: Integer) -> Void do
+    let offset = this.window(at)
+    if offset >= 0
+      let enabled = this.peek(Slot.VGA_SEQ + 2)
+      if this.chained?
+        let plane = Bits.and(offset, 3)
+        if bit(enabled, plane) == 1
+          this.putPlanes(
+            Bits.and(offset, 0xFFFC),
+            Bits.shiftLeft(value, plane * 8),
+            Bits.shiftLeft(0xFF, plane * 8)
+          )
+        end
+      elif Bits.and(this.peek(Slot.VGA_SEQ + 4), 4) == 0
+        # Odd and even addresses go to odd and even planes: text modes.
+        let sides = Bits.and(offset, 1) == 0 then 5 else 10
+        this.putPlanes(
+          Bits.and(offset, 0xFFFE), value * 0x01010101, planesOf(Bits.and(enabled, sides))
         )
+      else
+        this.putPlanes(Bits.and(offset, 0xFFFF), this.planar(value), planesOf(enabled))
       end
-    elif Bits.and(peek(m, Slot.VGA_SEQ + 4), 4) == 0
-      # Odd and even addresses go to odd and even planes: text modes.
-      let sides = Bits.and(offset, 1) == 0 then 5 else 10
-      put(m, Bits.and(offset, 0xFFFE), value * 0x01010101, planesOf(Bits.and(enabled, sides)))
-    else
-      put(m, Bits.and(offset, 0xFFFF), planar(m, value), planesOf(enabled))
     end
   end
 end
@@ -70,179 +73,185 @@ let planesOf(bits: Integer) -> Integer do
   Bits.or(low, Bits.or(Bits.and(bits, 4) * 0x3FC000, Bits.and(bits, 8) * 0x1FE00000))
 end
 
+make Machine do
+  private do
+    # Where +at+ falls in the window the graphics controller maps, or -1.
+    foul window(at: Integer) -> Integer do
+      match Bits.and(Bits.shiftRight(this.peek(Slot.VGA_GC + 6), 2), 3) do
+        0 => Bits.and(at - 0xA0000, 0xFFFF)
+        1 => at < 0xB0000 then at - 0xA0000 else -1
+        2 => at >= 0xB0000 && at < 0xB8000 then at - 0xB0000 else -1
+        _ => at >= 0xB8000 then at - 0xB8000 else -1
+      end
+    end
+
+    foul chained? -> Bool = any?(this.peek(Slot.VGA_SEQ + 4), 8)
+
+    foul putPlanes(place: Integer, planes: Integer, mask: Integer) -> Void do
+      if mask == 0xFFFFFFFF
+        this.poke(Slot.VRAM + place, planes)
+      else
+        let old = this.peek(Slot.VRAM + place)
+        this.poke(
+          Slot.VRAM + place,
+          Bits.or(Bits.and(old, Bits.xor(mask, 0xFFFFFFFF)), Bits.and(planes, mask))
+        )
+      end
+    end
+
+    # The four planes a byte written by the processor becomes.
+    foul planar(value: Integer) -> Integer do
+      let latch = this.peek(Slot.VGA_LATCH)
+      let bits = this.peek(Slot.VGA_GC + 8) * 0x01010101
+      match Bits.and(this.peek(Slot.VGA_GC + 5), 3) do
+        0 => do
+          let data = this.rotatedByte(value) * 0x01010101
+          let forced = planesOf(this.peek(Slot.VGA_GC + 1))
+          let set = planesOf(this.peek(Slot.VGA_GC))
+          let mixed = Bits.or(Bits.and(data, Bits.xor(forced, 0xFFFFFFFF)), Bits.and(set, forced))
+          masked(this.combine(mixed, latch), latch, bits)
+        end
+        1 => latch
+        2 => masked(this.combine(planesOf(value), latch), latch, bits)
+        _ => do
+          let kept = Bits.and(bits, this.rotatedByte(value) * 0x01010101)
+          masked(this.combine(planesOf(this.peek(Slot.VGA_GC)), latch), latch, kept)
+        end
+      end
+    end
+  end
+end
+
 private do
-  # Where +at+ falls in the window the graphics controller maps, or -1.
-  foul window(m: Any, at: Integer) -> Integer do
-    match Bits.and(Bits.shiftRight(peek(m, Slot.VGA_GC + 6), 2), 3) do
-      0 => Bits.and(at - 0xA0000, 0xFFFF)
-      1 => at < 0xB0000 then at - 0xA0000 else -1
-      2 => at >= 0xB0000 && at < 0xB8000 then at - 0xB0000 else -1
-      _ => at >= 0xB8000 then at - 0xB8000 else -1
-    end
-  end
-
-  foul chained?(m: Any) -> Bool = any?(peek(m, Slot.VGA_SEQ + 4), 8)
-
-  foul put(m: Any, place: Integer, planes: Integer, mask: Integer) -> Void do
-    if mask == 0xFFFFFFFF
-      poke(m, Slot.VRAM + place, planes)
-    else
-      let old = peek(m, Slot.VRAM + place)
-      poke(
-        m,
-        Slot.VRAM + place,
-        Bits.or(Bits.and(old, Bits.xor(mask, 0xFFFFFFFF)), Bits.and(planes, mask))
-      )
-    end
-  end
-
-  # The four planes a byte written by the processor becomes.
-  foul planar(m: Any, value: Integer) -> Integer do
-    let latch = peek(m, Slot.VGA_LATCH)
-    let bits = peek(m, Slot.VGA_GC + 8) * 0x01010101
-    match Bits.and(peek(m, Slot.VGA_GC + 5), 3) do
-      0 => do
-        let data = rotated(m, value) * 0x01010101
-        let forced = planesOf(peek(m, Slot.VGA_GC + 1))
-        let set = planesOf(peek(m, Slot.VGA_GC))
-        let mixed = Bits.or(Bits.and(data, Bits.xor(forced, 0xFFFFFFFF)), Bits.and(set, forced))
-        masked(combine(m, mixed, latch), latch, bits)
-      end
-      1 => latch
-      2 => masked(combine(m, planesOf(value), latch), latch, bits)
-      _ => do
-        let kept = Bits.and(bits, rotated(m, value) * 0x01010101)
-        masked(combine(m, planesOf(peek(m, Slot.VGA_GC)), latch), latch, kept)
-      end
-    end
-  end
-
   let masked(data: Integer, latch: Integer, bits: Integer) -> Integer do
     Bits.or(Bits.and(data, bits), Bits.and(latch, Bits.xor(bits, 0xFFFFFFFF)))
   end
-
-  foul rotated(m: Any, value: Integer) -> Integer do
-    let by = Bits.and(peek(m, Slot.VGA_GC + 3), 7)
-    by == 0 then value else Bits.and(
-      Bits.or(Bits.shiftRight(value, by), Bits.shiftLeft(value, 8 - by)), 0xFF
-    )
-  end
-
-  foul combine(m: Any, data: Integer, latch: Integer) -> Integer do
-    match Bits.and(Bits.shiftRight(peek(m, Slot.VGA_GC + 3), 3), 3) do
-      0 => data
-      1 => Bits.and(data, latch)
-      2 => Bits.or(data, latch)
-      _ => Bits.xor(data, latch)
-    end
-  end
 end
 
-# ---------------------------------------------------------------------------
-# Registers, at 3B0-3DF
-# ---------------------------------------------------------------------------
-
-foul portIn(m: Any, port: Integer) -> Integer do
-  match port do
-    0x3C0        => peek(m, Slot.VGA_INDEX + 3)
-    0x3C1        => peek(m, Slot.VGA_ATTR + Bits.and(peek(m, Slot.VGA_INDEX + 3), 31))
-    0x3C2        => 0x10
-    0x3C4        => peek(m, Slot.VGA_INDEX)
-    0x3C5        => peek(m, Slot.VGA_SEQ + Bits.and(peek(m, Slot.VGA_INDEX), 7))
-    0x3C6        => 0xFF
-    0x3C7        => 0
-    0x3C8        => peek(m, Slot.VGA_DAC_AT)
-    0x3C9        => dacRead(m)
-    0x3CC        => peek(m, Slot.VGA_MISC)
-    0x3CE        => peek(m, Slot.VGA_INDEX + 1)
-    0x3CF        => peek(m, Slot.VGA_GC + Bits.and(peek(m, Slot.VGA_INDEX + 1), 15))
-    0x3B4, 0x3D4 => peek(m, Slot.VGA_INDEX + 2)
-    0x3B5, 0x3D5 => peek(m, Slot.VGA_CRTC + Bits.and(peek(m, Slot.VGA_INDEX + 2), 31))
-    0x3BA, 0x3DA => status(m)
-    _            => 0xFF
-  end
-end
-
-foul portOut(m: Any, port: Integer, value: Integer) -> Void do
-  match port do
-    0x3C0        => attribute(m, value)
-    0x3C2        => poke(m, Slot.VGA_MISC, value)
-    0x3C4        => poke(m, Slot.VGA_INDEX, value)
-    0x3C5        => poke(m, Slot.VGA_SEQ + Bits.and(peek(m, Slot.VGA_INDEX), 7), value)
-    0x3C7        => do
-      poke(m, Slot.VGA_DAC_AT + 2, value)
-      poke(m, Slot.VGA_DAC_AT + 3, 0)
-    end
-    0x3C8        => do
-      poke(m, Slot.VGA_DAC_AT, value)
-      poke(m, Slot.VGA_DAC_AT + 1, 0)
-    end
-    0x3C9        => dacWrite(m, Bits.and(value, 63))
-    0x3CE        => poke(m, Slot.VGA_INDEX + 1, value)
-    0x3CF        => poke(m, Slot.VGA_GC + Bits.and(peek(m, Slot.VGA_INDEX + 1), 15), value)
-    0x3B4, 0x3D4 => poke(m, Slot.VGA_INDEX + 2, value)
-    0x3B5, 0x3D5 => crtc(m, Bits.and(peek(m, Slot.VGA_INDEX + 2), 31), value)
-    _            => ()
-  end
-end
-
-private do
-  # Every read shows the beam somewhere else, so a wait for a retrace ends
-  # after a few reads whatever the clock says.
-  foul status(m: Any) -> Integer do
-    let reads = peek(m, Slot.VGA_FRAME) + 1
-    poke(m, Slot.VGA_FRAME, reads)
-    poke(m, Slot.VGA_FLIP, 0)
-    let phase = Bits.and(reads, 63)
-    phase < 8 then 9 else Bits.and(phase, 1)
-  end
-
-  # Port 3C0 takes an index and its value in turns.
-  foul attribute(m: Any, value: Integer) -> Void do
-    if peek(m, Slot.VGA_FLIP) == 0
-      poke(m, Slot.VGA_INDEX + 3, value)
-      poke(m, Slot.VGA_FLIP, 1)
-    else
-      poke(m, Slot.VGA_ATTR + Bits.and(peek(m, Slot.VGA_INDEX + 3), 31), value)
-      poke(m, Slot.VGA_FLIP, 0)
-    end
-  end
-
-  # Registers 0-7 can be locked, except for one bit of the line compare.
-  foul crtc(m: Any, index: Integer, value: Integer) -> Void do
-    if index > 7 || !any?(peek(m, Slot.VGA_CRTC + 17), 0x80)
-      poke(m, Slot.VGA_CRTC + index, value)
-    elif index == 7
-      let old = peek(m, Slot.VGA_CRTC + 7)
-      poke(m, Slot.VGA_CRTC + 7, Bits.or(Bits.and(old, 0xEF), Bits.and(value, 0x10)))
-    end
-  end
-
-  foul dacRead(m: Any) -> Integer do
-    let index = Bits.and(peek(m, Slot.VGA_DAC_AT + 2), 255)
-    let part = peek(m, Slot.VGA_DAC_AT + 3)
-    advanceDac(m, Slot.VGA_DAC_AT + 2, index, part)
-    Bits.and(Bits.shiftRight(peek(m, Slot.VGA_DAC + index), 16 - part * 8), 63)
-  end
-
-  foul dacWrite(m: Any, value: Integer) -> Void do
-    let index = Bits.and(peek(m, Slot.VGA_DAC_AT), 255)
-    let part = peek(m, Slot.VGA_DAC_AT + 1)
-    let shift = 16 - part * 8
-    let old = peek(m, Slot.VGA_DAC + index)
-    poke(
-      m,
-      Slot.VGA_DAC + index,
-      Bits.or(
-        Bits.and(old, Bits.xor(0xFFFFFF, Bits.shiftLeft(0xFF, shift))),
-        Bits.shiftLeft(value, shift)
+make Machine do
+  private do
+    foul rotatedByte(value: Integer) -> Integer do
+      let by = Bits.and(this.peek(Slot.VGA_GC + 3), 7)
+      by == 0 then value else Bits.and(
+        Bits.or(Bits.shiftRight(value, by), Bits.shiftLeft(value, 8 - by)), 0xFF
       )
-    )
-    advanceDac(m, Slot.VGA_DAC_AT, index, part)
+    end
+
+    foul combine(data: Integer, latch: Integer) -> Integer do
+      match Bits.and(Bits.shiftRight(this.peek(Slot.VGA_GC + 3), 3), 3) do
+        0 => data
+        1 => Bits.and(data, latch)
+        2 => Bits.or(data, latch)
+        _ => Bits.xor(data, latch)
+      end
+    end
   end
 
-  foul advanceDac(m: Any, cell: Integer, index: Integer, part: Integer) -> Void do
-    poke(m, cell, part == 2 then Bits.and(index + 1, 255) else index)
-    poke(m, cell + 1, part == 2 then 0 else part + 1)
+  # ---------------------------------------------------------------------------
+  # Registers, at 3B0-3DF
+  # ---------------------------------------------------------------------------
+
+  foul videoIn(port: Integer) -> Integer do
+    match port do
+      0x3C0        => this.peek(Slot.VGA_INDEX + 3)
+      0x3C1        => this.peek(Slot.VGA_ATTR + Bits.and(this.peek(Slot.VGA_INDEX + 3), 31))
+      0x3C2        => 0x10
+      0x3C4        => this.peek(Slot.VGA_INDEX)
+      0x3C5        => this.peek(Slot.VGA_SEQ + Bits.and(this.peek(Slot.VGA_INDEX), 7))
+      0x3C6        => 0xFF
+      0x3C7        => 0
+      0x3C8        => this.peek(Slot.VGA_DAC_AT)
+      0x3C9        => this.dacRead
+      0x3CC        => this.peek(Slot.VGA_MISC)
+      0x3CE        => this.peek(Slot.VGA_INDEX + 1)
+      0x3CF        => this.peek(Slot.VGA_GC + Bits.and(this.peek(Slot.VGA_INDEX + 1), 15))
+      0x3B4, 0x3D4 => this.peek(Slot.VGA_INDEX + 2)
+      0x3B5, 0x3D5 => this.peek(Slot.VGA_CRTC + Bits.and(this.peek(Slot.VGA_INDEX + 2), 31))
+      0x3BA, 0x3DA => this.status
+      _            => 0xFF
+    end
+  end
+
+  foul videoOut(port: Integer, value: Integer) -> Void do
+    match port do
+      0x3C0        => this.attribute(value)
+      0x3C2        => this.poke(Slot.VGA_MISC, value)
+      0x3C4        => this.poke(Slot.VGA_INDEX, value)
+      0x3C5        => this.poke(Slot.VGA_SEQ + Bits.and(this.peek(Slot.VGA_INDEX), 7), value)
+      0x3C7        => do
+        this.poke(Slot.VGA_DAC_AT + 2, value)
+        this.poke(Slot.VGA_DAC_AT + 3, 0)
+      end
+      0x3C8        => do
+        this.poke(Slot.VGA_DAC_AT, value)
+        this.poke(Slot.VGA_DAC_AT + 1, 0)
+      end
+      0x3C9        => this.dacWrite(Bits.and(value, 63))
+      0x3CE        => this.poke(Slot.VGA_INDEX + 1, value)
+      0x3CF        => this.poke(Slot.VGA_GC + Bits.and(this.peek(Slot.VGA_INDEX + 1), 15), value)
+      0x3B4, 0x3D4 => this.poke(Slot.VGA_INDEX + 2, value)
+      0x3B5, 0x3D5 => this.crtc(Bits.and(this.peek(Slot.VGA_INDEX + 2), 31), value)
+      _            => ()
+    end
+  end
+
+  private do
+    # Every read shows the beam somewhere else, so a wait for a retrace ends
+    # after a few reads whatever the clock says.
+    foul status -> Integer do
+      let reads = this.peek(Slot.VGA_FRAME) + 1
+      this.poke(Slot.VGA_FRAME, reads)
+      this.poke(Slot.VGA_FLIP, 0)
+      let phase = Bits.and(reads, 63)
+      phase < 8 then 9 else Bits.and(phase, 1)
+    end
+
+    # Port 3C0 takes an index and its value in turns.
+    foul attribute(value: Integer) -> Void do
+      if this.peek(Slot.VGA_FLIP) == 0
+        this.poke(Slot.VGA_INDEX + 3, value)
+        this.poke(Slot.VGA_FLIP, 1)
+      else
+        this.poke(Slot.VGA_ATTR + Bits.and(this.peek(Slot.VGA_INDEX + 3), 31), value)
+        this.poke(Slot.VGA_FLIP, 0)
+      end
+    end
+
+    # Registers 0-7 can be locked, except for one bit of the line compare.
+    foul crtc(index: Integer, value: Integer) -> Void do
+      if index > 7 || !any?(this.peek(Slot.VGA_CRTC + 17), 0x80)
+        this.poke(Slot.VGA_CRTC + index, value)
+      elif index == 7
+        let old = this.peek(Slot.VGA_CRTC + 7)
+        this.poke(Slot.VGA_CRTC + 7, Bits.or(Bits.and(old, 0xEF), Bits.and(value, 0x10)))
+      end
+    end
+
+    foul dacRead -> Integer do
+      let index = Bits.and(this.peek(Slot.VGA_DAC_AT + 2), 255)
+      let part = this.peek(Slot.VGA_DAC_AT + 3)
+      this.advanceDac(Slot.VGA_DAC_AT + 2, index, part)
+      Bits.and(Bits.shiftRight(this.peek(Slot.VGA_DAC + index), 16 - part * 8), 63)
+    end
+
+    foul dacWrite(value: Integer) -> Void do
+      let index = Bits.and(this.peek(Slot.VGA_DAC_AT), 255)
+      let part = this.peek(Slot.VGA_DAC_AT + 1)
+      let shift = 16 - part * 8
+      let old = this.peek(Slot.VGA_DAC + index)
+      this.poke(
+        Slot.VGA_DAC + index,
+        Bits.or(
+          Bits.and(old, Bits.xor(0xFFFFFF, Bits.shiftLeft(0xFF, shift))),
+          Bits.shiftLeft(value, shift)
+        )
+      )
+      this.advanceDac(Slot.VGA_DAC_AT, index, part)
+    end
+
+    foul advanceDac(cell: Integer, index: Integer, part: Integer) -> Void do
+      this.poke(cell, part == 2 then Bits.and(index + 1, 255) else index)
+      this.poke(cell + 1, part == 2 then 0 else part + 1)
+    end
   end
 end

@@ -29,23 +29,23 @@ foul runRom(options: ParsedOptions) -> Integer do
     end
     Ok(rom)      => do
       let m = create(4)
-      numbered(rom.bytes) { |byte, i| store(m, 8, 0x100000 - rom.count + i, byte) }
+      numbered(rom.bytes) { |byte, i| m.store(8, 0x100000 - rom.count + i, byte) }
       let why = slices(m, options.integerValue("limit").or(20000))
-      let code = peek(m, KV86.Slot.DMA + 64)
-      IO.printError("${why}, code ${hex(code)}, ${peek(m, KV86.Slot.STEPS)} instructions")
-      IO.printError(registersText(m))
+      let code = m.peek(KV86.Slot.DMA + 64)
+      IO.printError("${why}, code ${hex(code)}, ${m.peek(KV86.Slot.STEPS)} instructions")
+      IO.printError(m.registersText)
       code == 0xFF then 0 else 1
     end
   end
 end
 
-foul slices(m: Any, left: Integer) -> String do
+foul slices(m: Machine, left: Integer) -> String do
   if left == 0
     "out of time"
-  elif any?(peek(m, KV86.Slot.ATTN), 4)
+  elif any?(m.peek(KV86.Slot.ATTN), 4)
     "halted"
   else
-    match KV86.Cpu.run(m, 4000) do
+    match m.execute(4000) do
       Reset => "reset"
       Ran   => slices(m, left - 1)
     end

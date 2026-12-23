@@ -26,43 +26,48 @@ record Layout do
   folded? : Bool                               # odd lines of a row are 8K further on: CGA modes
 end
 
+make Machine do
+  private do
+    foul layout -> Layout do
+      let register = { |index| this.peek(Slot.VGA_CRTC + index) }
+      let high = register(7)
+      let shown = 1 + register(18) + bit(high, 1) * 256 + bit(high, 6) * 512
+      let twice = any?(register(9), 0x80) then 2 else 1
+      let way = register(23)
+      let stride = if any?(register(20), 0x40)
+        4
+      else
+        any?(way, 0x40) then 1 else 2
+      end
+      Layout {
+        columns: register(1) + 1,
+        lines: shown / twice,
+        tall: Bits.and(register(9), 31) + 1,
+        start: (register(12) * 256 + register(13)) * stride,
+        pitch: register(19) * 2 * stride,
+        stride: stride,
+        folded?: !any?(way, 1)
+      }
+    end
+
+    foul graphics? -> Bool = any?(this.peek(Slot.VGA_GC + 6), 1)
+
+    foul many? -> Bool = any?(this.peek(Slot.VGA_GC + 5), 0x40)
+
+    # The sixteen colours, through the attribute controller and the DAC.
+    foul colours -> [Integer] do
+      let way = this.peek(Slot.VGA_ATTR + 16)
+      let chosen = this.peek(Slot.VGA_ATTR + 20)
+      (0..15).map do |i|
+        let index = Bits.and(this.peek(Slot.VGA_ATTR + i), 63)
+        let low = any?(way, 0x80) then Bits.and(index, 15) + Bits.and(chosen, 3) * 16 else index
+        this.peek(Slot.VGA_DAC + low + Bits.and(chosen, 12) * 16)
+      end
+    end
+  end
+end
+
 private do
-  foul layout(m: Any) -> Layout do
-    let register = { |index| peek(m, Slot.VGA_CRTC + index) }
-    let high = register(7)
-    let shown = 1 + register(18) + bit(high, 1) * 256 + bit(high, 6) * 512
-    let twice = any?(register(9), 0x80) then 2 else 1
-    let way = register(23)
-    let stride = if any?(register(20), 0x40)
-      4
-    else
-      any?(way, 0x40) then 1 else 2
-    end
-    Layout {
-      columns: register(1) + 1,
-      lines: shown / twice,
-      tall: Bits.and(register(9), 31) + 1,
-      start: (register(12) * 256 + register(13)) * stride,
-      pitch: register(19) * 2 * stride,
-      stride: stride,
-      folded?: !any?(way, 1)
-    }
-  end
-
-  foul graphics?(m: Any) -> Bool = any?(peek(m, Slot.VGA_GC + 6), 1)
-  foul many?(m: Any) -> Bool = any?(peek(m, Slot.VGA_GC + 5), 0x40)
-
-  # The sixteen colours, through the attribute controller and the DAC.
-  foul colours(m: Any) -> [Integer] do
-    let way = peek(m, Slot.VGA_ATTR + 16)
-    let chosen = peek(m, Slot.VGA_ATTR + 20)
-    (0..15).map do |i|
-      let index = Bits.and(peek(m, Slot.VGA_ATTR + i), 63)
-      let low = any?(way, 0x80) then Bits.and(index, 15) + Bits.and(chosen, 3) * 16 else index
-      peek(m, Slot.VGA_DAC + low + Bits.and(chosen, 12) * 16)
-    end
-  end
-
   # A colour of 6 bits a part as three bytes.
   let bytesOf(colour: Integer) -> Binary do
     let parts = [16, 8, 0].map { |shift| Bits.and(Bits.shiftRight(colour, shift), 63) * 255 / 63 }
@@ -112,57 +117,63 @@ end
 # Pixels
 # ---------------------------------------------------------------------------
 
-# The screen as it is now. The cursor of a text mode shows if +cursor?+,
-# which whoever draws turns on and off to make it blink.
-foul render(m: Any, cursor?: Bool) -> Image do
-  let shape = layout(m)
-  if !graphics?(m)
-    renderText(m, shape, cursor?)
-  elif many?(m)
-    let table = (0..255).map { |i| peek(m, Slot.VGA_DAC + i) }
-    useColours(table)
-    pixels(m, shape, 4) { |planes| [0, 8, 16, 24].map { |shift| table.at(Bits.and(
-      Bits.shiftRight(planes, shift), 255
-    )).or(0) } }
-  else
-    let table = colours(m)
-    useColours(table)
-    if any?(peek(m, Slot.VGA_GC + 5), 0x20)
-      pixels(m, shape, 8) { |planes| pairs(planes, table) }
+make Machine do
+  # The screen as it is now. The cursor of a text mode shows if +cursor?+,
+  # which whoever draws turns on and off to make it blink.
+  foul render(cursor?: Bool) -> Image do
+    let shape = this.layout
+    if !this.graphics?
+      this.renderText(shape, cursor?)
+    elif this.many?
+      let table = (0..255).map { |i| this.peek(Slot.VGA_DAC + i) }
+      useColours(table)
+      this.pixels(shape, 4) { |planes| [0, 8, 16, 24].map { |shift| table.at(Bits.and(
+        Bits.shiftRight(planes, shift), 255
+      )).or(0) } }
     else
-      let enabled = Bits.and(peek(m, Slot.VGA_ATTR + 18), 15)
-      pixels(m, shape, 8) { |planes| planar(planes, enabled, table) }
+      let table = this.colours
+      useColours(table)
+      if any?(this.peek(Slot.VGA_GC + 5), 0x20)
+        this.pixels(shape, 8) { |planes| pairs(planes, table) }
+      else
+        let enabled = Bits.and(this.peek(Slot.VGA_ATTR + 18), 15)
+        this.pixels(shape, 8) { |planes| planar(planes, enabled, table) }
+      end
+    end
+  end
+
+  private do
+    # One line of the image for every line of memory. +decode+ makes the
+    # colours that one place holds.
+    foul pixels(shape: Layout, across: Integer, decode: Integer -> [Integer]) -> Image do
+      let height = shape.folded? then shape.lines else shape.lines / shape.tall
+      let rows = (0..height - 1).map do |line|
+        let row = shape.folded? then line / shape.tall else line
+        let fold = shape.folded? then line % shape.tall * 0x2000 else 0
+        joined(
+          this.places(shape.start + row * shape.pitch + fold, shape.stride, shape.columns, decode)
+        )
+      end
+      Image { width: shape.columns * across, height: height, pixels: joined(rows) }
+    end
+
+    foul places(
+      at: Integer, stride: Integer, left: Integer, decode: Integer -> [Integer]
+    ) -> [Binary] do
+      if left == 0
+        []
+      else
+        let planes = this.peek(Slot.VRAM + Bits.and(at, 0xFFFF))
+        let run = known((:run, planes)) do |_|
+          joined(decode(planes).map { |colour| bytesOf(colour) })
+        end
+        [run | this.places(at + stride, stride, left - 1, decode)]
+      end
     end
   end
 end
 
 private do
-  # One line of the image for every line of memory. +decode+ makes the
-  # colours that one place holds.
-  foul pixels(m: Any, shape: Layout, across: Integer, decode: Integer -> [Integer]) -> Image do
-    let height = shape.folded? then shape.lines else shape.lines / shape.tall
-    let rows = (0..height - 1).map do |line|
-      let row = shape.folded? then line / shape.tall else line
-      let fold = shape.folded? then line % shape.tall * 0x2000 else 0
-      joined(places(m, shape.start + row * shape.pitch + fold, shape.stride, shape.columns, decode))
-    end
-    Image { width: shape.columns * across, height: height, pixels: joined(rows) }
-  end
-
-  foul places(
-    m: Any, at: Integer, stride: Integer, left: Integer, decode: Integer -> [Integer]
-  ) -> [Binary] do
-    if left == 0
-      []
-    else
-      let planes = peek(m, Slot.VRAM + Bits.and(at, 0xFFFF))
-      let run = known((:run, planes)) do |_|
-        joined(decode(planes).map { |colour| bytesOf(colour) })
-      end
-      [run | places(m, at + stride, stride, left - 1, decode)]
-    end
-  end
-
   let planar(planes: Integer, enabled: Integer, table: [Integer]) -> [Integer] do
     [7, 6, 5, 4, 3, 2, 1, 0].map do |x|
       let index = bit(
@@ -178,73 +189,80 @@ private do
       table.at(Bits.and(Bits.shiftRight(planes, shift), 3)).or(0)
     end
   end
-
-  foul renderText(m: Any, shape: Layout, cursor?: Bool) -> Image do
-    let table = colours(m)
-    useColours(table)
-    let position = (peek(m, Slot.VGA_CRTC + 14) * 256 + peek(m, Slot.VGA_CRTC + 15)) * shape.stride
-    let first = peek(m, Slot.VGA_CRTC + 10)
-    let last = Bits.and(peek(m, Slot.VGA_CRTC + 11), 31)
-    let lit? = cursor? && !any?(first, 0x20)
-    let blinks? = any?(peek(m, Slot.VGA_ATTR + 16), 8)
-    let rows = (0..shape.lines / shape.tall - 1).map do |row|
-      let cells = (0..shape.columns - 1).map do |column|
-        let place = Bits.and(shape.start + row * shape.pitch + column * shape.stride, 0xFFFF)
-        (Bits.and(peek(m, Slot.VRAM + place), 0xFFFF), lit? && place == position)
-      end
-      (0..shape.tall - 1).map do |line|
-        let beam? = line >= Bits.and(first, 31) && line <= last
-        joined(cells.map { |cell, here?| glyphLine(m, cell, line, here? && beam?, blinks?, table) })
-      end
-    end
-    Image {
-      width: shape.columns * 8,
-      height: shape.lines / shape.tall * shape.tall,
-      pixels: joined(rows.flatten)
-    }
-  end
-
-  foul glyphLine(
-    m: Any, cell: Integer, line: Integer, beam?: Bool, blinks?: Bool, table: [Integer]
-  ) -> Binary do
-    let row = Bits.and(
-      Bits.shiftRight(peek(m, Slot.VRAM + Bits.and(cell, 0xFF) * 32 + line), 16), 0xFF
-    )
-    let shape = beam? then 0xFF else row
-    let colour = Bits.shiftRight(cell, 8)
-    let ink = Bits.and(colour, 15)
-    let paper = Bits.and(Bits.shiftRight(colour, 4), blinks? then 7 else 15)
-    known((:run, (shape, ink, paper))) do |_|
-      let on = bytesOf(table.at(ink).or(0))
-      let off = bytesOf(table.at(paper).or(0))
-      joined([7, 6, 5, 4, 3, 2, 1, 0].map { |x| bit(shape, x) == 1 then on else off })
-    end
-  end
 end
 
-# ---------------------------------------------------------------------------
-# Text and files
-# ---------------------------------------------------------------------------
-
-# How many pixels wide the screen is now.
-foul width(m: Any) -> Integer = layout(m).columns * (graphics?(m) && many?(m) then 4 else 8)
-
-# The lines of a text mode, or a note of the size of a graphics mode.
-foul text(m: Any) -> String do
-  let shape = layout(m)
-  if graphics?(m)
-    let width = shape.columns * (many?(m) then 4 else 8)
-    let height = shape.folded? then shape.lines else shape.lines / shape.tall
-    "(graphics, ${width} by ${height})"
-  else
-    let rows = (0..shape.lines / shape.tall - 1).map do |row|
-      let line = (0..shape.columns - 1).map do |column|
-        let place = Bits.and(shape.start + row * shape.pitch + column * shape.stride, 0xFFFF)
-        character(Bits.and(peek(m, Slot.VRAM + place), 0xFF))
+make Machine do
+  private do
+    foul renderText(shape: Layout, cursor?: Bool) -> Image do
+      let table = this.colours
+      useColours(table)
+      let at = this.peek(Slot.VGA_CRTC + 14) * 256 + this.peek(Slot.VGA_CRTC + 15)
+      let position = at * shape.stride
+      let first = this.peek(Slot.VGA_CRTC + 10)
+      let last = Bits.and(this.peek(Slot.VGA_CRTC + 11), 31)
+      let lit? = cursor? && !any?(first, 0x20)
+      let blinks? = any?(this.peek(Slot.VGA_ATTR + 16), 8)
+      let rows = (0..shape.lines / shape.tall - 1).map do |row|
+        let cells = (0..shape.columns - 1).map do |column|
+          let place = Bits.and(shape.start + row * shape.pitch + column * shape.stride, 0xFFFF)
+          (Bits.and(this.peek(Slot.VRAM + place), 0xFFFF), lit? && place == position)
+        end
+        (0..shape.tall - 1).map do |line|
+          let beam? = line >= Bits.and(first, 31) && line <= last
+          joined(
+            cells.map { |cell, here?| this.glyphLine(cell, line, here? && beam?, blinks?, table) }
+          )
+        end
       end
-      line.join("").trimEnd
+      Image {
+        width: shape.columns * 8,
+        height: shape.lines / shape.tall * shape.tall,
+        pixels: joined(rows.flatten)
+      }
     end
-    rows.join("\n").trimEnd
+
+    foul glyphLine(
+      cell: Integer, line: Integer, beam?: Bool, blinks?: Bool, table: [Integer]
+    ) -> Binary do
+      let row = Bits.and(
+        Bits.shiftRight(this.peek(Slot.VRAM + Bits.and(cell, 0xFF) * 32 + line), 16), 0xFF
+      )
+      let shape = beam? then 0xFF else row
+      let colour = Bits.shiftRight(cell, 8)
+      let ink = Bits.and(colour, 15)
+      let paper = Bits.and(Bits.shiftRight(colour, 4), blinks? then 7 else 15)
+      known((:run, (shape, ink, paper))) do |_|
+        let on = bytesOf(table.at(ink).or(0))
+        let off = bytesOf(table.at(paper).or(0))
+        joined([7, 6, 5, 4, 3, 2, 1, 0].map { |x| bit(shape, x) == 1 then on else off })
+      end
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # Text and files
+  # ---------------------------------------------------------------------------
+
+  # How many pixels wide the screen is now.
+  foul width -> Integer = this.layout.columns * (this.graphics? && this.many? then 4 else 8)
+
+  # The lines of a text mode, or a note of the size of a graphics mode.
+  foul text -> String do
+    let shape = this.layout
+    if this.graphics?
+      let width = shape.columns * (this.many? then 4 else 8)
+      let height = shape.folded? then shape.lines else shape.lines / shape.tall
+      "(graphics, ${width} by ${height})"
+    else
+      let rows = (0..shape.lines / shape.tall - 1).map do |row|
+        let line = (0..shape.columns - 1).map do |column|
+          let place = Bits.and(shape.start + row * shape.pitch + column * shape.stride, 0xFFFF)
+          character(Bits.and(this.peek(Slot.VRAM + place), 0xFF))
+        end
+        line.join("").trimEnd
+      end
+      rows.join("\n").trimEnd
+    end
   end
 end
 

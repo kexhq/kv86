@@ -25,7 +25,7 @@ record Painter do
   env     : Any                                # wx's, from the process that started it
   canvas  : Any
   context : Any
-  machine : Any
+  machine : Machine
   shown   : Image? = None                      # what is in the window
   drawn   : Integer = 0                        # when that was
 end
@@ -48,23 +48,23 @@ private do
     let (left, bottom, across, up) = fitted((width * scale).round, (height * scale).round)
     BEAM.gl.viewport(left, bottom, across, up)
     BEAM.gl.clearColor(0.0, 0.0, 0.0, 1.0)
-    BEAM.gl.clear(KV86.Painter.COLOUR_BIT)
-    BEAM.gl.enable(KV86.Painter.TEXTURE)
+    BEAM.gl.clear(COLOUR_BIT)
+    BEAM.gl.enable(TEXTURE)
     BEAM.gl.pixelStorei(3317, 1)
-    BEAM.gl.texParameteri(KV86.Painter.TEXTURE, 10241, KV86.Painter.LINEAR)
-    BEAM.gl.texParameteri(KV86.Painter.TEXTURE, 10240, KV86.Painter.NEAREST)
+    BEAM.gl.texParameteri(TEXTURE, 10241, LINEAR)
+    BEAM.gl.texParameteri(TEXTURE, 10240, NEAREST)
     BEAM.gl.texImage2D(
-      KV86.Painter.TEXTURE,
+      TEXTURE,
       0,
-      KV86.Painter.RGB,
+      RGB,
       image.width,
       image.height,
       0,
-      KV86.Painter.RGB,
-      KV86.Painter.BYTES,
+      RGB,
+      BYTES,
       image.pixels
     )
-    BEAM.gl.begin(KV86.Painter.QUADS)
+    BEAM.gl.begin(QUADS)
     [
       (0.0, 1.0, -1.0, -1.0), (1.0, 1.0, 1.0, -1.0), (1.0, 0.0, 1.0, 1.0), (0.0, 0.0, -1.0, 1.0)
     ].each do |s, t, x, y|
@@ -87,14 +87,14 @@ serving Painter do
   # second in case the window was covered or resized.
   foul async slot paint do
     let begun = now
-    let image = Screen.render(@machine, begun.abs / KV86.Painter.BLINK % 2 == 0)
+    let image = @machine.render(begun.abs / BLINK % 2 == 0)
     let same? = @shown == Just(image)
     if !same? || begun - @drawn > 1000
       drawImage(this, image)
       new.shown = Just(image)
       new.drawn = begun
     end
-    let pause = begun - @drawn > 500 then KV86.Painter.IDLE else KV86.Painter.FRAME
+    let pause = begun - @drawn > 500 then IDLE else FRAME
     self.after((begun + pause - now).max(2)).paint
   end
 

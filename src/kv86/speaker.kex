@@ -22,7 +22,7 @@ compiled do
 end
 
 record Speaker do
-  machine : Any
+  machine : Machine
   port    : Any = :none
   opened  : Integer = -1000000000              # the machine's time when it was
   tone    : Integer = 0                        # the timer count of a period, or 0
@@ -40,10 +40,10 @@ let wave(tone: Integer, phase: Integer, count: Integer) -> (Binary, Integer) do
   if tone == 0
     (Binary.fromHex("0000".repeat(count)).or(Binary.empty), 0)
   else
-    let whole = tone * KV86.Speaker.RATE
+    let whole = tone * RATE
     let samples = (0..count - 1).map do |i|
       let high? = (phase + i * 1193182) % whole < whole / 2
-      high? then KV86.Speaker.LOUD else 0 - KV86.Speaker.LOUD
+      high? then LOUD else 0 - LOUD
     end
     let bytes = samples.map { |s| [Bits.and(s, 0xFF), Bits.and(Bits.shiftRight(s, 8), 0xFF)] }
     let sound = Binary.fromBytes(bytes.flatten.map { |byte| byte.to(Byte).or(0) })
@@ -69,15 +69,15 @@ private do
   # and lets it go when it has been quiet.
   foul attended(speaker: Speaker, now: Integer) -> Speaker do
     let m = speaker.machine
-    let sound? = speaker.tone != 0 || peek(m, Slot.TONE_HEAD) != peek(m, Slot.TONE_TAIL)
+    let sound? = speaker.tone != 0 || m.peek(Slot.TONE_HEAD) != m.peek(Slot.TONE_TAIL)
     if open?(speaker)
-      if !sound? && now - speaker.quiet > KV86.Speaker.CLOSE
+      if !sound? && now - speaker.quiet > CLOSE
         BEAM.erlang.port_close(speaker.port)
         Speaker { ...speaker, port: :none }
       else
         speaker
       end
-    elif sound? && now - speaker.opened >= KV86.Speaker.RETRY
+    elif sound? && now - speaker.opened >= RETRY
       Speaker { ...speaker, port: opened(player), opened: now }
     else
       speaker
@@ -91,9 +91,9 @@ serving Speaker do
   end
 
   foul async slot play do
-    let now = peek(@machine, Slot.CLOCK) - KV86.Speaker.LAG
+    let now = @machine.peek(Slot.CLOCK) - LAG
     new = played(attended(this, now), now)
-    self.after(KV86.Speaker.PERIOD).play
+    self.after(PERIOD).play
   end
 end
 
@@ -101,12 +101,12 @@ private do
   # Plays the notes up to +now+, one after the other.
   foul played(speaker: Speaker, now: Integer) -> Speaker do
     let m = speaker.machine
-    let head = peek(m, Slot.TONE_HEAD)
-    let at = peek(m, Slot.TONES + head * 2)
-    if head != peek(m, Slot.TONE_TAIL) && at <= now
+    let head = m.peek(Slot.TONE_HEAD)
+    let at = m.peek(Slot.TONES + head * 2)
+    if head != m.peek(Slot.TONE_TAIL) && at <= now
       let before = sounded(speaker, at)
-      let tone = peek(m, Slot.TONES + head * 2 + 1)
-      poke(m, Slot.TONE_HEAD, Bits.and(head + 1, 255))
+      let tone = m.peek(Slot.TONES + head * 2 + 1)
+      m.poke(Slot.TONE_HEAD, Bits.and(head + 1, 255))
       let quiet = tone == 0 && before.tone != 0 then at else before.quiet
       played(Speaker { ...before, tone: tone, quiet: quiet }, now)
     else
@@ -127,10 +127,10 @@ private do
     let passed = now - speaker.until
     if passed <= 0
       speaker
-    elif speaker.tone == 0 && speaker.until - speaker.quiet >= KV86.Speaker.REST
+    elif speaker.tone == 0 && speaker.until - speaker.quiet >= REST
       Speaker { ...speaker, until: now, spare: 0, phase: 0 }
     else
-      let units = passed.min(1000000000) * KV86.Speaker.RATE + speaker.spare
+      let units = passed.min(1000000000) * RATE + speaker.spare
       let (sound, phase) = wave(speaker.tone, speaker.phase, units / 1000000000)
       hand(speaker, sound)
       Speaker { ...speaker, until: now, spare: units % 1000000000, phase: phase }
