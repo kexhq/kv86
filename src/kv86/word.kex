@@ -35,8 +35,8 @@ let signed(a: Integer, width: Integer) -> Integer do
   end
 end
 
-# The machine: its slots, in an Erlang +:atomics+ array. Every module of the
-# emulator adds functions to it. A copy of the record is the same machine.
+# The machine: its slots, in an Erlang +:atomics+ array. The functions of most
+# modules take it first, as +this+. A copy of the record is the same machine.
 record Machine do
   cells : Any
 end
