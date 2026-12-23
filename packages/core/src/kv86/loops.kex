@@ -1,0 +1,26 @@
+# Loops with a position in them. Unlike with +times+ and +eachIndexed+, the
+# checker knows here that the position is an Integer.
+module KV86.Loops
+
+# Calls +act+ with 0 up to but not including +count+.
+foul repeat(count: Integer, act: Integer -> Void) -> Void do
+  var i = 0
+  while i < count do
+    act(i)
+    i += 1
+  end
+end
+
+# Calls +act+ with each value and its position.
+foul numbered(
+  values: [Integer], act: Integer -> Integer -> Void
+) -> Void = numberedFrom(values, 0, act)
+
+private do
+  numberedFrom : [Integer] -> Integer -> (Integer -> Integer -> Void) -> Void
+  foul numberedFrom([], _, _) = ()
+  foul numberedFrom([value | rest], position, act) do
+    act(value, position)
+    numberedFrom(rest, position + 1, act)
+  end
+end

@@ -1,0 +1,703 @@
+# Segment registers and everything that moves between code segments: far
+# jumps, calls and returns, gates, interrupts, privilege levels, tasks, and
+# virtual 8086 mode.
+#
+# In protected mode most of these change a good deal before they can fault,
+# so they run between +begin+ and +finish+: a fault in between puts the whole
+# processor back as the instruction found it.
+module KV86.Segments
+
+using KV86.Cells
+using KV86.Word
+using KV86.Local
+using KV86.Loops
+using KV86.Slot
+using KV86.Memory
+using KV86.Registers
+
+private do
+  # The registers before the instruction that is running.
+  let BEFORE -> Local<[Integer]> = Local { key: :before }
+
+  let ES = 0
+  let CS = 1
+  let SS = 2
+  let DS = 3
+
+  # The limit + 1 in the 27 bits a packed segment has for it.
+  let packedLimit(limit: Integer) -> Integer do
+    limit == 0xFFFFFFFF then 0x7FFFFFF else (limit + 1).min(0x7FFFFFE)
+  end
+end
+
+# A segment descriptor, taken apart. +access+ is descriptor bits 40-55 with
+# the limit's four bits cleared: type, DPL and P below, D/B and G above.
+record Descriptor do
+  base   : Integer
+  limit  : Integer
+  access : Integer
+  low    : Integer                             # the two doublewords as they are
+  high   : Integer
+  at     : Integer                             # where it came from
+end
+
+let level(access: Integer) -> Integer = Bits.and(Bits.shiftRight(access, 5), 3)
+let present?(access: Integer) -> Bool = any?(access, 0x80)
+let code?(access: Integer) -> Bool = Bits.and(access, 0x18) == 0x18
+let conforming?(access: Integer) -> Bool = any?(access, 4)
+
+# A selector as an error code reports it.
+let errorCode(selector: Integer) -> Integer = Bits.and(selector, 0xFFFC)
+
+# ---------------------------------------------------------------------------
+# Taking it back
+# ---------------------------------------------------------------------------
+
+make Machine do
+  # Remembers the processor's registers until +finish+.
+  foul begin -> Void do
+    BEFORE.keep((1..68).map { |cell| this.peek(cell) }) if this.protected?
+    this.poke(Slot.SAVED_ESP, this.peek(Slot.ESP))
+  end
+
+  foul finish -> Void do
+    BEFORE.taken if this.protected?
+    this.poke(Slot.SAVED_ESP, -1)
+  end
+
+  # Puts back what +begin+ remembered, if an instruction died in between.
+  foul restore -> Void do
+    match BEFORE.taken do
+      None       => do
+        let esp = this.peek(Slot.SAVED_ESP)
+        this.poke(Slot.ESP, esp) if esp >= 0
+      end
+      Just(kept) => this.putBack(kept, 1)
+    end
+    this.poke(Slot.SAVED_ESP, -1)
+  end
+
+  # ---------------------------------------------------------------------------
+  # Segment registers
+  # ---------------------------------------------------------------------------
+
+  # Loads a segment register's hidden part, and the packed forms made from it.
+  foul setSegment(
+    segment: Integer, selector: Integer, base: Integer, limit: Integer, access: Integer
+  ) -> Void do
+    this.poke(Slot.SELECTOR + segment, selector)
+    this.poke(Slot.BASE + segment, base)
+    this.poke(Slot.LIMIT + segment, limit)
+    this.poke(Slot.ACCESS + segment, access)
+    let data? = !any?(access, 8)
+    let down? = data? && any?(access, 4)
+    let usable? = Bits.and(access, 0x90) == 0x90
+    let whole = Bits.or(Bits.shiftLeft(packedLimit(limit), 32), base)
+    this.poke(
+      Slot.READ + segment, usable? && !down? && (data? || any?(access, 2)) then whole else base
+    )
+    this.poke(
+      Slot.WRITE + segment, usable? && !down? && data? && any?(access, 2) then whole else base
+    )
+    this.poke(Slot.EXEC, whole) if segment == CS
+    this.refreshMode if segment == CS || segment == SS
+  end
+
+  # Works out again what decoded blocks depend on.
+  foul refreshMode -> Void do
+    let code = any?(this.peek(Slot.ACCESS + CS), 0x4000) then 1 else 0
+    let stack = any?(this.peek(Slot.ACCESS + SS), 0x4000) then 2 else 0
+    let ring = this.peek(Slot.CPL) == 3 then 4 else 0
+    this.poke(Slot.MODE, code + stack + ring)
+  end
+
+  # Loads a segment register the way real and virtual 8086 mode do.
+  foul setReal(segment: Integer, selector: Integer) -> Void do
+    if this.virtual?
+      this.setSegment(segment, selector, Bits.shiftLeft(selector, 4), 0xFFFF, 0xF3)
+    else
+      let big = Bits.and(this.peek(Slot.ACCESS + segment), 0x4000)
+      this.setSegment(
+        segment,
+        selector,
+        Bits.shiftLeft(selector, 4),
+        this.peek(Slot.LIMIT + segment),
+        Bits.or(big, 0x93)
+      )
+    end
+  end
+
+  # MOV, POP and the LDS family: any segment register but CS.
+  foul load(segment: Integer, selector: Integer) -> Void do
+    if !this.protected? || this.virtual?
+      this.setReal(segment, selector)
+    elif segment == SS
+      this.loadStack(selector, this.peek(Slot.CPL), 13)
+    elif Bits.and(selector, 0xFFFC) == 0
+      this.setSegment(segment, selector, 0, 0, 0)
+    else
+      let found = this.descriptor(selector, 13)
+      let access = found.access
+      let readable? = any?(access, 0x10) && (!any?(access, 8) || any?(access, 2))
+      fault(13, errorCode(selector)) if !readable?
+      if !(code?(access) && conforming?(access))
+        let asked = Bits.and(selector, 3).max(this.peek(Slot.CPL))
+        fault(13, errorCode(selector)) if level(access) < asked
+      end
+      fault(11, errorCode(selector)) if !present?(access)
+      this.install(segment, selector, found)
+    end
+  end
+
+  # Loads SS for privilege level +ring+. +vector+ is what a bad selector
+  # raises: #GP for a program's own, #TS for one from a task segment.
+  foul loadStack(selector: Integer, ring: Integer, vector: Integer) -> Void do
+    let null = vector == 13 then 0 else errorCode(selector)
+    fault(vector, null) if Bits.and(selector, 0xFFFC) == 0
+    let found = this.descriptor(selector, vector)
+    let access = found.access
+    let writable? = Bits.and(access, 0x1A) == 0x12
+    let fits? = Bits.and(selector, 3) == ring && level(access) == ring && writable?
+    fault(vector, errorCode(selector)) if !fits?
+    fault(12, errorCode(selector)) if !present?(access)
+    this.install(SS, selector, found)
+  end
+
+  # Reads the descriptor +selector+ names, or raises +vector+.
+  foul descriptor(selector: Integer, vector: Integer) -> Descriptor do
+    let local? = any?(selector, 4)
+    let base = local? then this.peek(Slot.LDT_BASE) else this.peek(Slot.GDT_BASE)
+    let limit = local? then this.peek(Slot.LDT_LIMIT) else this.peek(Slot.GDT_LIMIT)
+    let index = Bits.and(selector, 0xFFF8)
+    let missing? = index + 7 > limit || (local? && Bits.and(this.peek(Slot.LDT), 0xFFFC) == 0)
+    fault(vector, errorCode(selector)) if missing?
+    let at = low32(base + index)
+    parts(this.rd32(0, at), this.rd32(0, low32(at + 4)), at)
+  end
+
+  # ---------------------------------------------------------------------------
+  # Far jumps, calls and returns
+  # ---------------------------------------------------------------------------
+
+  foul jumpFar(width: Integer, selector: Integer, offset: Integer, following: Integer) -> Void do
+    this.begin
+    if !this.protected? || this.virtual?
+      this.enterReal(selector, offset)
+    else
+      fault(13, 0) if Bits.and(selector, 0xFFFC) == 0
+      let found = this.descriptor(selector, 13)
+      if any?(found.access, 0x10)
+        this.checkDirect(selector, found)
+        this.enter(selector, found, this.peek(Slot.CPL), offset)
+      else
+        this.throughSystem(selector, found, following, false)
+      end
+    end
+    this.finish
+  end
+
+  foul callFar(width: Integer, selector: Integer, offset: Integer, following: Integer) -> Void do
+    this.begin
+    if !this.protected? || this.virtual?
+      this.push(width, this.peek(Slot.SELECTOR + CS))
+      this.push(width, Bits.and(following, ones(width)))
+      this.enterReal(selector, offset)
+    else
+      fault(13, 0) if Bits.and(selector, 0xFFFC) == 0
+      let found = this.descriptor(selector, 13)
+      if any?(found.access, 0x10)
+        this.checkDirect(selector, found)
+        this.push(width, this.peek(Slot.SELECTOR + CS))
+        this.push(width, Bits.and(following, ones(width)))
+        this.enter(selector, found, this.peek(Slot.CPL), offset)
+      else
+        this.throughSystem(selector, found, following, true)
+      end
+    end
+    this.finish
+  end
+
+  # RETF, dropping +extra+ bytes of parameters.
+  foul returnFar(width: Integer, extra: Integer) -> Void do
+    this.begin
+    let size = width / 8
+    let offset = this.stackAt(width, 0)
+    let selector = Bits.and(this.stackAt(width, size), 0xFFFF)
+    if !this.protected? || this.virtual?
+      this.release(2 * size + extra)
+      this.enterReal(selector, offset)
+    else
+      this.returnTo(width, selector, offset, 2 * size, extra)
+    end
+    this.finish
+  end
+
+  # ---------------------------------------------------------------------------
+  # Interrupts
+  # ---------------------------------------------------------------------------
+
+  # Enters the handler of +vector+. +code+ is the error code or -1; +software?+
+  # is an INT instruction, which a gate's privilege level can refuse;
+  # +following+ is the address to come back to.
+  foul interrupt(vector: Integer, code: Integer, software?: Bool, following: Integer) -> Void do
+    this.begin
+    if this.protected?
+      this.protectedInterrupt(vector, code, software?, following)
+    else
+      let at = vector * 4
+      fault(8, -1) if at + 3 > this.peek(Slot.IDT_LIMIT)
+      let target = this.rd32(0, low32(this.peek(Slot.IDT_BASE) + at))
+      this.push(16, Bits.and(this.eflags, 0xFFFF))
+      this.push(16, this.peek(Slot.SELECTOR + CS))
+      this.push(16, Bits.and(following, 0xFFFF))
+      this.setSystem(Bits.and(this.peek(Slot.SYSTEM), 0x37400))
+      this.enterReal(Bits.shiftRight(target, 16), Bits.and(target, 0xFFFF))
+    end
+    this.finish
+  end
+
+  foul returnFromInterrupt(width: Integer) -> Void do
+    this.begin
+    let size = width / 8
+    if this.protected? && !this.virtual? && any?(this.peek(Slot.SYSTEM), 0x4000)
+      let back = this.rd16(0, this.peek(Slot.TASK_BASE))
+      this.switchTask(back, this.taskFor(back, 10), 2, this.peek(Slot.EIP) + 1)
+    else
+      let offset = this.stackAt(width, 0)
+      let selector = Bits.and(this.stackAt(width, size), 0xFFFF)
+      let flags = this.stackAt(width, 2 * size)
+      if !this.protected?
+        this.release(3 * size)
+        this.enterReal(selector, offset)
+        this.setEflags(flags, width == 32 then 0x17FD5 else 0x7FD5)
+      elif this.virtual?
+        fault(13, 0) if this.ioLevel < 3
+        this.release(3 * size)
+        this.enterReal(selector, offset)
+        this.setEflags(flags, width == 32 then 0x14FD5 else 0x4FD5)
+      elif width == 32 && any?(flags, 0x20000) && this.peek(Slot.CPL) == 0
+        this.returnToVirtual(selector, offset, flags)
+      else
+        # Which flags may change is up to the level IRET runs at.
+        let cpl = this.peek(Slot.CPL)
+        let io = cpl == 0 then 0x3000 else 0
+        let enable = cpl <= this.ioLevel then 0x200 else 0
+        let mask = Bits.or(Bits.or(0x4DD5, io), Bits.or(enable, width == 32 then 0x10000 else 0))
+        this.returnTo(width, selector, offset, 3 * size, 0)
+        this.setEflags(flags, mask)
+      end
+    end
+    this.finish
+  end
+
+  # LLDT.
+  foul loadTable(selector: Integer, vector: Integer) -> Void do
+    if Bits.and(selector, 0xFFFC) == 0
+      this.poke(Slot.LDT, selector)
+      this.poke(Slot.LDT_BASE, 0)
+      this.poke(Slot.LDT_LIMIT, 0)
+    else
+      fault(vector, errorCode(selector)) if any?(selector, 4)
+      let found = this.descriptor(selector, vector)
+      fault(vector, errorCode(selector)) if Bits.and(found.access, 0x1F) != 2
+      fault(vector == 13 then 11 else 10, errorCode(selector)) if !present?(found.access)
+      this.poke(Slot.LDT, selector)
+      this.poke(Slot.LDT_BASE, found.base)
+      this.poke(Slot.LDT_LIMIT, found.limit)
+    end
+  end
+
+  # LTR.
+  foul loadTaskRegister(selector: Integer) -> Void do
+    fault(13, 0) if Bits.and(selector, 0xFFFC) == 0
+    fault(13, errorCode(selector)) if any?(selector, 4)
+    let found = this.descriptor(selector, 13)
+    fault(13, errorCode(selector)) if Bits.and(found.access, 0x17) != 1
+    fault(11, errorCode(selector)) if !present?(found.access)
+    this.setBusy(selector, true)
+    this.poke(Slot.TASK, selector)
+    this.poke(Slot.TASK_BASE, found.base)
+    this.poke(Slot.TASK_LIMIT, found.limit)
+    this.poke(Slot.TASK_TYPE, Bits.or(Bits.and(found.access, 15), 2))
+  end
+
+  # Raises #GP unless the running code may use +count+ ports from +port+.
+  foul checkPort(port: Integer, count: Integer) -> Void do
+    if this.protected? && (this.virtual? || this.peek(Slot.CPL) > this.ioLevel)
+      let base = this.peek(Slot.TASK_BASE)
+      let limit = this.peek(Slot.TASK_LIMIT)
+      fault(13, 0) if this.peek(Slot.TASK_TYPE) < 8 || limit < 103
+      let at = this.rd16(0, low32(base + 102)) + port / 8
+      fault(13, 0) if at + 1 > limit
+      let map = this.rd16(0, low32(base + at))
+      fault(13, 0) if any?(Bits.shiftRight(map, Bits.and(port, 7)), Bits.shiftLeft(1, count) - 1)
+    end
+  end
+
+  private do
+    putBack :> [Integer] -> Integer -> Void
+    foul putBack([], _) = ()
+    foul putBack([value | rest], cell) do
+      # CR2 belongs to the fault, not to the instruction; ATTN and A20 to
+      # the devices.
+      if cell != Slot.CR2 && cell != Slot.ATTN && cell != Slot.A20 && cell != Slot.RAM_TOP
+        this.poke(cell, value)
+      end
+      this.putBack(rest, cell + 1)
+    end
+
+    # Loads a segment register from a descriptor, marking it accessed.
+    foul install(segment: Integer, selector: Integer, found: Descriptor) -> Void do
+      if !any?(found.access, 1)
+        this.wr(0, 8, low32(found.at + 5), Bits.or(Bits.and(found.access, 0xFF), 1))
+      end
+      this.setSegment(segment, selector, found.base, found.limit, Bits.or(found.access, 1))
+    end
+
+    # Enters a code segment at privilege level +ring+.
+    foul enter(selector: Integer, found: Descriptor, ring: Integer, offset: Integer) -> Void do
+      fault(13, 0) if offset > found.limit
+      this.poke(Slot.CPL, ring)
+      this.install(CS, Bits.or(Bits.and(selector, 0xFFFC), ring), found)
+      this.poke(Slot.EIP, offset)
+    end
+
+    foul enterReal(selector: Integer, offset: Integer) -> Void do
+      fault(13, 0) if offset > this.peek(Slot.LIMIT + CS)
+      this.setReal(CS, selector)
+      this.poke(Slot.EIP, offset)
+    end
+
+    # What a jump or call straight to a code segment must satisfy.
+    foul checkDirect(selector: Integer, found: Descriptor) -> Void do
+      let cpl = this.peek(Slot.CPL)
+      let access = found.access
+      let allowed? = if conforming?(access)
+        level(access) <= cpl
+      else
+        Bits.and(selector, 3) <= cpl && level(access) == cpl
+      end
+      fault(13, errorCode(selector)) if !code?(access) || !allowed?
+      fault(11, errorCode(selector)) if !present?(access)
+    end
+
+    # A jump or call to a gate or a task segment.
+    foul throughSystem(
+      selector: Integer, found: Descriptor, following: Integer, call?: Bool
+    ) -> Void do
+      let access = found.access
+      let asked = Bits.and(selector, 3).max(this.peek(Slot.CPL))
+      fault(13, errorCode(selector)) if level(access) < asked
+      match Bits.and(access, 15) do
+        1, 9 => do
+          fault(11, errorCode(selector)) if !present?(access)
+          this.switchTask(selector, found, call? then 1 else 0, following)
+        end
+        5 => do
+          fault(11, errorCode(selector)) if !present?(access)
+          let task = Bits.shiftRight(found.low, 16)
+          this.switchTask(task, this.taskFor(task, 13), call? then 1 else 0, following)
+        end
+        4  => this.throughGate(16, selector, found, following, call?)
+        12 => this.throughGate(32, selector, found, following, call?)
+        _  => fault(13, errorCode(selector))
+      end
+    end
+
+    foul throughGate(
+      width: Integer, selector: Integer, gate: Descriptor, following: Integer, call?: Bool
+    ) -> Void do
+      fault(11, errorCode(selector)) if !present?(gate.access)
+      let target = Bits.shiftRight(gate.low, 16)
+      let upper = width == 32 then Bits.and(gate.high, 0xFFFF0000) else 0
+      let offset = Bits.or(Bits.and(gate.low, 0xFFFF), upper)
+      fault(13, 0) if Bits.and(target, 0xFFFC) == 0
+      let found = this.descriptor(target, 13)
+      let access = found.access
+      let cpl = this.peek(Slot.CPL)
+      fault(13, errorCode(target)) if !code?(access) || level(access) > cpl
+      fault(13, errorCode(target)) if !call? && !conforming?(access) && level(access) != cpl
+      fault(11, errorCode(target)) if !present?(access)
+      if call? && !conforming?(access) && level(access) < cpl
+        # To an inner level: its own stack, with the parameters copied over.
+        let count = Bits.and(gate.high, 31)
+        let words = (1..32).take(count).map { |i| this.stackAt(width, (i - 1) * width / 8) }
+        let oldStack = this.peek(Slot.SELECTOR + SS)
+        let oldTop = this.peek(Slot.ESP)
+        let oldCode = this.peek(Slot.SELECTOR + CS)
+        this.innerStack(level(access))
+        this.push(width, oldStack)
+        this.push(width, Bits.and(oldTop, ones(width)))
+        words.reverse.each { |word| this.push(width, word) }
+        this.push(width, oldCode)
+        this.push(width, Bits.and(following, ones(width)))
+        this.enter(target, found, level(access), offset)
+      else
+        if call?
+          this.push(width, this.peek(Slot.SELECTOR + CS))
+          this.push(width, Bits.and(following, ones(width)))
+        end
+        this.enter(target, found, cpl, offset)
+      end
+    end
+
+    # Switches to the stack the task segment keeps for level +ring+.
+    foul innerStack(ring: Integer) -> Void do
+      let base = this.peek(Slot.TASK_BASE)
+      let wide? = this.peek(Slot.TASK_TYPE) >= 8
+      let at = wide? then base + 4 + ring * 8 else base + 2 + ring * 4
+      let last = wide? then 4 + ring * 8 + 5 else 2 + ring * 4 + 3
+      fault(10, errorCode(this.peek(Slot.TASK))) if last > this.peek(Slot.TASK_LIMIT)
+      let top = wide? then this.rd32(0, low32(at)) else this.rd16(0, low32(at))
+      let selector = wide? then this.rd16(0, low32(at + 4)) else this.rd16(0, low32(at + 2))
+      this.poke(Slot.CPL, ring)
+      this.loadStack(selector, ring, 10)
+      this.poke(Slot.ESP, top)
+    end
+
+    # The rest of a far return or IRET in protected mode. The return address
+    # took +used+ bytes of the stack.
+    foul returnTo(
+      width: Integer, selector: Integer, offset: Integer, used: Integer, extra: Integer
+    ) -> Void do
+      let cpl = this.peek(Slot.CPL)
+      let ring = Bits.and(selector, 3)
+      fault(13, 0) if Bits.and(selector, 0xFFFC) == 0
+      let found = this.descriptor(selector, 13)
+      let access = found.access
+      let allowed? = conforming?(access) then level(access) <= ring else level(access) == ring
+      fault(13, errorCode(selector)) if ring < cpl || !code?(access) || !allowed?
+      fault(11, errorCode(selector)) if !present?(access)
+      if ring == cpl
+        this.release(used + extra)
+        this.enter(selector, found, cpl, offset)
+      else
+        let size = width / 8
+        let top = this.stackAt(width, used + extra)
+        let stack = Bits.and(this.stackAt(width, used + extra + size), 0xFFFF)
+        this.enter(selector, found, ring, offset)
+        this.loadStack(stack, ring, 13)
+        if this.bigStack?
+          this.poke(Slot.ESP, low32(top + extra))
+        else
+          this.poke(
+            Slot.ESP,
+            Bits.or(Bits.and(this.peek(Slot.ESP), 0xFFFF0000), Bits.and(top + extra, 0xFFFF))
+          )
+        end
+        [0, 3, 4, 5].each { |segment| this.dropPrivileged(segment, ring) }
+      end
+    end
+
+    # An outer level must not inherit a segment register it could not load.
+    foul dropPrivileged(segment: Integer, ring: Integer) -> Void do
+      let access = this.peek(Slot.ACCESS + segment)
+      if !(code?(access) && conforming?(access)) && level(access) < ring
+        this.setSegment(segment, 0, 0, 0, 0)
+      end
+    end
+
+    foul returnToVirtual(selector: Integer, offset: Integer, flags: Integer) -> Void do
+      let words = [12, 16, 20, 24, 28, 32].map { |at| this.stackAt(32, at) }
+      this.setEflags(flags, 0x37FD5)
+      this.poke(Slot.CPL, 3)
+      this.setReal(CS, selector)
+      this.poke(Slot.EIP, Bits.and(offset, 0xFFFF))
+      match words do
+        [top, ss, es, ds, fs, gs] => do
+          [(0, es), (2, ss), (3, ds), (4, fs), (5, gs)].each do |segment, value|
+            this.setReal(segment, Bits.and(value, 0xFFFF))
+          end
+          this.poke(Slot.ESP, top)
+        end
+        _ => ()
+      end
+    end
+
+    foul protectedInterrupt(
+      vector: Integer, code: Integer, software?: Bool, following: Integer
+    ) -> Void do
+      let external = software? then 0 else 1
+      let wrong = vector * 8 + 2 + external
+      fault(13, wrong) if vector * 8 + 7 > this.peek(Slot.IDT_LIMIT)
+      let at = low32(this.peek(Slot.IDT_BASE) + vector * 8)
+      let gate = parts(this.rd32(0, at), this.rd32(0, low32(at + 4)), at)
+      let kind = Bits.and(gate.access, 0x1F)
+      fault(13, wrong) if ![5, 6, 7, 14, 15].contains?(kind)
+      fault(13, wrong) if software? && level(gate.access) < this.peek(Slot.CPL)
+      fault(11, wrong) if !present?(gate.access)
+      let target = Bits.shiftRight(gate.low, 16)
+      if kind == 5
+        this.switchTask(target, this.taskFor(target, 13), 1, following)
+        this.push(this.peek(Slot.TASK_TYPE) >= 8 then 32 else 16, code) if code >= 0
+      else
+        let width = kind >= 14 then 32 else 16
+        let high = width == 32 then Bits.and(gate.high, 0xFFFF0000) else 0
+        this.enterHandler(
+          width,
+          target,
+          Bits.or(Bits.and(gate.low, 0xFFFF), high),
+          Bits.and(kind, 1) == 0,
+          code,
+          external,
+          following
+        )
+      end
+    end
+
+    foul enterHandler(
+      width: Integer,
+      target: Integer,
+      offset: Integer,
+      mask?: Bool,
+      code: Integer,
+      external: Integer,
+      following: Integer
+    ) -> Void do
+      fault(13, external) if Bits.and(target, 0xFFFC) == 0
+      let found = this.descriptor(target, 13)
+      let access = found.access
+      let cpl = this.peek(Slot.CPL)
+      let old = this.eflags
+      let from8086? = this.virtual?
+      fault(13, errorCode(target) + external) if !code?(access) || level(access) > cpl
+      fault(11, errorCode(target) + external) if !present?(access)
+      let inner? = !conforming?(access) && level(access) < cpl
+      fault(13, errorCode(target) + external) if from8086? && (!inner? || level(access) != 0)
+      let oldCode = this.peek(Slot.SELECTOR + CS)
+      if inner?
+        let oldStack = this.peek(Slot.SELECTOR + SS)
+        let oldTop = this.peek(Slot.ESP)
+        # Off before the new stack loads, or SS would load the 8086 way.
+        this.poke(Slot.SYSTEM, Bits.and(this.peek(Slot.SYSTEM), 0x17700))
+        this.innerStack(level(access))
+        if from8086?
+          [5, 4, 3, 0].each do |segment|
+            this.push(width, this.peek(Slot.SELECTOR + segment))
+            this.setSegment(segment, 0, 0, 0, 0)
+          end
+        end
+        this.push(width, oldStack)
+        this.push(width, Bits.and(oldTop, ones(width)))
+      end
+      this.push(width, Bits.and(old, ones(width)))
+      this.push(width, oldCode)
+      this.push(width, Bits.and(following, ones(width)))
+      this.push(width, code) if code >= 0
+      this.enter(target, found, inner? then level(access) else cpl, offset)
+      let cleared = Bits.and(this.peek(Slot.SYSTEM), 0x3600)
+      this.setSystem(mask? then Bits.and(cleared, 0x3400) else cleared)
+    end
+
+    # ---------------------------------------------------------------------------
+    # Tasks
+    # ---------------------------------------------------------------------------
+
+    # The descriptor of a task segment, checked to be one.
+    foul taskFor(selector: Integer, vector: Integer) -> Descriptor do
+      fault(vector, errorCode(selector)) if any?(selector, 4)
+      let found = this.descriptor(selector, vector)
+      fault(vector, errorCode(selector)) if Bits.and(found.access, 0x15) != 1
+      fault(11, errorCode(selector)) if !present?(found.access)
+      found
+    end
+
+    # Leaves the running task for another. +how+ is 0 for a jump, 1 for a call
+    # or an interrupt, which nest, and 2 for the IRET that comes back.
+    foul switchTask(
+      selector: Integer, found: Descriptor, how: Integer, following: Integer
+    ) -> Void do
+      let busy? = any?(found.access, 2)
+      fault(how == 2 then 10 else 13, errorCode(selector)) if busy? != (how == 2)
+      let wide? = any?(found.access, 8)
+      fault(10, errorCode(selector)) if found.limit < (wide? then 103 else 43)
+      let old = this.peek(Slot.TASK)
+      let flags = how == 2 then Bits.and(this.eflags, 0xFFFFBFFF) else this.eflags
+      this.saveTask(flags, following)
+      this.setBusy(old, false) if how != 1
+      this.wr(0, 16, found.base, old) if how == 1
+      this.setBusy(selector, true) if how != 2
+      this.loadTask(selector, found, wide?, how == 1)
+    end
+
+    foul setBusy(selector: Integer, busy?: Bool) -> Void do
+      let at = low32(this.peek(Slot.GDT_BASE) + Bits.and(selector, 0xFFF8) + 5)
+      let access = this.rd8(0, at)
+      this.wr(0, 8, at, busy? then Bits.or(access, 2) else Bits.and(access, 0xFD))
+    end
+
+    foul saveTask(flags: Integer, following: Integer) -> Void do
+      let base = this.peek(Slot.TASK_BASE)
+      let wide? = this.peek(Slot.TASK_TYPE) >= 8
+      let width = wide? then 32 else 16
+      let start = base + (wide? then 32 else 14)
+      let general = (0..7).map { |i| this.peek(Slot.REG + i) }
+      numbered([following, flags, ...general]) do |value, i|
+        this.wr(0, width, low32(start + i * width / 8), Bits.and(value, ones(width)))
+      end
+      let count = wide? then 6 else 4
+      (0..count - 1).each do |i|
+        this.wr(0, 16, low32(start + (10 + i) * width / 8), this.peek(Slot.SELECTOR + i))
+      end
+    end
+
+    foul loadTask(selector: Integer, found: Descriptor, wide?: Bool, nested?: Bool) -> Void do
+      let base = found.base
+      let width = wide? then 32 else 16
+      let start = base + (wide? then 32 else 14)
+      let words = (0..9).map { |i| this.rd(0, width, low32(start + i * width / 8)) }
+      let selectors = (0..(wide? then 5 else 3)).map do |i|
+        this.rd16(0, low32(start + (10 + i) * width / 8))
+      end
+      let table = this.rd16(0, low32(base + (wide? then 96 else 42)))
+      if wide? && any?(this.peek(Slot.CR0), 0x80000000)
+        this.poke(Slot.CR3, this.rd32(0, low32(base + 28)))
+        this.flushTlb
+      end
+      this.poke(Slot.TASK, selector)
+      this.poke(Slot.TASK_BASE, base)
+      this.poke(Slot.TASK_LIMIT, found.limit)
+      this.poke(Slot.TASK_TYPE, Bits.or(Bits.and(found.access, 15), 2))
+      this.poke(Slot.CR0, Bits.or(this.peek(Slot.CR0), 8))
+      let flags = Bits.or(words.at(1).or(0), nested? then 0x4000 else 0)
+      this.poke(Slot.FLAGS, Bits.and(flags, 0x8D5))
+      this.setSystem(Bits.and(flags, 0x37700))
+      # A 16-bit task has no upper halves: a 386 fills them with ones.
+      let upper = wide? then 0 else 0xFFFF0000
+      words.drop(2).eachIndexed { |value, i| this.poke(Slot.REG + i, Bits.or(value, upper)) }
+      this.loadTable(table, 10)
+      let code = selectors.at(1).or(0)
+      if this.virtual?
+        this.poke(Slot.CPL, 3)
+        numbered(selectors) { |value, i| this.setReal(i, value) }
+        this.poke(Slot.EIP, words.at(0).or(0))
+      else
+        let ring = Bits.and(code, 3)
+        fault(10, errorCode(code)) if Bits.and(code, 0xFFFC) == 0
+        let segment = this.descriptor(code, 10)
+        fault(10, errorCode(code)) if !code?(segment.access)
+        fault(11, errorCode(code)) if !present?(segment.access)
+        this.enter(code, segment, ring, words.at(0).or(0))
+        this.loadStack(selectors.at(2).or(0), ring, 10)
+        numbered(selectors) { |value, i| this.load(i, value) if i != 1 && i != 2 }
+        # Nor FS and GS.
+        [4, 5].each { |i| this.load(i, 0) } if !wide?
+      end
+    end
+  end
+end
+
+let parts(low: Integer, high: Integer, at: Integer) -> Descriptor do
+  let limit = Bits.or(Bits.and(low, 0xFFFF), Bits.and(high, 0xF0000))
+  Descriptor {
+    base: Bits.or(
+      Bits.or(Bits.shiftRight(low, 16), Bits.shiftLeft(Bits.and(high, 0xFF), 16)),
+      Bits.and(high, 0xFF000000)
+    ),
+    limit: any?(high, 0x800000) then Bits.or(Bits.shiftLeft(limit, 12), 0xFFF) else limit,
+    access: Bits.and(Bits.shiftRight(high, 8), 0xF0FF),
+    low: low,
+    high: high,
+    at: at
+  }
+end

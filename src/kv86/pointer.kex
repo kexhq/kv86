@@ -6,40 +6,38 @@
 # the jump to the middle is recognised when it arrives.
 module KV86.Pointer
 
+# A place in the window, or a movement.
+record Point do
+  x : Integer
+  y : Integer
+end
+
 record Pointer do
-  middle : (Integer, Integer)
-  last   : (Integer, Integer)
+  middle : Point
+  last   : Point
   sent?  : Bool = false                        # back to the middle, not seen there yet
-  spare  : (Integer, Integer) = (0, 0)         # movement too small to pass on so far
+  spare  : Point = Point { x: 0, y: 0 }        # movement too small to pass on so far
 end
 
 # A pointer at +place+ that has just been sent to +middle+.
-let pointerSent(place: (Integer, Integer), middle: (Integer, Integer)) -> Pointer do
+let pointerSent(place: Point, middle: Point) -> Pointer do
   Pointer { middle: middle, last: place, sent?: true }
 end
 
-let distance(a: (Integer, Integer), b: (Integer, Integer)) -> Integer do
-  let (ax, ay) = a
-  let (bx, by) = b
-  (ax - bx).abs + (ay - by).abs
-end
+let distance(a: Point, b: Point) -> Integer = (a.x - b.x).abs + (a.y - b.y).abs
 
 make Pointer do
   # The pointer after an event at +place+, and how far the machine's mouse
   # moves: +wide+ of its pixels for every +shown+ of the window's.
-  let follow(
-    place: (Integer, Integer), wide: Integer, shown: Integer
-  ) -> (This, Integer, Integer) do
+  let follow(place: Point, wide: Integer, shown: Integer) -> (This, Integer, Integer) do
     let back? = @sent? && distance(place, @middle) <= distance(place, @last)
-    let (fromX, fromY) = back? then @middle else @last
-    let (x, y) = place
-    let (spareX, spareY) = @spare
-    let across = (x - fromX) * wide + spareX
-    let down = (y - fromY) * wide + spareY
+    let from = back? then @middle else @last
+    let across = (place.x - from.x) * wide + @spare.x
+    let down = (place.y - from.y) * wide + @spare.y
     let moved = New {
       last: place,
       sent?: @sent? && !back?,
-      spare: (across % shown, down % shown)
+      spare: Point { x: across % shown, y: down % shown }
     }
     (moved, across / shown, down / shown)
   end

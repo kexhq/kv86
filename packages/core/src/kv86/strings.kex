@@ -1,0 +1,279 @@
+# MOVS, CMPS, STOS, LODS, SCAS, INS and OUTS, alone and repeated.
+#
+# A repeated one works in runs: the elements up to the end of a page, whose
+# pages are checked once. It is restartable, as on the processor: after some
+# runs it leaves EIP where it is, so that interrupts get their turn.
+module KV86.Strings
+
+using KV86.Cells
+using KV86.Word
+using KV86.Slot
+using KV86.Alu
+using KV86.Memory
+using KV86.Registers
+using KV86.Operands
+using KV86.Segments, only: [checkPort]
+using KV86.Devices
+
+# One string instruction, decoded.
+record Work do
+  opcode : Integer                             # with the width bit cleared
+  width  : Integer
+  far?   : Bool                                # counts and indexes in 32 bits
+  user   : Integer
+  from   : Integer                             # the segment ESI goes with
+  repeat : Integer
+  length : Integer
+end
+
+let decoded(code: Code, opcode: Integer, past: Integer) -> Work do
+  Work {
+    opcode: Bits.and(opcode, 0xFE),
+    width: widthOf(code, opcode),
+    far?: code.far?,
+    user: code.user,
+    from: code.segment < 0 then 3 else code.segment,
+    repeat: code.repeat,
+    length: past
+  }
+end
+
+make Machine do
+  # Runs the instruction once, with no prefix.
+  foul once(work: Work) -> Void do
+    this.element(work, addressWidth(work))
+  end
+
+  # Runs it under its REP prefix, and moves EIP on when the count is used up.
+  foul repeated(work: Work) -> Void = this.runs(work, addressWidth(work), 32)
+
+  private do
+    foul runs(work: Work, span: Integer, left: Integer) -> Void do
+      let count = this.reg(span, 1)
+      if count == 0
+        this.poke(Slot.EIP, this.peek(Slot.EIP) + work.length)
+      elif left > 0
+        let done = this.runString(work, span, count)
+        this.setReg(span, 1, count - done)
+        let wanted = work.repeat == 0xF3 then 0x40 else 0
+        if compares?(work) && Bits.and(this.peek(Slot.FLAGS), 0x40) != wanted
+          this.poke(Slot.EIP, this.peek(Slot.EIP) + work.length)
+        else
+          this.runs(work, span, left - 1)
+        end
+      end
+    end
+
+    # Does some elements, at least one, and answers how many.
+    foul runString(work: Work, span: Integer, count: Integer) -> Integer do
+      let size = work.width / 8
+      let opcode = work.opcode
+      let source? = opcode == 0xA4 || opcode == 0xA6 || opcode == 0xAC
+      let target? = opcode != 0xAC
+      let backwards? = any?(this.peek(Slot.SYSTEM), 0x400)
+      if backwards? || opcode < 0xA4 || count < 2
+        this.element(work, span)
+        1
+      else
+        let writes? = opcode == 0xA4 || opcode == 0xAA
+        let si = this.reg(span, 6)
+        let di = this.reg(span, 7)
+        let fromRoom = source? then this.room(Slot.READ + work.from, si, span) else 4096
+        let way = writes? then Slot.WRITE else Slot.READ
+        let toRoom = target? then this.room(way, di, span) else 4096
+        let fit = (fromRoom.min(toRoom) / size).min(count)
+        if fit < 2
+          this.element(work, span)
+          1
+        else
+          let from = source? then low32(si + this.peek(Slot.BASE + work.from)) else 0
+          let dest = target? then low32(di + this.peek(Slot.BASE)) else 0
+          let source = source? then this.translate(work.user, from, 0) else 0
+          this.translate(work.user, dest, writes? then 1 else 0) if target?
+          let done = this.stretch(work, from, dest, fit, video?(source))
+          this.setReg(span, 6, Bits.and(si + done * size, ones(span))) if source?
+          this.setReg(span, 7, Bits.and(di + done * size, ones(span))) if target?
+          done
+        end
+      end
+    end
+
+    # Bytes from +index+ to the end of its page, of the segment's plain limit
+    # and of what the index can reach, whichever comes first.
+    foul room(cell: Integer, index: Integer, span: Integer) -> Integer do
+      let packed = this.peek(cell)
+      let limit = Bits.shiftRight(packed, 32)
+      let inPage = 4096 - Bits.and(index + packed, 4095)
+      let inReach = ones(span) - index
+      let inLimit = limit == 0x7FFFFFF then 4096 else limit - index
+      inPage.min(inReach).min(inLimit)
+    end
+
+    # +fit+ elements that cannot fault. Answers how many were done.
+    foul stretch(
+      work: Work, from: Integer, dest: Integer, fit: Integer, latched?: Bool
+    ) -> Integer do
+      let width = work.width
+      let size = width / 8
+      match work.opcode do
+        0xA4 => do
+          if !latched? && Bits.and(Bits.or(from, dest), 3) == 0 && fit * size >= 4
+            let words = fit * size / 4
+            this.copy(work.user, 32, 4, from, dest, words)
+            words * 4 / size
+          else
+            this.copy(work.user, width, size, from, dest, fit)
+            fit
+          end
+        end
+        0xAA => do
+          let value = this.reg(width, 0)
+          if Bits.and(dest, 3) == 0 && fit * size >= 4
+            let words = fit * size / 4
+            let copies = width == 8 then 0x01010101 else 0x00010001
+            let filler = width == 32 then value else value * copies
+            this.fill(work.user, 32, 4, dest, words, filler)
+            words * 4 / size
+          else
+            this.fill(work.user, width, size, dest, fit, value)
+            fit
+          end
+        end
+        0xAC => do
+          this.setReg(width, 0, this.rd(work.user, width, from + (fit - 1) * size))
+          fit
+        end
+        0xA6 => this.compare(work, from, dest, fit, 1)
+        _    => this.scan(work, dest, this.reg(width, 0), fit, 1)
+      end
+    end
+
+    foul copy(
+      user: Integer,
+      width: Integer,
+      size: Integer,
+      from: Integer,
+      dest: Integer,
+      left: Integer
+    ) -> Void do
+      if left > 0
+        this.wr(user, width, dest, this.rd(user, width, from))
+        this.copy(user, width, size, from + size, dest + size, left - 1)
+      end
+    end
+
+    foul fill(
+      user: Integer,
+      width: Integer,
+      size: Integer,
+      dest: Integer,
+      left: Integer,
+      value: Integer
+    ) -> Void do
+      if left > 0
+        this.wr(user, width, dest, value)
+        this.fill(user, width, size, dest + size, left - 1, value)
+      end
+    end
+
+    foul compare(
+      work: Work, from: Integer, dest: Integer, left: Integer, done: Integer
+    ) -> Integer do
+      let width = work.width
+      let a = this.rd(work.user, width, from)
+      let b = this.rd(work.user, width, dest)
+      if left == 1 || (a == b) != (work.repeat == 0xF3)
+        this.subtract(width, a, b, 0)
+        done
+      else
+        this.compare(work, from + width / 8, dest + width / 8, left - 1, done + 1)
+      end
+    end
+
+    foul scan(work: Work, dest: Integer, a: Integer, left: Integer, done: Integer) -> Integer do
+      let b = this.rd(work.user, work.width, dest)
+      if left == 1 || (a == b) != (work.repeat == 0xF3)
+        this.subtract(work.width, a, b, 0)
+        done
+      else
+        this.scan(work, dest + work.width / 8, a, left - 1, done + 1)
+      end
+    end
+
+    # One element, with every check, moving the indexes only at the end.
+    foul element(work: Work, span: Integer) -> Void do
+      let width = work.width
+      let size = width / 8
+      let step = any?(this.peek(Slot.SYSTEM), 0x400) then 0 - size else size
+      match work.opcode do
+        0xA4 => do
+          let value = this.rd(work.user, width, this.sourceAt(work, span))
+          this.wr(work.user, width, this.targetAt(span, Slot.WRITE, size), value)
+          this.move(span, 6, step)
+          this.move(span, 7, step)
+        end
+        0xA6 => do
+          let a = this.rd(work.user, width, this.sourceAt(work, span))
+          let b = this.rd(work.user, width, this.targetAt(span, Slot.READ, size))
+          this.subtract(width, a, b, 0)
+          this.move(span, 6, step)
+          this.move(span, 7, step)
+        end
+        0xAA => do
+          this.wr(work.user, width, this.targetAt(span, Slot.WRITE, size), this.reg(width, 0))
+          this.move(span, 7, step)
+        end
+        0xAC => do
+          this.setReg(width, 0, this.rd(work.user, width, this.sourceAt(work, span)))
+          this.move(span, 6, step)
+        end
+        0xAE => do
+          this.subtract(
+            width,
+            this.reg(width, 0),
+            this.rd(work.user, width, this.targetAt(span, Slot.READ, size)),
+            0
+          )
+          this.move(span, 7, step)
+        end
+        0x6C => do
+          let port = this.reg(16, 2)
+          this.checkPort(port, size)
+          let at = this.targetAt(span, Slot.WRITE, size)
+          this.checkWrite(work.user, at, size)
+          this.wr(work.user, width, at, this.portIn(width, port))
+          this.move(span, 7, step)
+        end
+        _ => do
+          let port = this.reg(16, 2)
+          this.checkPort(port, size)
+          this.portOut(width, port, this.rd(work.user, width, this.sourceAt(work, span)))
+          this.move(span, 6, step)
+        end
+      end
+    end
+
+    foul sourceAt(work: Work, span: Integer) -> Integer do
+      this.linear(Slot.READ + work.from, this.reg(span, 6), work.width / 8)
+    end
+
+    foul targetAt(span: Integer, cell: Integer, size: Integer) -> Integer do
+      this.linear(cell, this.reg(span, 7), size)
+    end
+
+    foul move(span: Integer, index: Integer, step: Integer) -> Void do
+      this.setReg(span, index, Bits.and(this.reg(span, index) + step, ones(span)))
+    end
+  end
+end
+
+private do
+  let addressWidth(work: Work) -> Integer = work.far? then 32 else 16
+
+  # Whether the instruction compares, so that REP looks at the zero flag.
+  let compares?(work: Work) -> Bool = work.opcode == 0xA6 || work.opcode == 0xAE
+
+  # Reading video memory leaves its four planes in the adapter's latch, which
+  # the next write may store: a copy there goes by as many bytes as it says.
+  let video?(physical: Integer) -> Bool = physical >= 0xA0000 && physical < 0xC0000
+end

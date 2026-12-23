@@ -1,0 +1,36 @@
+# What a process keeps for itself, by a key: Erlang's process dictionary,
+# with types. It holds what is only a cache, or belongs to the process that
+# runs the machine, and costs nothing to copy.
+#
+#   let LINE -> Local<String> = Local { key: :line }
+#
+#   LINE.keep("abc")
+#   LINE.value                  # Just("abc"), in this process only
+module KV86.Local
+
+record Local<V> do
+  key : Any
+end
+
+make Local<V> do
+  foul value -> V? = found(BEAM.erlang.get(@key))
+
+  foul keep(value: V) -> Void do
+    # Inside a tuple: on its own a Binary goes to Erlang as raw bytes, and
+    # would come back as them.
+    BEAM.erlang.put(@key, (:kept, value))
+    ()
+  end
+
+  # Forgets the value, and returns it.
+  foul taken -> V? = found(BEAM.erlang.erase(@key))
+end
+
+private do
+  let found(entry: Any) -> X? do
+    match entry do
+      (:kept, value) => Just(value)
+      _              => None
+    end
+  end
+end

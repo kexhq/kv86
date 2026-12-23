@@ -4,8 +4,14 @@ package "kv86" do
   license("MIT")
   kex(">= 0.4.0-rc.6")
 
-  command("vectors", run: "script/vectors.kex", description: "Check the processor against SingleStepTests files")
-  command("rom", run: "script/rom.kex", description: "Run a ROM such as test386.asm in place of the BIOS")
+  tey("kv86-core", workspace: true)
+
+  command("vectors", run: "packages/core/script/vectors.kex", description: "Check the processor against SingleStepTests files")
+  command("rom", run: "packages/core/script/rom.kex", description: "Run a ROM such as test386.asm in place of the BIOS")
 
   target("kv86", entrypoint: "src/main.kex", default: true)
+
+  workspace do
+    members(["packages/*"])
+  end
 end

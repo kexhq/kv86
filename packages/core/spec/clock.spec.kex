@@ -1,0 +1,41 @@
+using KV86.Cells
+using KV86.Word
+using KV86.Slot, as: Slot
+using KV86.Bios, only: [serve]
+using KV86.Devices, only: [portIn, portOut]
+using KV86.Machine, only: [create]
+
+# A Sunday.
+let someDay -> DateTime.DateTime = DateTime.fromEpochSeconds(1766930585)
+
+foul cmos(m: Machine, index: Integer) -> Integer do
+  m.portOut(8, 0x70, index)
+  m.portIn(8, 0x71)
+end
+
+# CX and DX after interrupt 1Ah with +service+ in AH.
+foul asked(service: Integer) -> (Integer, Integer) do
+  let m = create(2)
+  m.poke(Slot.ESP, 0x1000)
+  m.poke(Slot.EAX, service * 256)
+  m.serve(0x1A, 0)
+  (m.peek(Slot.ECX), m.peek(Slot.EDX))
+end
+
+describe("the clock") do
+  it("tells the date and the time in the CMOS, two decimal digits to a byte") do
+    with Time.Clock = Mock.Clock { at: someDay } do
+      let m = create(2)
+      assert([4, 2, 0].map { |index| cmos(m, index) } == [0x14, 0x03, 0x05])
+      assert([9, 8, 7].map { |index| cmos(m, index) } == [0x25, 0x12, 0x28])
+      assert(cmos(m, 6) == 1)
+    end
+  end
+
+  it("tells them through the BIOS") do
+    with Time.Clock = Mock.Clock { at: someDay } do
+      assert(asked(2) == (0x1403, 0x0500))
+      assert(asked(4) == (0x2025, 0x1228))
+    end
+  end
+end

@@ -1,0 +1,41 @@
+# The state of the processor as a record.
+using KV86.Cpu
+using KV86.Inspect
+using KV86.Loops
+using KV86.Machine, only: [create]
+using KV86.Memory, only: [store]
+using KV86.Segments, only: [setReal]
+using KV86.Slot, as: Slot
+using KV86.Cells
+using KV86.Word
+
+# The processor after running +code+ from 0000:7C00.
+foul ran(code: [Integer]) -> CpuState do
+  let m = create(2)
+  numbered(code) { |byte, i| m.store(8, 0x7C00 + i, byte) }
+  [0, 1, 2, 3].each { |segment| m.setReal(segment, 0) }
+  m.poke(Slot.ESP, 0x7000)
+  m.poke(Slot.EIP, 0x7C00)
+  m.execute(1000)
+  m.cpu
+end
+
+describe("the state of the processor") do
+  it("has the registers, and the flags by name") do
+    # mov ax, 1234h; mov ds, ax; xor bx, bx; stc; hlt
+    let state = ran([0xB8, 0x34, 0x12, 0x8E, 0xD8, 0x31, 0xDB, 0xF9, 0xF4])
+    assert(Bits.and(state.eax, 0xFFFF) == 0x1234)
+    assert((state.eip, state.esp) == (0x7C09, 0x7000))
+    assert(state.flags == ["CF", "PF", "ZF"])
+    assert((state.ds.selector, state.ds.base) == (0x1234, 0x12340))
+    assert((state.mode, state.privilege, state.halted?) == (RealMode, 0, true))
+    assert(state.instructions == 5)
+  end
+
+  it("tells protected mode") do
+    # smsw ax; or al, 1; lmsw ax; hlt
+    let state = ran([0x0F, 0x01, 0xE0, 0x0C, 0x01, 0x0F, 0x01, 0xF0, 0xF4])
+    assert(state.mode == ProtectedMode)
+    assert(Bits.and(state.cr0, 1) == 1)
+  end
+end

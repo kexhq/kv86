@@ -1,12 +1,13 @@
 # The command line: "kv86 --hda disk.img" starts a computer.
-using KV86.Machine
-using KV86.Disk
-using KV86.Screen
-using KV86.Window
-using KV86.Speaker
-using KV86.Word, only: [peek]
 using KV86.Cpu, only: [registersText]
-using KV86.Keys, only: [scansFor]
+using KV86.Disk
+using KV86.Machine
+using KV86.Screen
+using KV86.Session, except: [open]
+using KV86.Slot
+using KV86.Speaker
+using KV86.Window, except: [open]
+using KV86.Cells, only: [peek]
 using OptionParser
 
 let CLI = OptionParser.define("kv86", "A 386 PC, with your disk images in it")
@@ -33,61 +34,79 @@ let CLI = OptionParser.define("kv86", "A 386 PC, with your disk images in it")
   )
   .string("picture", Just('p'), "headless: save the last screen in this PNG file", None, false)
 
+# The date in a machine without a window, so that its runs are all the same.
+let SOME_DAY -> DateTime.DateTime = DateTime.fromEpochSeconds(757382400)
+
 main(args) do
   System.exit(CLI.run(args))
 end
 
-# The machine the options ask for, or why there is none.
-foul assembled(options: ParsedOptions) -> Machine or! DiskError do
-  let scratch? = options.flagEnabled?("scratch")
-  let m = Machine.create(options.integerValue("memory").or(16).clamp(2, 64))
-  [("fda", 0), ("fdb", 1), ("hda", 0x80), ("hdb", 0x81)].each do |name, number|
-    let path = options.value(name, "")
-    Disk.insert(number, path, scratch?).try if !path.empty?
+# The longest a call can wait, in milliseconds: 49 days.
+let FOREVER = 4294967295
+
+# Puts the images that the options name in the drives.
+foul inserted(session: Server<Session>, options: ParsedOptions) -> Integer or! String do
+  let images = [("fda", 0), ("fdb", 1), ("hda", 0x80), ("hdb", 0x81)]
+    .map { |name, number| (options.value(name, ""), number) }
+    .reject { |path, _| path.empty? }
+  images.each do |path, number|
+    match session.insert(number, path, options.flagEnabled?("scratch")) do
+      Ok(_)                           => ()
+      Error(SlotError.Refused(error)) => return Error(explained(error))
+      Error(SlotError.Failed(_))      => return Error("the machine stopped")
+    end
   end
-  Ok(m)
-rescue |error|
-  Error(error)
+  Ok(images.count)
+end
+
+foul assembled(options: ParsedOptions, date: DateTime.DateTime) -> Machine do
+  create(options.integerValue("memory").or(16).clamp(2, 64), date)
 end
 
 foul inWindow(options: ParsedOptions) -> Integer do
-  match assembled(options) do
-    Error(error) => do
-      IO.printError(explained(error))
+  let machine = assembled(options, DateTime.now)
+  let session = Session.open(machine, Real)
+  match inserted(session, options) do
+    Error(message) => do
+      IO.printError(message)
       1
     end
-    Ok(m)        => do
-      Window.open(m)
-      Process.spawn(Speaker { machine: m }) if !options.flagEnabled?("mute")
-      m.run(Real) { |_| false }
-      Disk.settle
+    Ok(_)          => do
+      Window.open(machine)
+      Process.spawn(Speaker { machine: machine }) if !options.flagEnabled?("mute")
+      session.resume
+      let patient = session.within(FOREVER)
+      patient.turnedOff
+      patient.close
       0
     end
   end
 end
 
 foul headless(options: ParsedOptions) -> Integer do
-  match assembled(options) do
-    Error(error) => do
-      IO.printError(explained(error))
+  let machine = assembled(options, SOME_DAY)
+  let session = Session.open(machine).within(FOREVER)
+  match inserted(session, options) do
+    Error(message) => do
+      IO.printError(message)
       1
     end
-    Ok(m)        => do
-      let seconds = options.integerValue("seconds").or(30).to(Float).or(30.0)
+    Ok(_)          => do
+      let time = options.integerValue("seconds").or(30).second
       let begun = Time.monotonicNanos
-      runFor(m, seconds)
+      session.pass(time)
       options.list("type").each do |text|
-        perform(m, text)
-        runFor(m, seconds)
+        perform(session, text)
+        session.pass(time)
       end
-      Disk.settle
       let spent = (Time.monotonicNanos - begun) / 1000000
-      IO.printLine(m.text)
-      IO.printError("${m.peek(KV86.Slot.STEPS)} instructions in ${spent} ms")
-      IO.printError(m.registersText)
+      session.close
+      IO.printLine(machine.text)
+      IO.printError("${machine.peek(Slot.STEPS)} instructions in ${spent} ms")
+      IO.printError(machine.registersText)
       let picture = options.value("picture", "")
       if !picture.empty?
-        BEAM.file.write_file(picture, Screen.png(m.render(true)))
+        BEAM.file.write_file(picture, Screen.png(machine.render(true)))
       end
       0
     end
@@ -95,24 +114,14 @@ foul headless(options: ParsedOptions) -> Integer do
 end
 
 # Types +text+, or for "@dx,dy,buttons" moves the mouse with those buttons down.
-foul perform(m: Machine, text: String) -> Void do
+foul perform(session: Server<Session>, text: String) -> Void do
   if text.startsWith?("@")
     let numbers = text.drop(1).split(",").map { |part| Integer.parse(part).or(0) }
-    m.sendMouse(numbers.at(0).or(0), numbers.at(1).or(0), numbers.at(2).or(0))
+    session.mouse(numbers.at(0).or(0), numbers.at(1).or(0), numbers.at(2).or(0))
   else
-    scansFor(text.replace("\\n", "\n")).each do |scan|
-      # A typist, not a flood: the BIOS keeps 15 keys.
-      m.sendScan(scan)
-      runFor(m, 0.03)
-    end
+    session.type(text.replace("\\n", "\n"))
+    ()
   end
-end
-
-# Runs for +seconds+ of the machine's own time.
-foul runFor(m: Machine, seconds: Float) -> Void do
-  let until = m.peek(KV86.Slot.CLOCK) + (seconds * 1000000000).round
-  m.run(Counted) { |machine| machine.peek(KV86.Slot.CLOCK) >= until }
-  ()
 end
 
 explained : DiskError -> String

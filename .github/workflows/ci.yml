@@ -24,5 +24,5 @@ jobs:
         with:
           kex-version: 0.4.0-rc.6
       - run: tey install
-      - run: tey build
-      - run: tey test
+      - run: tey build --workspace
+      - run: tey test --workspace

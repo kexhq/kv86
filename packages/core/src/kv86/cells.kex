@@ -1,0 +1,26 @@
+# The array the whole computer lives in.
+#
+# The emulated machine is one Erlang +:atomics+ array: registers, device
+# registers, the TLB, video memory and RAM are all slots of it (+KV86.Slot+
+# is the map). A slot is read or written in a few nanoseconds with nothing to
+# collect, and any process can read it, which is how the window draws the
+# screen while the processor runs.
+module KV86.Cells
+
+# The machine: its slots, in an Erlang +:atomics+ array. The functions of most
+# modules take it first, as +this+. A copy of the record is the same machine.
+record Machine do
+  cells : Any
+end
+
+make Machine do
+  foul peek(cell: Integer) -> Integer = BEAM.atomics.get(@cells, cell)
+
+  foul poke(cell: Integer, value: Integer) -> Void do
+    BEAM.atomics.put(@cells, cell, value)
+  end
+end
+
+# Leaves the instruction with a processor exception. +code+ is the error
+# code, or -1 for the exceptions that push none. The run loop catches it.
+foul fault(vector: Integer, code: Integer) -> Integer = BEAM.erlang.throw((:fault, vector, code))
