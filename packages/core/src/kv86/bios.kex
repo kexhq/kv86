@@ -40,7 +40,7 @@ let HALTED     = 0x90F0
 make Machine do
   # Writes the ROM into memory.
   foul installBios -> Void do
-    repeat(256) { |vector| this.burn(STUBS + vector * 16, stub(vector)) }
+    256.times { |vector| this.burn(STUBS + vector * 16, stub(vector)) }
     this.burn(KEYWAIT, keyWait)
     this.burn(MOUSE_CODE, mouse)
     this.burn(REPLAY, replay)
@@ -53,7 +53,7 @@ make Machine do
     this.burn(0xFA6E, GLYPHS.take(1024))
     # The upper glyphs are at A800, where interrupt 1Fh points; the date and
     # the model are where programs look for them.
-    repeat(1024) { |i| this.store(8, 0xFA800 + i, GLYPHS.at(1024 + i).or(0)) }
+    1024.times { |i| this.store(8, 0xFA800 + i, GLYPHS.at(1024 + i).or(0)) }
     this.burn(0xE05B, [0x0F, 0x3F, 0xFF])
     this.burn(0xFFF0, [0xEA, 0x5B, 0xE0, 0x00, 0xF0])
     this.burn(0xFFF5, "12/22/26".bytes)
@@ -110,8 +110,8 @@ make Machine do
     # Starting up
     # ---------------------------------------------------------------------------
     foul start -> Void do
-      repeat(256) { |i| this.store(32, 0x400 + i * 4, 0) }
-      repeat(256) do |vector|
+      256.times { |i| this.store(32, 0x400 + i * 4, 0) }
+      256.times do |vector|
         let at = match vector do
           0x16 => KEYWAIT
           0x74 => MOUSE_CODE
@@ -380,7 +380,7 @@ make Machine do
 
     foul transfer(drive: Drive, reading?: Bool, at: Integer, count: Integer, place: Integer) -> Void do
       let u = this.user
-      repeat(count) do |i|
+      count.times do |i|
         if reading?
           this.copyIn(u, low32(place + i * 512), Disk.read(drive, at + i))
         else
@@ -482,7 +482,7 @@ make Machine do
       let table = low32(this.peek(Slot.BASE) + this.reg(16, 6))
       let from = this.descriptorBase(u, table + 0x10)
       let into = this.descriptorBase(u, table + 0x18)
-      repeat(this.reg(16, 1)) do |i|
+      this.reg(16, 1).times do |i|
         this.physWrite(8, into + i * 2, this.physRead(8, from + i * 2))
         this.physWrite(8, into + i * 2 + 1, this.physRead(8, from + i * 2 + 1))
       end

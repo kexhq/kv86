@@ -324,7 +324,7 @@ make Machine do
         let (row, column) = this.cursor(bh)
         let columns = this.data(16, 0x4A)
         let colour = ah == 9 || !this.textMode? then bl else -1
-        repeat(cx.min(columns * 25)) do |i|
+        cx.min(columns * 25).times do |i|
           this.put(bh, row + (column + i) / columns, (column + i) % columns, al, colour)
         end
       end
@@ -416,7 +416,7 @@ make Machine do
     # Loads a program's own glyphs from its memory.
     foul loadGlyphs(from: Integer, count: Integer, first: Integer, height: Integer) -> Void do
       let u = this.user
-      repeat(count * height) do |i|
+      (count * height).times do |i|
         this.setGlyphRow((first + i / height) * 32 + i % height, this.rd8(u, low32(from + i)))
       end
     end
@@ -461,7 +461,7 @@ make Machine do
       let height = this.data(8, 0x85)
       let glyph = GLYPHS.drop(character * 8).take(8)
       let number = this.data(8, 0x49)
-      repeat(height) do |line|
+      height.times do |line|
         let bits = glyph.at(height == 8 then line else line * 8 / height).or(0)
         if number == 0x13
           let start = (row * height + line) * 320 + column * 8
@@ -487,7 +487,7 @@ make Machine do
       let page = this.data(8, 0x62)
       if this.textMode?
         let u = this.user
-        repeat(height) do |i|
+        height.times do |i|
           let row = lines < 0 then last - i else top + i
           let from = lines < 0 then row - count else row + count
           (left..edge).each do |column|
@@ -502,7 +502,7 @@ make Machine do
       elif this.data(8, 0x49) >= 0x0D && this.data(8, 0x49) != 0x13
         let tall = this.data(8, 0x85)
         let across = this.data(16, 0x4A)
-        repeat(height * tall) do |i|
+        (height * tall).times do |i|
           let line = lines < 0 then (last + 1) * tall - 1 - i else top * tall + i
           let from = lines < 0 then line - count * tall else line + count * tall
           (left..edge).each do |column|
@@ -647,7 +647,7 @@ make Machine do
           this.program(Slot.VGA_DAC + Bits.and(bl, 0xFF), Bits.and(colour, 0x3F3F3F))
         end
         0x12 => do
-          repeat(cx.min(256)) do |i|
+          cx.min(256).times do |i|
             let from = at + i * 3
             let colour = Bits.or(
               Bits.shiftLeft(this.rd8(u, from), 16),
@@ -662,7 +662,7 @@ make Machine do
           this.setReg(16, 1, Bits.and(colour, 0xFFFF))
         end
         0x17 => do
-          repeat(cx.min(256)) do |i|
+          cx.min(256).times do |i|
             let colour = this.peek(Slot.VGA_DAC + Bits.and(this.reg(16, 3) + i, 0xFF))
             numbered([16, 8, 0]) do |shift, part|
               this.wr(u, 8, at + i * 3 + part, Bits.and(Bits.shiftRight(colour, shift), 0xFF))
@@ -721,7 +721,7 @@ make Machine do
       let u = this.user
       let pairs? = any?(al, 2)
       this.placeCursor(page, row, column)
-      repeat(count) do |i|
+      count.times do |i|
         let character = this.rd8(u, from + (pairs? then i * 2 else i))
         let colour = pairs? then this.rd8(u, from + i * 2 + 1) else bl
         this.teletype(character, colour)
