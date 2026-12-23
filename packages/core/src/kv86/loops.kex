@@ -12,9 +12,8 @@ foul repeat(count: Integer, act: Integer -> Void) -> Void do
 end
 
 # Calls +act+ with each value and its position.
-foul numbered(
-  values: [Integer], act: Integer -> Integer -> Void
-) -> Void = numberedFrom(values, 0, act)
+foul numbered(values: [Integer], act: Integer -> Integer -> Void) -> Void
+  = numberedFrom(values, 0, act)
 
 private do
   numberedFrom : [Integer] -> Integer -> (Integer -> Integer -> Void) -> Void

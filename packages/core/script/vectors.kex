@@ -40,9 +40,8 @@ let hexBytes(data: Any) -> String = BEAM.binary.encode_hex(part(data, 4, size(da
 
 let part(data: Any, at: Integer, size: Integer) -> Any = BEAM.binary.part(data, at, size)
 
-let word(
-  data: Any, at: Integer
-) -> Integer = BEAM.binary.decode_unsigned(part(data, at, 4), :little)
+let word(data: Any, at: Integer) -> Integer
+  = BEAM.binary.decode_unsigned(part(data, at, 4), :little)
 
 # The chunks of +data+ from +at+: a name and a payload each.
 let chunks(data: Any, at: Integer) -> [(String, Any)] do

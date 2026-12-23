@@ -191,4 +191,5 @@ make Cost do
   end
 end
 
-let row(name: String, columns: [String]) -> String = name.padRight(8) + columns.map(&.padLeft(12)).join
+let row(name: String, columns: [String]) -> String
+  = name.padRight(8) + columns.map(&.padLeft(12)).join
