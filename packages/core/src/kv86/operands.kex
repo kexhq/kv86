@@ -75,6 +75,25 @@ foul operand(code: Code, at: Integer) -> Operand do
   end
 end
 
+# The operand in memory that has its offset in the instruction.
+foul memoryOperand(code: Code, offset: Integer) -> Operand
+  = Operand { field: 0, index: -1, offset: { |_| offset }, segment: (code.segment < 0 then 3 else code.segment), past: 0 }
+
+# The operand in memory that the bit number in register +index+ picks: it
+# reaches beyond the one at +where+, either way.
+foul reaching(code: Code, where: Operand, index: Integer) -> Operand do
+  let w = width(code)
+  let offset = where.offset
+  let span = code.far? then 32 else 16
+  Operand {
+    ...where,
+    offset: do |m|
+      let words = Bits.shiftRight(signed(m.reg(w, index), w), (w == 32 then 5 else 4))
+      Bits.and(offset(m) + words * (w / 8), ones(span))
+    end
+  }
+end
+
 private do
   foul address16(code: Code, at: Integer, mode: Integer, rm: Integer, field: Integer) -> Operand do
     let absolute? = mode == 0 && rm == 6
