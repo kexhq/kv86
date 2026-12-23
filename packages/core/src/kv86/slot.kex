@@ -72,6 +72,7 @@ let INPUT_TAIL = 481
 let STOP    = 482                            # 1 when the machine was turned off
 let DATE    = 483                            # when CLOCK was 0: seconds since 1970, local time
 let ORIGIN  = 484                            # the host's clock when CLOCK was 0
+let POST    = 485                            # 1 to show the start screen; see KV86.Post
 let INPUT   = 512                            # 512 events
 
 # Video adapter registers.
@@ -85,6 +86,9 @@ let VGA_INDEX  = 1142                        # sequencer, graphics, CRTC, attrib
 let VGA_FLIP   = 1146
 let VGA_DAC_AT = 1147                        # write index, component, read index, component
 let VGA_FRAME  = 1151                        # goes up when what is shown may have changed
+let VGA_BANK   = 1152                        # port 3CD: which 64K to write, and to read above it
+let VGA_KEY    = 1153                        # port 3BF
+let VGA_MORE   = 1160                        # 16: the CRTC registers from 30h
 let VGA_DAC    = 1200                        # 256 colours, 0xRRGGBB of 6 bits each
 
 # Changes of the speaker's tone: a ring of 256 times and timer counts.
@@ -93,10 +97,13 @@ let TONE_TAIL = 1501
 let TONE      = 1502                         # the last one
 let TONES     = 1536
 
+let VGA_PAGES = 2200                         # how many TLB entries lead to video memory
+let VGA_ENTRY = 2201                         # 64: which
+
 let LOG      = 4096                          # TLB entries in use, 4096 of them
 let CODE_MAP = 8192                          # per physical page: which chunks hold code
 let TLB_READ  = 24576                        # one entry per linear page; a user's follow at USER
 let TLB_WRITE = 1073152
 let USER      = 2097152
-let VRAM      = 4218880                      # 64K offsets, four planes to a slot
-let RAM       = 4284416                      # little-endian doublewords
+let VRAM      = 4218880                      # 256K offsets, four planes to a slot
+let RAM       = 4481024                      # little-endian doublewords

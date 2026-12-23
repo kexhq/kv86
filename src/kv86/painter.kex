@@ -21,29 +21,59 @@ private do
   let QUADS      = 7
   let COLOUR_BIT = 16384
 
+  # The textures: the picture, and the same made larger.
+  let PICTURE  = 1
+  let ENLARGED = 2
+
   foul now -> Integer = Time.monotonicNanos / 1000000
 
+  # Lays the texture over the viewport, with its first row at +top+: 1 is
+  # upwards.
+  foul lay(top: Float) -> Void do
+    BEAM.gl.begin(QUADS)
+    [(0.0, -1.0), (1.0, 1.0)].each do |s, x|
+      let (first, last) = s == 0.0 then (0.0, 1.0) else (1.0, 0.0)
+      [first, last].each do |t|
+        BEAM.gl.texCoord2f(s, t)
+        BEAM.gl.vertex2f(x, top - 2.0 * top * t)
+      end
+    end
+    BEAM.gl.end()
+    ()
+  end
+
+  # The texture to draw with from now on, and how it is enlarged.
+  foul use(texture: Integer, enlarged: Integer) -> Void do
+    BEAM.gl.bindTexture(TEXTURE, texture)
+    BEAM.gl.texParameteri(TEXTURE, 10241, LINEAR)
+    BEAM.gl.texParameteri(TEXTURE, 10240, enlarged)
+    ()
+  end
+
+  # Enlarged by a whole number first, which keeps the pixels alike, and what
+  # is left of the way smoothly. Straight to 1.5 times, one column of a letter
+  # would be twice as wide as the next.
   foul drawImage(painter: Painter, image: Image) -> Void do
     BEAM.wxGLCanvas.setCurrent(painter.canvas, painter.context)
     let (width, height) = BEAM.wxWindow.getClientSize(painter.canvas)
     let scale: Float = BEAM.wxWindow.getContentScaleFactor(painter.canvas)
     let (left, bottom, across, up) = fitted((width * scale).round, (height * scale).round)
-    BEAM.gl.viewport(left, bottom, across, up)
+    let wide = across / image.width * image.width
+    let tall = up / image.height * image.height
     BEAM.gl.clearColor(0.0, 0.0, 0.0, 1.0)
-    BEAM.gl.clear(COLOUR_BIT)
     BEAM.gl.enable(TEXTURE)
     BEAM.gl.pixelStorei(3317, 1)
-    BEAM.gl.texParameteri(TEXTURE, 10241, LINEAR)
-    BEAM.gl.texParameteri(TEXTURE, 10240, NEAREST)
+    use(PICTURE, NEAREST)
     BEAM.gl.texImage2D(TEXTURE, 0, RGB, image.width, image.height, 0, RGB, BYTES, image.pixels)
-    BEAM.gl.begin(QUADS)
-    [
-      (0.0, 1.0, -1.0, -1.0), (1.0, 1.0, 1.0, -1.0), (1.0, 0.0, 1.0, 1.0), (0.0, 0.0, -1.0, 1.0)
-    ].each do |s, t, x, y|
-      BEAM.gl.texCoord2f(s, t)
-      BEAM.gl.vertex2f(x, y)
+    if wide > 0 && tall > 0 && (wide, tall) != (across, up)
+      BEAM.gl.viewport(0, 0, wide, tall)
+      lay(-1.0)
+      use(ENLARGED, LINEAR)
+      BEAM.gl.copyTexImage2D(TEXTURE, 0, RGB, 0, 0, wide, tall, 0)
     end
-    BEAM.gl.end()
+    BEAM.gl.clear(COLOUR_BIT)
+    BEAM.gl.viewport(left, bottom, across, up)
+    lay(1.0)
     BEAM.wxGLCanvas.swapBuffers(painter.canvas)
     ()
   end

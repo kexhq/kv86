@@ -1,4 +1,5 @@
-# A VGA adapter: its registers, and 256 KB of memory in four planes.
+# The video adapter: a Tseng ET4000, which is a VGA with more memory, 1 MB in
+# four planes, and a register that says which 64 KB of it the processor sees.
 #
 # One slot holds the same byte offset of all four planes, so a write in any
 # of the planar modes is one read and one write of a slot.
@@ -13,18 +14,93 @@ using KV86.Slot
 # ---------------------------------------------------------------------------
 
 make Machine do
+  # Reads +width+ bits.
+  foul videoRead(width: Integer, at: Integer) -> Integer do
+    let straight? = this.straight?
+    let shift = Bits.and(at, 3) * 8
+    if straight? && shift + width <= 32
+      let planes = this.peek(straightPlace(at, Bits.shiftRight(this.peek(Slot.VGA_BANK), 4)))
+      this.poke(Slot.VGA_LATCH, planes)
+      Bits.and(Bits.shiftRight(planes, shift), ones(width))
+    else
+      var value = 0
+      var i = 0
+      while i < width / 8 do
+        let byte = straight? then this.videoRead(8, at + i) else this.readVideo(at + i)
+        value = Bits.or(value, Bits.shiftLeft(byte, i * 8))
+        i += 1
+      end
+      value
+    end
+  end
+
+  foul videoWrite(width: Integer, at: Integer, value: Integer) -> Void do
+    let straight? = this.straight?
+    let shift = Bits.and(at, 3) * 8
+    if straight? && shift + width <= 32 && (width == 8 || this.plain?)
+      let planes = this.plain? then Bits.shiftLeft(value, shift) else this.planar(value)
+      let enabled = planesOf(this.peek(Slot.VGA_SEQ + 2))
+      let written = Bits.and(enabled, Bits.shiftLeft(ones(width), shift))
+      this.putPlanes(straightPlace(at, this.peek(Slot.VGA_BANK)), planes, written)
+    else
+      var i = 0
+      while i < width / 8 do
+        let byte = Bits.and(Bits.shiftRight(value, i * 8), 0xFF)
+        straight? then this.videoWrite(8, at + i, byte) else this.writeVideo(at + i, byte)
+        i += 1
+      end
+    end
+  end
+
+  # The slot where the page of +at+, in A0000-AFFFF, begins, if the processor
+  # may go there by itself: four pixels to a slot, read and written as they
+  # are. Otherwise 0.
+  foul openPage(at: Integer) -> Integer do
+    if this.straight? && this.plain?
+      let bank = this.peek(Slot.VGA_BANK)
+      let one? = Bits.shiftRight(bank, 4) == Bits.and(bank, 15)
+      let here? = Bits.and(this.peek(Slot.VGA_GC + 6), 12) == 4
+      let all? = Bits.and(this.peek(Slot.VGA_SEQ + 2), 15) == 15
+      one? && here? && all? then straightPlace(Bits.and(at, 0xFF000), bank) else 0
+    else
+      0
+    end
+  end
+
+  # Lets +entry+ of the TLB lead to a page of video memory.
+  foul openTo(entry: Integer, cell: Integer) -> Void do
+    this.closePages if this.peek(Slot.VGA_PAGES) >= 64
+    let count = this.peek(Slot.VGA_PAGES)
+    this.poke(Slot.VGA_ENTRY + count, entry)
+    this.poke(Slot.VGA_PAGES, count + 1)
+    this.poke(entry, cell)
+  end
+
+  # Takes back every such entry: the adapter is about to work differently.
+  foul closePages -> Void do
+    var i = this.peek(Slot.VGA_PAGES) - 1
+    if i >= 0
+      this.poke(Slot.VGA_PAGES, 0)
+      while i >= 0 do
+        this.poke(this.peek(Slot.VGA_ENTRY + i), 0)
+        i -= 1
+      end
+    end
+  end
+
   foul readVideo(at: Integer) -> Integer do
     let offset = this.window(at)
     if offset < 0
       0xFF
     elif this.chained?
-      let cell = Slot.VRAM + Bits.and(offset, 0xFFFC)
+      let cell = Slot.VRAM + inBank(Bits.and(offset, 0xFFFC), Bits.shiftRight(this.peek(Slot.VGA_BANK), 4))
       Bits.and(Bits.shiftRight(this.peek(cell), Bits.and(offset, 3) * 8), 0xFF)
     else
       let mode = this.peek(Slot.VGA_GC + 5)
       let pairs? = any?(mode, 0x10)
       let place = pairs? then Bits.and(offset, 0xFFFE) else Bits.and(offset, 0xFFFF)
-      let planes = this.peek(Slot.VRAM + place)
+      let bank = Bits.shiftRight(this.peek(Slot.VGA_BANK), 4)
+      let planes = this.peek(Slot.VRAM + inBank(place, bank))
       this.poke(Slot.VGA_LATCH, planes)
       if any?(mode, 8)
         let care = planesOf(this.peek(Slot.VGA_GC + 7))
@@ -46,11 +122,12 @@ make Machine do
     let offset = this.window(at)
     if offset >= 0
       let enabled = this.peek(Slot.VGA_SEQ + 2)
+      let bank = this.peek(Slot.VGA_BANK)
       if this.chained?
         let plane = Bits.and(offset, 3)
         if bit(enabled, plane) == 1
           this.putPlanes(
-            Bits.and(offset, 0xFFFC),
+            Slot.VRAM + inBank(Bits.and(offset, 0xFFFC), bank),
             Bits.shiftLeft(value, plane * 8),
             Bits.shiftLeft(0xFF, plane * 8)
           )
@@ -58,9 +135,11 @@ make Machine do
       elif Bits.and(this.peek(Slot.VGA_SEQ + 4), 4) == 0
         # Odd and even addresses go to odd and even planes: text modes.
         let sides = Bits.and(offset, 1) == 0 then 5 else 10
-        this.putPlanes(Bits.and(offset, 0xFFFE), value * 0x01010101, planesOf(Bits.and(enabled, sides)))
+        let place = inBank(Bits.and(offset, 0xFFFE), bank)
+        this.putPlanes(Slot.VRAM + place, value * 0x01010101, planesOf(Bits.and(enabled, sides)))
       else
-        this.putPlanes(Bits.and(offset, 0xFFFF), this.planar(value), planesOf(enabled))
+        let place = inBank(Bits.and(offset, 0xFFFF), bank)
+        this.putPlanes(Slot.VRAM + place, this.planar(value), planesOf(enabled))
       end
     end
   end
@@ -80,12 +159,16 @@ make Machine do
   foul videoIn(0x3C8) = this.peek(Slot.VGA_DAC_AT)
   foul videoIn(0x3C9) = this.dacRead
   foul videoIn(0x3CC) = this.peek(Slot.VGA_MISC)
+  foul videoIn(0x3CD) = this.peek(Slot.VGA_BANK)
   foul videoIn(0x3CE) = this.peek(Slot.VGA_INDEX + 1)
   foul videoIn(0x3CF) = this.peek(Slot.VGA_GC + Bits.and(this.peek(Slot.VGA_INDEX + 1), 15))
   foul videoIn(0x3B4) = this.videoIn(0x3D4)
   foul videoIn(0x3D4) = this.peek(Slot.VGA_INDEX + 2)
   foul videoIn(0x3B5) = this.videoIn(0x3D5)
-  foul videoIn(0x3D5) = this.peek(Slot.VGA_CRTC + Bits.and(this.peek(Slot.VGA_INDEX + 2), 31))
+  foul videoIn(0x3D5) = this.crtcRead(Bits.and(this.peek(Slot.VGA_INDEX + 2), 63))
+  # Programs know a Tseng by this: port 3D8 repeats a bit of 3BF.
+  foul videoIn(0x3BF) = this.peek(Slot.VGA_KEY)
+  foul videoIn(0x3D8) = Bits.and(this.peek(Slot.VGA_KEY), 2) * 32
   foul videoIn(0x3BA) = this.videoIn(0x3DA)
   foul videoIn(0x3DA) = this.status
   foul videoIn(_)     = 0xFF
@@ -94,7 +177,7 @@ make Machine do
   foul videoOut(0x3C0, value) = this.attribute(value)
   foul videoOut(0x3C2, value) = this.poke(Slot.VGA_MISC, value)
   foul videoOut(0x3C4, value) = this.poke(Slot.VGA_INDEX, value)
-  foul videoOut(0x3C5, value) = this.poke(Slot.VGA_SEQ + Bits.and(this.peek(Slot.VGA_INDEX), 7), value)
+  foul videoOut(0x3C5, value) = this.setting(Slot.VGA_SEQ + Bits.and(this.peek(Slot.VGA_INDEX), 7), value)
   foul videoOut(0x3C7, value) do
     this.poke(Slot.VGA_DAC_AT + 2, value)
     this.poke(Slot.VGA_DAC_AT + 3, 0)
@@ -104,12 +187,14 @@ make Machine do
     this.poke(Slot.VGA_DAC_AT + 1, 0)
   end
   foul videoOut(0x3C9, value) = this.dacWrite(Bits.and(value, 63))
+  foul videoOut(0x3BF, value) = this.poke(Slot.VGA_KEY, value)
+  foul videoOut(0x3CD, value) = this.setting(Slot.VGA_BANK, value)
   foul videoOut(0x3CE, value) = this.poke(Slot.VGA_INDEX + 1, value)
-  foul videoOut(0x3CF, value) = this.poke(Slot.VGA_GC + Bits.and(this.peek(Slot.VGA_INDEX + 1), 15), value)
+  foul videoOut(0x3CF, value) = this.setting(Slot.VGA_GC + Bits.and(this.peek(Slot.VGA_INDEX + 1), 15), value)
   foul videoOut(0x3B4, value) = this.videoOut(0x3D4, value)
   foul videoOut(0x3D4, value) = this.poke(Slot.VGA_INDEX + 2, value)
   foul videoOut(0x3B5, value) = this.videoOut(0x3D5, value)
-  foul videoOut(0x3D5, value) = this.crtc(Bits.and(this.peek(Slot.VGA_INDEX + 2), 31), value)
+  foul videoOut(0x3D5, value) = this.crtc(Bits.and(this.peek(Slot.VGA_INDEX + 2), 63), value)
   foul videoOut(_, _)         = ()
 
   private do
@@ -125,15 +210,22 @@ make Machine do
 
     foul chained? -> Bool = any?(this.peek(Slot.VGA_SEQ + 4), 8)
 
-    foul putPlanes(place: Integer, planes: Integer, mask: Integer) -> Void do
+    # In the large modes with 256 colours four pixels in a row share a place. A
+    # VGA leaves three places empty after each, for the CRTC to step over.
+    foul straight? -> Bool = this.chained? && !any?(this.peek(Slot.VGA_CRTC + 20), 0x40)
+
+    # Whether what the processor writes goes to memory as it is.
+    foul plain? -> Bool do
+      let whole? = this.peek(Slot.VGA_GC + 8) == 0xFF && Bits.and(this.peek(Slot.VGA_GC + 5), 3) == 0
+      whole? && this.peek(Slot.VGA_GC + 3) == 0 && Bits.and(this.peek(Slot.VGA_GC + 1), 15) == 0
+    end
+
+    foul putPlanes(cell: Integer, planes: Integer, mask: Integer) -> Void do
       if mask == 0xFFFFFFFF
-        this.poke(Slot.VRAM + place, planes)
+        this.poke(cell, planes)
       else
-        let old = this.peek(Slot.VRAM + place)
-        this.poke(
-          Slot.VRAM + place,
-          Bits.or(Bits.and(old, Bits.xor(mask, 0xFFFFFFFF)), Bits.and(planes, mask))
-        )
+        let old = this.peek(cell)
+        this.poke(cell, Bits.or(Bits.and(old, Bits.xor(mask, 0xFFFFFFFF)), Bits.and(planes, mask)))
       end
     end
 
@@ -193,10 +285,30 @@ make Machine do
       end
     end
 
+    foul crtcRead(index: Integer) -> Integer do
+      if index < 0x20
+        this.peek(Slot.VGA_CRTC + index)
+      elif index < 0x30
+        0xFF
+      else
+        index == 0x37 then 0x0B else this.peek(Slot.VGA_MORE + index - 0x30)
+      end
+    end
+
+    # Puts +value+ in a register that says how memory is reached.
+    foul setting(cell: Integer, value: Integer) -> Void do
+      this.closePages if this.peek(Slot.VGA_PAGES) != 0 && this.peek(cell) != value
+      this.poke(cell, value)
+    end
+
     # Registers 0-7 can be locked, except for one bit of the line compare.
     foul crtc(index: Integer, value: Integer) -> Void do
-      if index > 7 || !any?(this.peek(Slot.VGA_CRTC + 17), 0x80)
-        this.poke(Slot.VGA_CRTC + index, value)
+      if index >= 0x30
+        this.poke(Slot.VGA_MORE + index - 0x30, value)
+      elif index >= 0x20
+        ()
+      elif index > 7 || !any?(this.peek(Slot.VGA_CRTC + 17), 0x80)
+        this.setting(Slot.VGA_CRTC + index, value)
       elif index == 7
         let old = this.peek(Slot.VGA_CRTC + 7)
         this.poke(Slot.VGA_CRTC + 7, Bits.or(Bits.and(old, 0xEF), Bits.and(value, 0x10)))
@@ -239,6 +351,13 @@ let planesOf(bits: Integer) -> Integer do
 end
 
 private do
+  # The slot of the pixel at +at+, in A0000-AFFFF, where four share one.
+  let straightPlace(at: Integer, bank: Integer) -> Integer do
+    Slot.VRAM + Bits.shiftLeft(Bits.and(bank, 15), 14) + Bits.shiftRight(Bits.and(at, 0xFFFF), 2)
+  end
+
+  let inBank(place: Integer, bank: Integer) -> Integer = Bits.shiftLeft(Bits.and(bank, 3), 16) + place
+
   let masked(data: Integer, latch: Integer, bits: Integer) -> Integer do
     Bits.or(Bits.and(data, bits), Bits.and(latch, Bits.xor(bits, 0xFFFFFFFF)))
   end

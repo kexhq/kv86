@@ -54,6 +54,8 @@ let CASES = [
   ("out(DX, AX)", out(DX, AX), "ef", "66ef"),
   ("int(0x13)", int(0x13), "cd13", "cd13"),
   ("rep(movsd)", rep(movsd), "66f3a5", "f3a5"),
+  ("rep(stosd)", rep(stosd), "66f3ab", "f3ab"),
+  ("lodsd", lodsd, "66ad", "ad"),
   ("repe(cmpsb)", repe(cmpsb), "f3a6", "f3a6"),
   ("repne(scasb)", repne(scasb), "f2ae", "f2ae"),
   ("lgdt(at(0x7C16))", lgdt(at(0x7C16)), "0f0116167c", "0f0115167c0000"),
