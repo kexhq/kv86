@@ -333,22 +333,22 @@ foul site(images: String) -> Rodolfo.Router do
     plug(localOnly)
     plug(Plug.sameOrigin())
 
-    post "/machines" do |env| answer(started(machines, env)) end
-    get "/machines" do |_|
+    post("/machines") { |env| answer(started(machines, env)) }
+    get("/machines") do |_|
       Response.JSON { body: JSON.stringify(machines.all.or([]).map { |it| summary(it) }) }
     end
 
-    get "/machines/:number" do |env| answer(shown(machines, env)) end
-    delete "/machines/:number" do |env| answer(ended(machines, env)) end
-    post "/machines/:number/run" do |env| answer(ran(machines, env)) end
-    post "/machines/:number/wait" do |env| answer(waited(machines, env)) end
-    post "/machines/:number/keys" do |env| answer(typed(machines, env)) end
-    post "/machines/:number/mouse" do |env| answer(moved(machines, env)) end
-    post "/machines/:number/resume" do |env| answer(resumed(machines, env)) end
-    post "/machines/:number/pause" do |env| answer(paused(machines, env)) end
-    get "/machines/:number/cpu" do |env| answer(processor(machines, env)) end
-    get "/machines/:number/screen.txt" do |env| answer(screenText(machines, env)) end
-    get "/machines/:number/screen.png" do |env| answer(screenPicture(machines, env)) end
-    get "/machines/:number/memory" do |env| answer(memory(machines, env)) end
+    get("/machines/:number") { |env| answer(shown(machines, env)) }
+    delete("/machines/:number") { |env| answer(ended(machines, env)) }
+    post("/machines/:number/run") { |env| answer(ran(machines, env)) }
+    post("/machines/:number/wait") { |env| answer(waited(machines, env)) }
+    post("/machines/:number/keys") { |env| answer(typed(machines, env)) }
+    post("/machines/:number/mouse") { |env| answer(moved(machines, env)) }
+    post("/machines/:number/resume") { |env| answer(resumed(machines, env)) }
+    post("/machines/:number/pause") { |env| answer(paused(machines, env)) }
+    get("/machines/:number/cpu") { |env| answer(processor(machines, env)) }
+    get("/machines/:number/screen.txt") { |env| answer(screenText(machines, env)) }
+    get("/machines/:number/screen.png") { |env| answer(screenPicture(machines, env)) }
+    get("/machines/:number/memory") { |env| answer(memory(machines, env)) }
   end
 end
