@@ -1,0 +1,191 @@
+# A machine in a process of its own, for software to drive.
+#
+# It stands still until told otherwise. +pass+, +waitFor+ and +type+ let it go
+# on for as long as they need, and answer when that is done; +resume+ lets it
+# run until +pause+. With the clock +Counted+, the same
+# requests to the same machine give the same run every time.
+#
+# Whatever only looks, such as +text+ or +render+, can be called on the
+# +machine+ from any process, without a message.
+module KV86.Session
+
+using KV86.Word
+using KV86.Slot
+using KV86.Disk
+using KV86.Keys, only: [scansFor]
+using KV86.Machine
+using KV86.Screen, only: [text]
+
+# Why a request to run was answered.
+type Stop = Reached                            # what it asked for has happened
+          | OutOfTime                          # the text did not come
+          | Paused
+          | Off                                # the machine was turned off
+
+private do
+  let SLICES = 5                               # between looks at the messages
+  let KEY_TIME = 30000000                      # nanoseconds from one scan code to the next
+  let LOOK_TIME = 50000000                     # and from one look at the screen to the next
+
+  # What a request waits for.
+  type Goal = Clock(Integer)                   # a time on the machine's clock
+            | Shown(String, Integer)           # a text on the screen, or a time without it
+            | Typed
+            | TurnedOff
+
+  record Waiter do
+    sender : Sender<Stop>
+    goal   : Goal
+  end
+end
+
+record Session do
+  machine  : Machine
+  pace     : Pace = Counted
+  resumed? : Bool = false
+  turning? : Bool = false                      # a +turn+ is on its way
+  waiting  : [Waiter] = []
+  scans    : [Integer] = []                    # still to be typed
+  keyDue   : Integer = 0                       # when the next one goes in
+  lookDue  : Integer = 0                       # when to look at the screen again
+end
+
+# Starts a session with +machine+, which stands still.
+foul open(machine: Machine, pace: Pace = Counted) -> Server<Session> do
+  Process.spawn(Session { machine: machine, pace: pace })
+end
+
+make Session do
+  private do
+    foul clock -> Integer = @machine.peek(Slot.CLOCK)
+
+    foul later(time: Duration) -> Integer = this.clock + time.wholeNanoseconds
+
+    # Whether the machine has to run: for itself, or for someone who waits.
+    let wanted? -> Bool = @resumed? || @waiting.any? { |waiter| waiter.goal != TurnedOff }
+
+    # Why +goal+ is settled, or +None+ while it is not.
+    foul settled(goal: Goal) -> Stop? do
+      let now = this.clock
+      match goal do
+        Clock(due)            => now >= due then Just(Reached) else None
+        Typed                 => @scans.empty? && now >= @keyDue then Just(Reached) else None
+        TurnedOff             => None
+        Shown(wanted, latest) => do
+          if now >= @lookDue && @machine.text.contains?(wanted)
+            Just(Reached)
+          else
+            now >= latest then Just(OutOfTime) else None
+          end
+        end
+      end
+    end
+
+    # Sends the machine the next scan code there is to type.
+    foul typed(now: Integer) -> This do
+      match @scans do
+        [scan | rest] => do
+          @machine.sendScan(scan)
+          New { scans: rest, keyDue: now + KEY_TIME }
+        end
+        []            => this
+      end
+    end
+
+    # Answers everyone whose goal +why+ settles, and returns who still waits.
+    foul answered(why: Goal -> Stop?) -> [Waiter] do
+      @waiting.filter do |waiter|
+        let stop = why(waiter.goal)
+        if let Just(reason) = stop
+          waiter.sender.reply(reason)
+        end
+        !stop.set?
+      end
+    end
+  end
+end
+
+serving Session do
+  # Puts the image at +path+ in drive +number+: 0 for A:, 80h for C:.
+  foul slot insert(number: Integer, path: String, scratch?: Bool) -> Void or! DiskError do
+    Disk.insert(number, path, scratch?).map { |_| () }
+  end
+
+  # Runs for +time+ on the machine's own clock.
+  foul slot pass(time: Duration) -> Reply<Stop> do
+    new.waiting = [Waiter { sender: sender, goal: Clock(this.later(time)) } | @waiting]
+    self.start
+    Deferred
+  end
+
+  # Runs until +wanted+ is on the screen of a text mode, for at most +time+ on
+  # the machine's own clock.
+  foul slot waitFor(wanted: String, time: Duration) -> Reply<Stop> do
+    new.waiting = [Waiter { sender: sender, goal: Shown(wanted, this.later(time)) } | @waiting]
+    self.start
+    Deferred
+  end
+
+  # Types +text+ at the speed of a quick typist: the BIOS keeps only 15 keys.
+  foul slot type(text: String) -> Reply<Stop> do
+    new.scans = [...@scans, ...scansFor(text)]
+    new.waiting = [Waiter { sender: sender, goal: Typed } | @waiting]
+    self.start
+    Deferred
+  end
+
+  # Moves the mouse, with these buttons down (1 left, 2 right, 4 middle).
+  foul async slot mouse(across: Integer, down: Integer, buttons: Integer) do
+    @machine.sendMouse(across, down, buttons)
+  end
+
+  foul async slot resume do
+    new.resumed? = true
+    self.start
+  end
+
+  # Stops the machine where it is, and answers whoever waits for it to run.
+  foul async slot pause do
+    new.waiting = this.answered { |goal| goal == TurnedOff then None else Just(Paused) }
+    new.resumed? = false
+  end
+
+  # Waits until the machine is turned off. This alone does not run it.
+  slot turnedOff -> Reply<Stop> do
+    new.waiting = [Waiter { sender: sender, goal: TurnedOff } | @waiting]
+    Deferred
+  end
+
+  # Writes what is left to the images, and ends the session.
+  foul slot close -> Reply<Void> do
+    this.answered { |_| Just(Off) }
+    Disk.settle
+    Conclude(())
+  end
+
+  private do
+    foul async slot start do
+      if !@turning?
+        @machine.startClock
+        new.turning? = true
+        self.turn
+      end
+    end
+
+    foul async slot turn do
+      if !this.wanted?
+        new.turning? = false
+      elif @machine.run(@pace, SLICES) == Closed
+        new.waiting = this.answered { |_| Just(Off) }
+        new.resumed? = false
+        new.turning? = false
+      else
+        let now = this.clock
+        new = now >= @keyDue then this.typed(now) else this
+        new.waiting = this.answered { |goal| this.settled(goal) }
+        new.lookDue = now + LOOK_TIME if now >= @lookDue
+        self.turn
+      end
+    end
+  end
+end

@@ -104,6 +104,11 @@ make Machine do
     this.poke(Slot.MOUSE + RESOLUTION, 2)
   end
 
+  # The date and time in the machine, which go on only while it runs.
+  foul today -> DateTime.DateTime do
+    DateTime.fromEpochSeconds(this.peek(Slot.DATE) + this.peek(Slot.CLOCK) / 1000000000)
+  end
+
   # ---------------------------------------------------------------------------
   # Ports
   # ---------------------------------------------------------------------------
@@ -633,7 +638,7 @@ make Machine do
 
     foul clockIn(index: Integer) -> Integer do
       if index < 10
-        let now = DateTime.now
+        let now = this.today
         match index do
           0 => decimal(now.second)
           2 => decimal(now.minute)

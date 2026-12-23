@@ -139,7 +139,7 @@ make Machine do
       this.poke(Slot.CMOS + 0x10, 0x44) if floppies > 0
       this.poke(Slot.CMOS + 0x14, Bits.and(this.data(16, 0x10), 0xFF))
       this.controllers
-      this.setData(32, 0x6C, Time.now.secondsSinceMidnight * 182065 / 10000)
+      this.setData(32, 0x6C, this.today.time.secondsSinceMidnight * 182065 / 10000)
       this.setMode(3)
       let megabytes = this.peek(Slot.RAM_TOP) / 1048576
       this.say(
@@ -245,13 +245,13 @@ make Machine do
         end
         1 => this.setData(32, 0x6C, Bits.or(Bits.shiftLeft(this.reg(16, 1), 16), this.reg(16, 2)))
         2 => do
-          let time = Time.now
+          let time = this.today.time
           this.setReg(16, 1, Bits.or(Bits.shiftLeft(decimal(time.hour), 8), decimal(time.minute)))
           this.setReg(16, 2, Bits.shiftLeft(decimal(time.second), 8))
           this.carryOut(false)
         end
         4 => do
-          let date = Date.today
+          let date = this.today.date
           let century = decimal(date.year / 100)
           this.setReg(16, 1, Bits.or(Bits.shiftLeft(century, 8), decimal(date.year % 100)))
           this.setReg(16, 2, Bits.or(Bits.shiftLeft(decimal(date.month), 8), decimal(date.day)))

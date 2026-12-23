@@ -69,7 +69,9 @@ let UART    = 440                            # 8 bytes
 let MOUSE   = 460
 let INPUT_HEAD = 480                         # events from the window: a ring
 let INPUT_TAIL = 481
-let STOP    = 482                            # 1 when the window was closed
+let STOP    = 482                            # 1 when the machine was turned off
+let DATE    = 483                            # when CLOCK was 0: seconds since 1970, local time
+let ORIGIN  = 484                            # the host's clock when CLOCK was 0
 let INPUT   = 512                            # 512 events
 
 # Video adapter registers.

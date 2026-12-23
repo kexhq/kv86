@@ -1,0 +1,81 @@
+# A machine in a process of its own, driven by messages.
+using KV86.Devices, only: [today]
+using KV86.Disk
+using KV86.Machine
+using KV86.Session
+using KV86.Slot, as: Slot
+using KV86.Word
+
+let SOME_DAY -> DateTime.DateTime = DateTime.fromEpochSeconds(757382400)
+
+# With no disk, the BIOS says so and waits for a key.
+foul started -> (Machine, Server<Session>) do
+  let machine = create(2, SOME_DAY)
+  (machine, KV86.Session.open(machine))
+end
+
+describe("a session") do
+  it("stands still until it is told to run") do
+    let (machine, session) = started
+    Task.sleep(20)
+    assert(machine.peek(Slot.STEPS) == 0)
+    assert(session.pass(100.millisecond) == Ok(Reached))
+    let steps = machine.peek(Slot.STEPS)
+    assert(steps > 0)
+    Task.sleep(20)
+    assert(machine.peek(Slot.STEPS) == steps)
+    session.close
+  end
+
+  it("runs until a text is on the screen, or its time is over") do
+    let (machine, session) = started
+    assert(session.waitFor("No bootable disk.", 10.second) == Ok(Reached))
+    let clock = machine.peek(Slot.CLOCK)
+    assert(session.waitFor("no such text", 1.second) == Ok(OutOfTime))
+    assert(machine.peek(Slot.CLOCK) >= clock + 1000000000)
+    session.close
+  end
+
+  it("runs the same way every time") do
+    let runs = [1, 2].map do |_|
+      let (machine, session) = started
+      session.pass(2.second)
+      session.type("a")
+      session.close
+      (machine.peek(Slot.STEPS), machine.peek(Slot.CLOCK), machine.today)
+    end
+    assert(runs.at(0) == runs.at(1))
+    assert(machineYear(runs) == 1994)
+  end
+
+  it("answers a pause while it runs, and tells who waited") do
+    let (_, session) = started
+    let long = Task.start { session.within(60.second).pass(100000.second) }
+    Task.sleep(50)
+    session.pause
+    assert(long.await(5000) == Ok(Ok(Paused)))
+    session.close
+  end
+
+  it("says when the machine is turned off") do
+    let (machine, session) = started
+    let off = Task.start { session.within(60.second).turnedOff }
+    session.resume
+    Task.sleep(50)
+    machine.stop
+    assert(off.await(5000) == Ok(Ok(Off)))
+    assert(session.pass(1.second) == Ok(Off))
+    session.close
+  end
+
+  it("refuses an image that is not there") do
+    let (_, session) = started
+    let answer = session.insert(0, "/no/such.img", true)
+    assert(answer == Error(SlotError.Refused(CannotOpen("/no/such.img"))))
+    session.close
+  end
+end
+
+foul machineYear(runs: [(Integer, Integer, DateTime.DateTime)]) -> Integer do
+  runs.map { |_, _, date| date.year }.max.or(0)
+end

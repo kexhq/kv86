@@ -13,7 +13,7 @@ using KV86.Memory, only: [flushTlb]
 # every instruction the same time, so that a run is the same every time.
 type Pace = Real | Counted
 
-# Why +run+ came back.
+# Why +run+ came back: it was turned off, or has run for as long as asked.
 type Ending = Closed | Enough
 
 private do
@@ -21,21 +21,34 @@ private do
   let INSTRUCTION = 100                        # nanoseconds, when counting
 end
 
-# A machine with +megabytes+ of memory, about to start its BIOS.
-foul create(megabytes: Integer) -> Machine do
+# A machine with +megabytes+ of memory, about to start its BIOS. Its own clock
+# begins at +date+.
+foul create(megabytes: Integer, date: DateTime.DateTime = DateTime.now) -> Machine do
   let bytes = megabytes * 1048576
   let m = Machine { cells: BEAM.atomics.new(Slot.RAM + bytes / 4 + 16, [(:signed, true)]) }
   m.poke(Slot.RAM_TOP, bytes)
+  m.poke(Slot.DATE, date.epochSeconds + date.offset.wholeNanoseconds / 1000000000)
   forgetBlocks
   m.startOver
   m
 end
 
 make Machine do
-  # Runs until the window closes or +enough?+ says so, which is asked between
-  # slices.
-  foul run(pace: Pace, enough?: Machine -> Bool) -> Ending do
-    this.turn(pace, Time.monotonicNanos - this.peek(Slot.CLOCK), enough?)
+  # Runs for so many slices of 4000 instructions, or until it is turned off.
+  foul run(pace: Pace, slices: Integer) -> Ending do
+    if this.peek(Slot.STOP) == 1
+      Closed
+    elif slices == 0
+      Enough
+    else
+      this.slice(pace)
+      this.run(pace, slices - 1)
+    end
+  end
+
+  # Lets a +Real+ clock go on from where it is, after the machine stood still.
+  foul startClock -> Void do
+    this.poke(Slot.ORIGIN, Time.monotonicNanos - this.peek(Slot.CLOCK))
   end
 
   # ---------------------------------------------------------------------------
@@ -65,26 +78,19 @@ make Machine do
       this.installBios
     end
 
-    foul turn(pace: Pace, origin: Integer, enough?: Machine -> Bool) -> Ending do
-      if this.peek(Slot.STOP) == 1
-        Closed
-      elif enough?(this)
-        Enough
-      else
-        let earlier = this.peek(Slot.STEPS)
-        match this.execute(SLICE) do
-          Reset => this.startOver
-          Ran   => ()
-        end
-        this.passTime(pace, origin, this.peek(Slot.STEPS) - earlier)
-        this.takeInput
-        this.tick
-        this.deliver
-        this.turn(pace, origin, enough?)
+    foul slice(pace: Pace) -> Void do
+      let earlier = this.peek(Slot.STEPS)
+      match this.execute(SLICE) do
+        Reset => this.startOver
+        Ran   => ()
       end
+      this.passTime(pace, this.peek(Slot.STEPS) - earlier)
+      this.takeInput
+      this.tick
+      this.deliver
     end
 
-    foul passTime(pace: Pace, origin: Integer, steps: Integer) -> Void do
+    foul passTime(pace: Pace, steps: Integer) -> Void do
       let halted? = any?(this.peek(Slot.ATTN), 4)
       let clock = this.peek(Slot.CLOCK)
       let due = this.peek(Slot.PIT + Devices.NEXT)
@@ -95,7 +101,8 @@ make Machine do
           let idle? = halted? && silent? && due > clock
           this.poke(Slot.CLOCK, idle? then due else clock + steps.max(1) * INSTRUCTION)
         end
-        Real => do
+        Real    => do
+          let origin = this.peek(Slot.ORIGIN)
           let now = Time.monotonicNanos - origin
           if halted? && due > now
             Task.sleep(((due - now) / 1000000).clamp(1, 5))
