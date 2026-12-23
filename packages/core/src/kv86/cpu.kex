@@ -256,4 +256,4 @@ foul forgetBlocks -> Void do
   end
 end
 
-let hex(value: Integer) -> String = BEAM.erlang.integer_to_binary(value, 16)
+let hex(value: Integer) -> String = value.to(String, 16).or("").upperCase

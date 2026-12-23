@@ -3,6 +3,7 @@ using KV86.Cpu, only: [registersText]
 using KV86.Disk
 using KV86.Machine
 using KV86.Screen
+using KV86.Server, only: [site]
 using KV86.Session, except: [open]
 using KV86.Slot
 using KV86.Speaker
@@ -20,6 +21,9 @@ let CLI = OptionParser.define("kv86", "A 386 PC, with your disk images in it")
   .flag("mute", None, "run: no sound")
   .command("run", "Start the computer in a window", ~inWindow)
   .command("headless", "Start it without a window, for tests", ~headless)
+  .command("serve", "Answer requests over HTTP, for programs to drive machines", ~serve)
+  .integer("port", None, "serve: the port to listen on, on this computer only", Just("8086"), false)
+  .string("images", None, "serve: the folder with the disk images", Just("."), false)
   .integer(
     "seconds",
     Just('n'),
@@ -106,9 +110,22 @@ foul headless(options: ParsedOptions) -> Integer do
       IO.printError(machine.registersText)
       let picture = options.value("picture", "")
       if !picture.empty?
-        BEAM.file.write_file(picture, Screen.png(machine.render(true)))
+        FS.File.writeBytes(picture, Screen.png(machine.render(true)))
       end
       0
+    end
+  end
+end
+
+foul serve(options: ParsedOptions) -> Integer do
+  let port = options.integerValue("port").or(8086)
+  let images = options.value("images", ".")
+  IO.printLine("http://127.0.0.1:${port}, with the images in ${images}")
+  match site(images).start(port) do
+    Ok(_)      => 0
+    Error(why) => do
+      IO.printError(why.message)
+      1
     end
   end
 end

@@ -5,6 +5,7 @@ package "kv86" do
   kex(">= 0.4.0-rc.6")
 
   tey("kv86-core", workspace: true)
+  tey("rodolfo", git: "https://github.com/kexhq/rodolfo", ref: "a236f2a8f618008ad86d97a7baf718ee61c50a25")
 
   command("vectors", run: "packages/core/script/vectors.kex", description: "Check the processor against SingleStepTests files")
   command("rom", run: "packages/core/script/rom.kex", description: "Run a ROM such as test386.asm in place of the BIOS")

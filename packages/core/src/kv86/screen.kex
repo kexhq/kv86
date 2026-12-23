@@ -274,9 +274,8 @@ private do
   end
 end
 
-# The image as the bytes of a PNG file, for Erlang to write: its zlib
-# does the packing.
-let png(image: Image) -> Any do
+# The image as a PNG file. Erlang's zlib does the packing.
+let png(image: Image) -> Binary do
   let size = image.width * 3
   # Every line starts with a byte for its filter: none.
   let lines = (0..image.height - 1).map do |row|

@@ -5,12 +5,11 @@
 using KV86.Cells
 using KV86.Word
 using KV86.Loops
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Cpu
 using KV86.Memory, only: [store]
 using KV86.Machine, only: [create]
 using KV86.Devices, only: [tick]
-using FS
 using OptionParser
 
 let CLI = OptionParser.define("rom", "Run a ROM image in place of the BIOS")
@@ -33,8 +32,8 @@ foul runRom(options: ParsedOptions) -> Integer do
       let m = create(4)
       numbered(rom.bytes) { |byte, i| m.store(8, 0x100000 - rom.count + i, byte) }
       let why = slices(m, options.integerValue("limit").or(20000))
-      let code = m.peek(KV86.Slot.DMA + 64)
-      IO.printError("${why}, code ${hex(code)}, ${m.peek(KV86.Slot.STEPS)} instructions")
+      let code = m.peek(Slot.DMA + 64)
+      IO.printError("${why}, code ${hex(code)}, ${m.peek(Slot.STEPS)} instructions")
       IO.printError(m.registersText)
       code == 0xFF then 0 else 1
     end
@@ -44,7 +43,7 @@ end
 foul slices(m: Machine, left: Integer) -> String do
   if left == 0
     "out of time"
-  elif any?(m.peek(KV86.Slot.ATTN), 4)
+  elif any?(m.peek(Slot.ATTN), 4)
     "halted"
   else
     match m.execute(4000) do
