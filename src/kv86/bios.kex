@@ -181,8 +181,7 @@ private do
     poke(m, Slot.CMOS + 0x10, 0x44) if floppies > 0
     poke(m, Slot.CMOS + 0x14, Bits.and(data(m, 16, 0x10), 0xFF))
     controllers(m)
-    let (_, (hour, minute, second)) = localTime
-    setData(m, 32, 0x6C, (hour * 3600 + minute * 60 + second) * 182065 / 10000)
+    setData(m, 32, 0x6C, Time.now.secondsSinceMidnight * 182065 / 10000)
     setMode(m, 3)
     let megabytes = peek(m, Slot.RAM_TOP) / 1048576
     say(
@@ -290,15 +289,9 @@ private do
     end
   end
 
-  # The date and the time of day where the user is.
-  foul localTime -> ((Integer, Integer, Integer), (Integer, Integer, Integer)) do
-    BEAM.calendar.local_time()
-  end
-
   let decimal(value: Integer) -> Integer = value / 10 * 16 + value % 10
 
   foul serveClock(m: Any) -> Void do
-    let ((year, month, day), (hour, minute, second)) = localTime
     match reg(m, 8, 4) do
       0 => do
         let ticks = data(m, 32, 0x6C)
@@ -309,13 +302,16 @@ private do
       end
       1 => setData(m, 32, 0x6C, Bits.or(Bits.shiftLeft(reg(m, 16, 1), 16), reg(m, 16, 2)))
       2 => do
-        setReg(m, 16, 1, Bits.or(Bits.shiftLeft(decimal(hour), 8), decimal(minute)))
-        setReg(m, 16, 2, Bits.shiftLeft(decimal(second), 8))
+        let time = Time.now
+        setReg(m, 16, 1, Bits.or(Bits.shiftLeft(decimal(time.hour), 8), decimal(time.minute)))
+        setReg(m, 16, 2, Bits.shiftLeft(decimal(time.second), 8))
         carryOut(m, false)
       end
       4 => do
-        setReg(m, 16, 1, Bits.or(Bits.shiftLeft(decimal(year / 100), 8), decimal(year % 100)))
-        setReg(m, 16, 2, Bits.or(Bits.shiftLeft(decimal(month), 8), decimal(day)))
+        let date = Date.today
+        let century = decimal(date.year / 100)
+        setReg(m, 16, 1, Bits.or(Bits.shiftLeft(century, 8), decimal(date.year % 100)))
+        setReg(m, 16, 2, Bits.or(Bits.shiftLeft(decimal(date.month), 8), decimal(date.day)))
         carryOut(m, false)
       end
       3, 5 => carryOut(m, false)
