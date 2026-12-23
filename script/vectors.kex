@@ -95,14 +95,14 @@ end
 let generalRows = [(2, 0), (3, 3), (4, 1), (5, 2), (6, 6), (7, 7), (8, 5), (9, 4)]
 let segments = [(10, 1), (11, 3), (12, 0), (13, 4), (14, 5), (15, 2)]
 
-foul set(m: Any, start: State) -> Void do
+foul set(m: Machine, start: State) -> Void do
   let values = start.registers
-  resetRegisters(m)
-  generalRows.each { |(from, index)| poke(m, Slot.REG + index, values.get(from).or(0)) }
-  segments.each { |(from, index)| setReal(m, index, Bits.and(values.get(from).or(0), 0xFFFF)) }
-  poke(m, Slot.EIP, values.get(16).or(0))
-  setEflags(m, values.get(17).or(0), 0x7FD5)
-  start.ram.each { |(at, value)| store(m, 8, at, value) }
+  m.resetRegisters
+  generalRows.each { |(from, index)| m.poke(Slot.REG + index, values.get(from).or(0)) }
+  segments.each { |(from, index)| m.setReal(index, Bits.and(values.get(from).or(0), 0xFFFF)) }
+  m.poke(Slot.EIP, values.get(16).or(0))
+  m.setEflags(values.get(17).or(0), 0x7FD5)
+  start.ram.each { |(at, value)| m.store(8, at, value) }
 end
 
 # The flags Intel leaves undefined after an instruction, by its mnemonic: OF
@@ -121,20 +121,20 @@ let undefinedFlags(name: String) -> Integer do
   end
 end
 
-foul finished(m: Any, limit: Integer) -> Void do
-  let origin = peek(m, Slot.EIP)
-  Cpu.step(m)
+foul finished(m: Machine, limit: Integer) -> Void do
+  let origin = m.peek(Slot.EIP)
+  m.step
   # The recorded processor went on to fetch the next instruction, which
   # faults beyond the end of the segment.
-  Cpu.step(m) if peek(m, Slot.EIP) > 0xFFFF
+  m.step if m.peek(Slot.EIP) > 0xFFFF
   # A long repeated instruction takes more than one go.
   # Or the target of a jump is an instruction itself.
-  finished(m, limit - 1) if limit > 0 && peek(m, Slot.EIP) == origin && peek(m, Slot.ECX) != 0
+  finished(m, limit - 1) if limit > 0 && m.peek(Slot.EIP) == origin && m.peek(Slot.ECX) != 0
 end
 
 # What differs from the recording, in words.
 foul differences(
-  m: Any, first: State, last: State, masks: Registers, flagsAt: Integer
+  m: Machine, first: State, last: State, masks: Registers, flagsAt: Integer
 ) -> [String] do
   let mask = { |index| masks.get(index).or(0xFFFFFFFF) }
   let wanted = { |index| last.registers.get(index).or(first.registers.get(index).or(0)) }
@@ -144,17 +144,17 @@ foul differences(
   end
   let names = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"]
   let inGeneral = generalRows.map { |(from, index)| check(
-    names.at(index).or(""), from, peek(m, Slot.REG + index), 0xFFFFFFFF
+    names.at(index).or(""), from, m.reg(32, index), 0xFFFFFFFF
   ) }.flatten
   let inSegments = segments.map { |(from, index)| check(
-    "segment ${index}", from, peek(m, Slot.SELECTOR + index), 0xFFFF
+    "segment ${index}", from, m.peek(Slot.SELECTOR + index), 0xFFFF
   ) }.flatten
-  let inFlags = check("flags", 17, eflags(m), 0x7FD5)
+  let inFlags = check("flags", 17, m.eflags, 0x7FD5)
   # The recording goes on through a HLT.
-  let halted = any?(peek(m, Slot.ATTN), 4) then 0 else 1
-  let inPointer = check("eip", 16, peek(m, Slot.EIP) + halted, 0xFFFF)
+  let halted = any?(m.peek(Slot.ATTN), 4) then 0 else 1
+  let inPointer = check("eip", 16, m.peek(Slot.EIP) + halted, 0xFFFF)
   let inRam = last.ram.map do |at, value|
-    let got = physRead(m, 8, at)
+    let got = m.physRead(8, at)
     # Flags pushed by an exception are as undefined as the flags.
     let bits = at == flagsAt || at == flagsAt + 1 then Bits.and(
       Bits.shiftRight(mask(17), (at - flagsAt) * 8), 0xFF
@@ -166,7 +166,7 @@ foul differences(
   [...inGeneral, ...inSegments, ...inFlags, ...inPointer, ...inRam]
 end
 
-foul test(m: Any, data: Any, fileMasks: Registers, show?: Bool) -> Bool? do
+foul test(m: Machine, data: Any, fileMasks: Registers, show?: Bool) -> Bool? do
   let parts = chunks(data, 4)
   let first = state(payload(parts, "INIT"))
   let last = state(payload(parts, "FINA"))
@@ -196,7 +196,7 @@ foul test(m: Any, data: Any, fileMasks: Registers, show?: Bool) -> Bool? do
   end
 end
 
-foul file(m: Any, path: String, show: Integer, limit: Integer) -> Tally do
+foul file(m: Machine, path: String, show: Integer, limit: Integer) -> Tally do
   let packed: Any = BEAM.erlang.element(2, BEAM.file.read_file(path))
   let data: Any = BEAM.zlib.gunzip(packed)
   let parts = chunks(data, 0)
@@ -229,9 +229,9 @@ main(args) do
   match CLI.parse(args) do
     Error(problem) => IO.printError("${problem}\n${CLI.help}")
     Ok(options)    => do
-      let m = BEAM.atomics.new(Slot.RAM + 0x400000 + 16, [(:signed, true)])
-      poke(m, Slot.RAM_TOP, 0x1000000)
-      poke(m, Slot.A20, 0xFFFFFFFF)
+      let m = Machine { cells: BEAM.atomics.new(Slot.RAM + 0x400000 + 16, [(:signed, true)]) }
+      m.poke(Slot.RAM_TOP, 0x1000000)
+      m.poke(Slot.A20, 0xFFFFFFFF)
       let show = options.integerValue("show").or(1)
       let limit = options.integerValue("limit").or(1000000)
       let paths = options.arguments.map { |path| filesOf(path) }.flatten

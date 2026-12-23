@@ -6,7 +6,7 @@ using KV86.Word
 using KV86.Slot
 using KV86.Screen
 
-compiled do
+private do
   let FRAME = 16                               # milliseconds from one picture to the next
   let IDLE  = 33                               # the same, on a screen that stays as it is
   let BLINK = 250                              # that the cursor is on, and off
@@ -19,26 +19,7 @@ compiled do
   let NEAREST    = 9728
   let QUADS      = 7
   let COLOUR_BIT = 16384
-end
 
-record Painter do
-  env     : Any                                # wx's, from the process that started it
-  canvas  : Any
-  context : Any
-  machine : Any
-  shown   : Image? = None                      # what is in the window
-  drawn   : Integer = 0                        # when that was
-end
-
-# The largest 4 by 3 rectangle in the middle: the shape of the monitor,
-# whatever the pixels of the mode are.
-let fitted(width: Integer, height: Integer) -> (Integer, Integer, Integer, Integer) do
-  let across = width.min(height * 4 / 3).max(1)
-  let up = (across * 3 / 4).max(1)
-  ((width - across) / 2, (height - up) / 2, across, up)
-end
-
-private do
   foul now -> Integer = Time.monotonicNanos / 1000000
 
   foul drawImage(painter: Painter, image: Image) -> Void do
@@ -48,23 +29,23 @@ private do
     let (left, bottom, across, up) = fitted((width * scale).round, (height * scale).round)
     BEAM.gl.viewport(left, bottom, across, up)
     BEAM.gl.clearColor(0.0, 0.0, 0.0, 1.0)
-    BEAM.gl.clear(KV86.Painter.COLOUR_BIT)
-    BEAM.gl.enable(KV86.Painter.TEXTURE)
+    BEAM.gl.clear(COLOUR_BIT)
+    BEAM.gl.enable(TEXTURE)
     BEAM.gl.pixelStorei(3317, 1)
-    BEAM.gl.texParameteri(KV86.Painter.TEXTURE, 10241, KV86.Painter.LINEAR)
-    BEAM.gl.texParameteri(KV86.Painter.TEXTURE, 10240, KV86.Painter.NEAREST)
+    BEAM.gl.texParameteri(TEXTURE, 10241, LINEAR)
+    BEAM.gl.texParameteri(TEXTURE, 10240, NEAREST)
     BEAM.gl.texImage2D(
-      KV86.Painter.TEXTURE,
+      TEXTURE,
       0,
-      KV86.Painter.RGB,
+      RGB,
       image.width,
       image.height,
       0,
-      KV86.Painter.RGB,
-      KV86.Painter.BYTES,
+      RGB,
+      BYTES,
       image.pixels
     )
-    BEAM.gl.begin(KV86.Painter.QUADS)
+    BEAM.gl.begin(QUADS)
     [
       (0.0, 1.0, -1.0, -1.0), (1.0, 1.0, 1.0, -1.0), (1.0, 0.0, 1.0, 1.0), (0.0, 0.0, -1.0, 1.0)
     ].each do |s, t, x, y|
@@ -77,6 +58,23 @@ private do
   end
 end
 
+record Painter do
+  env     : Any                                # wx's, from the process that started it
+  canvas  : Any
+  context : Any
+  machine : Machine
+  shown   : Image? = None                      # what is in the window
+  drawn   : Integer = 0                        # when that was
+end
+
+# The largest 4 by 3 rectangle in the middle: the shape of the monitor,
+# whatever the pixels of the mode are.
+let fitted(width: Integer, height: Integer) -> (Integer, Integer, Integer, Integer) do
+  let across = width.min(height * 4 / 3).max(1)
+  let up = (across * 3 / 4).max(1)
+  ((width - across) / 2, (height - up) / 2, across, up)
+end
+
 serving Painter do
   foul starting do
     BEAM.wx.set_env(@env)
@@ -87,14 +85,14 @@ serving Painter do
   # second in case the window was covered or resized.
   foul async slot paint do
     let begun = now
-    let image = Screen.render(@machine, begun.abs / KV86.Painter.BLINK % 2 == 0)
+    let image = @machine.render(begun.abs / BLINK % 2 == 0)
     let same? = @shown == Just(image)
     if !same? || begun - @drawn > 1000
       drawImage(this, image)
       new.shown = Just(image)
       new.drawn = begun
     end
-    let pause = begun - @drawn > 500 then KV86.Painter.IDLE else KV86.Painter.FRAME
+    let pause = begun - @drawn > 500 then IDLE else FRAME
     self.after((begun + pause - now).max(2)).paint
   end
 

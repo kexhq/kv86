@@ -55,13 +55,55 @@ private do
   end
 end
 
-# Puts +value+ in the adapter's register at +cell+, now or through the ROM.
-foul program(m: Any, cell: Integer, value: Integer) -> Void do
-  if virtual?(m)
-    keep([...pending, ...writesFor(cell, value)])
-  else
-    poke(m, cell, value)
-    poke(m, Slot.VGA_FLIP, 0) if cell == Slot.VGA_INDEX + 3
+make Machine do
+  # Puts +value+ in the adapter's register at +cell+, now or through the ROM.
+  foul program(cell: Integer, value: Integer) -> Void do
+    if this.virtual?
+      keep([...pending, ...writesFor(cell, value)])
+    else
+      this.poke(cell, value)
+      this.poke(Slot.VGA_FLIP, 0) if cell == Slot.VGA_INDEX + 3
+    end
+  end
+
+  # Gives the ROM its next step: its operands in registers, and what to do in
+  # the flags. Carry ends, zero reads, sign copies, parity fills, none writes.
+  foul nextStep -> Void do
+    match pending do
+      [] => this.poke(Slot.FLAGS, 1)
+      [step | rest] => do
+        keep(rest)
+        this.poke(Slot.FLAGS, this.ready(step))
+      end
+    end
+  end
+
+  private do
+    ready :> Step -> Integer
+    foul ready(Write(port, value)) do
+      this.setReg(16, 2, port)
+      this.setReg(8, 0, Bits.and(value, 0xFF))
+      0
+    end
+    foul ready(Read(port)) do
+      this.setReg(16, 2, port)
+      0x40
+    end
+    foul ready(Fill(segment, words, value)) do
+      this.setReal(0, segment)
+      this.setReg(16, 7, 0)
+      this.setReg(16, 1, words)
+      this.setReg(16, 0, value)
+      0x04
+    end
+    foul ready(Copy(segment, from, place, bytes)) do
+      this.setReal(3, segment)
+      this.setReal(0, 0xA000)
+      this.setReg(16, 6, from)
+      this.setReg(16, 7, place)
+      this.setReg(16, 1, bytes)
+      0x80
+    end
   end
 end
 
@@ -69,46 +111,3 @@ foul waiting? -> Bool = !pending.empty?
 
 # Leaves +steps+ to the ROM.
 foul leave(steps: [Step]) -> Void = keep([...pending, ...steps])
-
-# Gives the ROM its next step: its operands in registers, and what to do in
-# the flags. Carry ends, zero reads, sign copies, parity fills, none writes.
-foul nextStep(m: Any) -> Void do
-  match pending do
-    [] => poke(m, Slot.FLAGS, 1)
-    [step | rest] => do
-      keep(rest)
-      poke(m, Slot.FLAGS, ready(m, step))
-    end
-  end
-end
-
-private do
-  foul ready(m: Any, step: Step) -> Integer do
-    match step do
-      Write(port, value) => do
-        setReg(m, 16, 2, port)
-        setReg(m, 8, 0, Bits.and(value, 0xFF))
-        0
-      end
-      Read(port) => do
-        setReg(m, 16, 2, port)
-        0x40
-      end
-      Fill(segment, words, value) => do
-        setReal(m, 0, segment)
-        setReg(m, 16, 7, 0)
-        setReg(m, 16, 1, words)
-        setReg(m, 16, 0, value)
-        0x04
-      end
-      Copy(segment, from, place, bytes) => do
-        setReal(m, 3, segment)
-        setReal(m, 0, 0xA000)
-        setReg(m, 16, 6, from)
-        setReg(m, 16, 7, place)
-        setReg(m, 16, 1, bytes)
-        0x80
-      end
-    end
-  end
-end

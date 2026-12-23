@@ -6,25 +6,19 @@ let plainText -> String = "??1234567890-=\u{8}\tqwertyuiop[]\r?asdfghjkl;'`?\\zx
 let shiftText -> String = "??!@#$%^&*()_+\u{8}\tQWERTYUIOP{}\r?ASDFGHJKL:\"~?|ZXCVBNM<>??*? "
 
 # The bit of 0040:0017 that a key held down sets, or 0.
-let shiftOf(code: Integer, extended?: Bool) -> Integer do
-  match code do
-    0x2A => extended? then 0 else 2
-    0x36 => extended? then 0 else 1
-    0x1D => 4
-    0x38 => 8
-    _    => 0
-  end
-end
+shiftOf : Integer -> Bool -> Integer
+let shiftOf(0x2A, extended?) = extended? then 0 else 2
+let shiftOf(0x36, extended?) = extended? then 0 else 1
+let shiftOf(0x1D, _)         = 4
+let shiftOf(0x38, _)         = 8
+let shiftOf(_, _)            = 0
 
 # The bit of 0040:0017 that a lock key turns, or 0.
-let lockOf(code: Integer) -> Integer do
-  match code do
-    0x3A => 0x40
-    0x45 => 0x20
-    0x46 => 0x10
-    _    => 0
-  end
-end
+lockOf : Integer -> Integer
+let lockOf(0x3A) = 0x40
+let lockOf(0x45) = 0x20
+let lockOf(0x46) = 0x10
+let lockOf(_)    = 0
 
 # Scan code in the high byte, character in the low, or 0 for a key that types
 # nothing.
@@ -114,42 +108,12 @@ private do
       code * 256 + typed
     end
   end
-end
 
-# The scan codes that type +text+: each key down and up again, with shift
-# around the characters that need it.
-let scansFor(text: String) -> [Integer] do
-  text.chars.map do |character|
-    let wanted = character == '\n' then '\r' else character
-    match (position(plainText, wanted), position(shiftText, wanted)) do
-      (Just(code), _)    => [code, code + 0x80]
-      (None, Just(code)) => [0x2A, code, code + 0x80, 0xAA]
-      _                  => []
-    end
-  end.flatten
-end
-
-private do
   let position(keys: String, wanted: Char) -> Integer? do
     let coded = keys.chars.mapIndexed { |key, code| (key, code) }
     coded.find { |key, _| key == wanted }.map { |_, code| code }
   end
-end
 
-# The scan codes of the key that wxWidgets calls +code+, for going down or
-# coming up; none for a key a PC does not have. Keys that came with the 101
-# key keyboard are preceded by E0h.
-let scansOf(code: Integer, down?: Bool) -> [Integer] do
-  let release = down? then 0 else 0x80
-  let (extended?, scan) = keyFor(code)
-  if scan == 0
-    []
-  else
-    extended? then [0xE0, scan + release] else [scan + release]
-  end
-end
-
-private do
   let keyFor(code: Integer) -> (Bool, Integer) do
     match code do
       8        => (false, 0x0E)
@@ -199,5 +163,31 @@ private do
     else
       (false, 0)
     end
+  end
+end
+
+# The scan codes that type +text+: each key down and up again, with shift
+# around the characters that need it.
+let scansFor(text: String) -> [Integer] do
+  text.chars.map do |character|
+    let wanted = character == '\n' then '\r' else character
+    match (position(plainText, wanted), position(shiftText, wanted)) do
+      (Just(code), _)    => [code, code + 0x80]
+      (None, Just(code)) => [0x2A, code, code + 0x80, 0xAA]
+      _                  => []
+    end
+  end.flatten
+end
+
+# The scan codes of the key that wxWidgets calls +code+, for going down or
+# coming up; none for a key a PC does not have. Keys that came with the 101
+# key keyboard are preceded by E0h.
+let scansOf(code: Integer, down?: Bool) -> [Integer] do
+  let release = down? then 0 else 0x80
+  let (extended?, scan) = keyFor(code)
+  if scan == 0
+    []
+  else
+    extended? then [0xE0, scan + release] else [scan + release]
   end
 end

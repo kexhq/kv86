@@ -9,18 +9,18 @@ using KV86.Segments, only: [setReal]
 using KV86.Screen, only: [text]
 
 # A machine about to run +code+ at 0000:7C00.
-foul loaded(code: [Integer]) -> Any do
+foul loaded(code: [Integer]) -> Machine do
   let m = create(2)
-  numbered(code) { |byte, i| store(m, 8, 0x7C00 + i, byte) }
-  [0, 1, 2, 3].each { |segment| setReal(m, segment, 0) }
-  poke(m, Slot.ESP, 0x7000)
-  poke(m, Slot.EIP, 0x7C00)
+  numbered(code) { |byte, i| m.store(8, 0x7C00 + i, byte) }
+  [0, 1, 2, 3].each { |segment| m.setReal(segment, 0) }
+  m.poke(Slot.ESP, 0x7000)
+  m.poke(Slot.EIP, 0x7C00)
   m
 end
 
-foul halted(code: [Integer]) -> Any do
+foul halted(code: [Integer]) -> Machine do
   let m = loaded(code)
-  KV86.Cpu.run(m, 1000)
+  m.execute(1000)
   m
 end
 
@@ -28,21 +28,21 @@ describe("the processor") do
   it("adds, and sets the flags") do
     # mov al, 7Fh; add al, 1; hlt
     let m = halted([0xB0, 0x7F, 0x04, 0x01, 0xF4])
-    assert(Bits.and(peek(m, Slot.EAX), 0xFF) == 0x80)
+    assert(Bits.and(m.peek(Slot.EAX), 0xFF) == 0x80)
     # Overflow, sign and auxiliary carry, but no carry.
-    assert(Bits.and(peek(m, Slot.FLAGS), 0x8D5) == 0x890)
+    assert(Bits.and(m.peek(Slot.FLAGS), 0x8D5) == 0x890)
   end
 
   it("loops") do
     # xor ax, ax; mov cx, 10; add ax, cx; loop -4; hlt
     let m = halted([0x31, 0xC0, 0xB9, 10, 0, 0x01, 0xC8, 0xE2, 0xFC, 0xF4])
-    assert(peek(m, Slot.EAX) == 55)
+    assert(m.peek(Slot.EAX) == 55)
   end
 
   it("sees code that changes itself") do
     # mov cx, 2; mov al, 1; mov byte [7C04], 5; loop to the mov al; hlt
     let m = halted([0xB9, 2, 0, 0xB0, 1, 0xC6, 0x06, 0x04, 0x7C, 5, 0xE2, 0xF7, 0xF4])
-    assert(Bits.and(peek(m, Slot.EAX), 0xFF) == 5)
+    assert(Bits.and(m.peek(Slot.EAX), 0xFF) == 5)
   end
 
   it("copies video memory through the latch a byte at a time") do
@@ -52,31 +52,31 @@ describe("the processor") do
       0xB8, 0x00, 0xA0, 0x8E, 0xD8, 0x8E, 0xC0, 0x31, 0xF6, 0xBF, 0x00, 0x01,
       0xB9, 0x08, 0x00, 0xF3, 0xA4, 0xF4
     ])
-    setMode(m, 0x12)
-    poke(m, Slot.VGA_GC + 5, 1)
-    (0..7).each { |i| poke(m, Slot.VRAM + i, 0x01020304 * (i + 1)) }
-    KV86.Cpu.run(m, 1000)
-    assert((0..7).all? { |i| peek(m, Slot.VRAM + 0x100 + i) == 0x01020304 * (i + 1) })
+    m.setMode(0x12)
+    m.poke(Slot.VGA_GC + 5, 1)
+    (0..7).each { |i| m.poke(Slot.VRAM + i, 0x01020304 * (i + 1)) }
+    m.execute(1000)
+    assert((0..7).all? { |i| m.peek(Slot.VRAM + 0x100 + i) == 0x01020304 * (i + 1) })
   end
 
   it("enters the handler of a division by zero") do
     # Vector 0 is 0000:0600, where there is a HLT.
     let m = loaded([0x31, 0xC9, 0xF7, 0xF1])
-    store(m, 32, 0, 0x600)
-    store(m, 8, 0x600, 0xF4)
-    KV86.Cpu.run(m, 10)
-    KV86.Cpu.run(m, 10)
-    assert(peek(m, Slot.EIP) == 0x601)
+    m.store(32, 0, 0x600)
+    m.store(8, 0x600, 0xF4)
+    m.execute(10)
+    m.execute(10)
+    assert(m.peek(Slot.EIP) == 0x601)
     # The return address is the DIV itself.
-    assert(physRead(m, 8, 0x6FFA) == 0x02)
+    assert(m.physRead(8, 0x6FFA) == 0x02)
   end
 end
 
 describe("the BIOS") do
   it("says there is nothing to start") do
     let m = create(2)
-    KV86.Cpu.run(m, 100)
-    assert(text(m).contains?("2 MB, 0 floppy, 0 hard disk"))
-    assert(text(m).contains?("No bootable disk."))
+    m.execute(100)
+    assert(m.text.contains?("2 MB, 0 floppy, 0 hard disk"))
+    assert(m.text.contains?("No bootable disk."))
   end
 end
