@@ -87,6 +87,13 @@ private do
   end
 end
 
+# Whether the screen has room for a window of twice 640 by 480.
+foul roomy? -> Bool do
+  let area: (Integer, Integer, Integer, Integer) = BEAM.wxDisplay.getClientArea(BEAM.wxDisplay.new())
+  let (_, _, width, height) = area
+  width >= 1280 && height >= 1000
+end
+
 foul hostKey -> String do
   System.macOS? then "Right Command or Right Control" else "Right Control"
 end
@@ -94,7 +101,8 @@ end
 # Opens a window on +machine+.
 foul open(machine: Machine) -> Server<Window> do
   let wx = BEAM.wx.new()
-  let frame = BEAM.wxFrame.new(wx, -1, freeTitle, [(:size, (960, 740))])
+  let frame = BEAM.wxFrame.new(wx, -1, freeTitle, [])
+  BEAM.wxWindow.setClientSize(frame, roomy? then (1280, 960) else (640, 480))
   # Colours of red, green and blue, and two buffers.
   let canvas = BEAM.wxGLCanvas.new(frame, [(:attribList, [1, 4, 0]), (:style, 262144)])
   BEAM.wxFrame.show(frame)
