@@ -190,6 +190,14 @@ says how fast Kex runs the emulator, so it is also a benchmark of Kex:
 | `draw` | Pixels through the VGA latches |
 | `render` | Turning the screen into a picture |
 
+`bench.kex` holds the programs assembled, in hexadecimal. After changing one,
+assemble it with [Yasm](https://yasm.tortall.net) and put the result there:
+
+```sh
+yasm -f bin -o /tmp/sieve.bin packages/core/bench/sieve.asm
+xxd -p /tmp/sieve.bin | tr -d '\n'
+```
+
 A workload executes the same 386 instructions every time. The time varies, by
 a third on a busy computer; `--runs 5` shows the fastest of five. Reductions
 (about one for each function call) stay the same to within 0.1%, but say little
