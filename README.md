@@ -1,7 +1,7 @@
 # kv86
 
-A 386 PC written in Kex: processor, chipset, VGA, BIOS, disks, keyboard and
-mouse. It starts from your own disk images, in a window or without one.
+A i386 PC emulator written in Kex: processor, chipset, VGA, BIOS, disks, keyboard and
+mouse.
 
 ![An MS-DOS 6.22 prompt in a window on Windows 3.11](screenshots/windows.png)
 
