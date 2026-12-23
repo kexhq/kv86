@@ -299,7 +299,7 @@ compiled do
 
   label("title")
     line(1, 25, HONEY, "kv86 BIOS v0.1")
-    line(2, 25, GREY, "Copyright (C) 1994 kexhq")
+    line(2, 25, GREY, "Copyright (C) 1994 Akos Kovacs")
     line(4, 25, WHITE, "Pragmatically functional.")
     line(5, 25, GREY, "https://kex.run")
     line(8, 2, GREY, "Main Processor  : ")
