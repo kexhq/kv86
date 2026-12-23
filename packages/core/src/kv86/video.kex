@@ -58,9 +58,7 @@ make Machine do
       elif Bits.and(this.peek(Slot.VGA_SEQ + 4), 4) == 0
         # Odd and even addresses go to odd and even planes: text modes.
         let sides = Bits.and(offset, 1) == 0 then 5 else 10
-        this.putPlanes(
-          Bits.and(offset, 0xFFFE), value * 0x01010101, planesOf(Bits.and(enabled, sides))
-        )
+        this.putPlanes(Bits.and(offset, 0xFFFE), value * 0x01010101, planesOf(Bits.and(enabled, sides)))
       else
         this.putPlanes(Bits.and(offset, 0xFFFF), this.planar(value), planesOf(enabled))
       end
@@ -163,9 +161,7 @@ make Machine do
 
     foul rotatedByte(value: Integer) -> Integer do
       let by = Bits.and(this.peek(Slot.VGA_GC + 3), 7)
-      by == 0 then value else Bits.and(
-        Bits.or(Bits.shiftRight(value, by), Bits.shiftLeft(value, 8 - by)), 0xFF
-      )
+      by == 0 then value else Bits.and(Bits.or(Bits.shiftRight(value, by), Bits.shiftLeft(value, 8 - by)), 0xFF)
     end
 
     foul combine(data: Integer, latch: Integer) -> Integer do

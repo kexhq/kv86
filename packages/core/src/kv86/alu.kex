@@ -201,9 +201,7 @@ make Machine do
   private do
     foul rotateLeft(width: Integer, a: Integer, count: Integer) -> Integer do
       let by = count % width
-      let result = Bits.and(
-        Bits.or(Bits.shiftLeft(a, by), Bits.shiftRight(a, width - by)), ones(width)
-      )
+      let result = Bits.and(Bits.or(Bits.shiftLeft(a, by), Bits.shiftRight(a, width - by)), ones(width))
       let out = Bits.and(result, 1)
       this.rotated(out, Bits.xor(out, bit(result, width - 1)))
       result
@@ -211,9 +209,7 @@ make Machine do
 
     foul rotateRight(width: Integer, a: Integer, count: Integer) -> Integer do
       let by = count % width
-      let result = Bits.and(
-        Bits.or(Bits.shiftRight(a, by), Bits.shiftLeft(a, width - by)), ones(width)
-      )
+      let result = Bits.and(Bits.or(Bits.shiftRight(a, by), Bits.shiftLeft(a, width - by)), ones(width))
       this.rotated(bit(result, width - 1), Bits.xor(bit(result, width - 1), bit(result, width - 2)))
       result
     end
@@ -272,9 +268,7 @@ make Machine do
     end
 
     foul shifted(width: Integer, result: Integer, out: Integer, over: Integer) -> Void do
-      this.poke(
-        Slot.FLAGS, Bits.or(resultFlags(width, result), Bits.or(out, Bits.shiftLeft(over, 11)))
-      )
+      this.poke(Slot.FLAGS, Bits.or(resultFlags(width, result), Bits.or(out, Bits.shiftLeft(over, 11))))
     end
   end
 end

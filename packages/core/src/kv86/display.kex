@@ -226,12 +226,8 @@ private do
 
   let vgaColours -> [Integer] do
     let sixteen = [0, 1, 2, 3, 4, 5, 20, 7, 56, 57, 58, 59, 60, 61, 62, 63].map { |i| egaColour(i) }
-    let greys = [
-      0, 5, 8, 11, 14, 17, 20, 24, 28, 32, 36, 40, 45, 50, 56, 63
-    ].map { |level| grey(level) }
-    let ramps = [
-      (0, 63), (31, 63), (45, 63), (0, 28), (14, 28), (20, 28), (0, 16), (8, 16), (11, 16)
-    ]
+    let greys = [0, 5, 8, 11, 14, 17, 20, 24, 28, 32, 36, 40, 45, 50, 56, 63].map { |level| grey(level) }
+    let ramps = [(0, 63), (31, 63), (45, 63), (0, 28), (14, 28), (20, 28), (0, 16), (8, 16), (11, 16)]
     [...sixteen, ...greys, ...ramps.map { |(low, high)| hues(low, high) }.flatten]
   end
 end
@@ -358,9 +354,7 @@ make Machine do
       end
       0x08 => do
         let (row, column) = this.cursor(bh)
-        this.setReg(
-          16, 0, this.textMode? then this.rd16(this.user, this.cellAt(bh, row, column)) else 0x0720
-        )
+        this.setReg(16, 0, this.textMode? then this.rd16(this.user, this.cellAt(bh, row, column)) else 0x0720)
       end
       0x09, 0x0A => do
         let (row, column) = this.cursor(bh)
@@ -443,9 +437,7 @@ make Machine do
     end
 
     # Has the ROM copy glyphs to plane 2, opened for that and closed again.
-    foul copyGlyphs(
-      segment: Integer, from: Integer, count: Integer, first: Integer, height: Integer
-    ) -> Void do
+    foul copyGlyphs(segment: Integer, from: Integer, count: Integer, first: Integer, height: Integer) -> Void do
       this.program(Slot.VGA_SEQ + 2, 4)
       this.program(Slot.VGA_SEQ + 4, 6)
       this.program(Slot.VGA_GC + 5, 0)
@@ -490,9 +482,7 @@ make Machine do
     end
 
     # Writes a character; +colour+ -1 keeps the attribute that is there.
-    foul put(
-      page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer
-    ) -> Void do
+    foul put(page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer) -> Void do
       if this.textMode?
         let at = this.cellAt(page, row, column)
         this.wr(this.user, 8, at, character)
@@ -503,9 +493,7 @@ make Machine do
     end
 
     # Draws a character in a graphics mode.
-    foul draw(
-      page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer
-    ) -> Void do
+    foul draw(page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer) -> Void do
       let height = this.data(8, 0x85)
       let glyph = GLYPHS.drop(character * 8).take(8)
       let number = this.data(8, 0x49)
@@ -527,14 +515,7 @@ make Machine do
     end
 
     # Moves lines of a window up, or down for a negative count; 0 clears it.
-    foul scroll(
-      lines: Integer,
-      colour: Integer,
-      top: Integer,
-      left: Integer,
-      bottom: Integer,
-      right: Integer
-    ) -> Void do
+    foul scroll(lines: Integer, colour: Integer, top: Integer, left: Integer, bottom: Integer, right: Integer) -> Void do
       let last = bottom.min(this.data(8, 0x84))
       let edge = right.min(this.data(16, 0x4A) - 1)
       let height = last - top + 1
@@ -621,9 +602,7 @@ make Machine do
       let modes = this.reg(16, 7) + 0x22
       let segment = this.peek(Slot.SELECTOR)
       # "VESA", version 1.2, the maker's name, abilities, the modes, 64K blocks.
-      this.writeWords(at, [
-        0x4556, 0x4153, 0x0102, modes + 4, segment, 0, 0, modes, segment, 4
-      ])
+      this.writeWords(at, [0x4556, 0x4153, 0x0102, modes + 4, segment, 0, 0, modes, segment, 4])
       # The list of modes, and an empty name after it.
       this.writeWords(at + 0x22, [0x102, 0xFFFF, 0])
     end
@@ -710,9 +689,7 @@ make Machine do
               Bits.shiftLeft(this.rd8(u, from), 16),
               Bits.or(Bits.shiftLeft(this.rd8(u, from + 1), 8), this.rd8(u, from + 2))
             )
-            this.program(
-              Slot.VGA_DAC + Bits.and(this.reg(16, 3) + i, 0xFF), Bits.and(colour, 0x3F3F3F)
-            )
+            this.program(Slot.VGA_DAC + Bits.and(this.reg(16, 3) + i, 0xFF), Bits.and(colour, 0x3F3F3F))
           end
         end
         0x15 => do
@@ -773,9 +750,7 @@ make Machine do
       this.program(Slot.VGA_CRTC + 11, height - 1)
     end
 
-    foul writeString(
-      al: Integer, bl: Integer, count: Integer, row: Integer, column: Integer
-    ) -> Void do
+    foul writeString(al: Integer, bl: Integer, count: Integer, row: Integer, column: Integer) -> Void do
       let page = this.data(8, 0x62)
       let (oldRow, oldColumn) = this.cursor(page)
       let from = low32(this.peek(Slot.BASE) + this.reg(16, 5))

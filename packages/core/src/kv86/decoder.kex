@@ -534,9 +534,7 @@ private do
     end
   end
 
-  foul shifting(
-    code: Code, opcode: Integer, where: Operand, past: Integer, count: Machine -> Integer
-  ) -> Step do
+  foul shifting(code: Code, opcode: Integer, where: Operand, past: Integer, count: Machine -> Integer) -> Step do
     let w = widthOf(code, opcode)
     let operation = where.field
     plain(past, changing(code, where, w) { |m, old| m.shift(operation, w, old, count(m)) })

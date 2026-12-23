@@ -13,9 +13,7 @@ using KV86.Devices, only: [tick]
 using OptionParser
 
 let CLI = OptionParser.define("rom", "Run a ROM image in place of the BIOS")
-  .integer(
-    "limit", Just('n'), "Stop after this many slices of 4000 instructions", Just("20000"), false
-  )
+  .integer("limit", Just('n'), "Stop after this many slices of 4000 instructions", Just("20000"), false)
 
 main(args) do
   match CLI.parse(args) do

@@ -128,9 +128,7 @@ foul finished(m: Machine, limit: Integer) -> Void do
 end
 
 # What differs from the recording, in words.
-foul differences(
-  m: Machine, first: State, last: State, masks: Registers, flagsAt: Integer
-) -> [String] do
+foul differences(m: Machine, first: State, last: State, masks: Registers, flagsAt: Integer) -> [String] do
   let mask = { |index| masks.get(index).or(0xFFFFFFFF) }
   let wanted = { |index| last.registers.get(index).or(first.registers.get(index).or(0)) }
   let check = do |name, index, got, bits|
@@ -164,13 +162,9 @@ foul test(m: Machine, data: Any, fileMasks: Registers, show?: Bool) -> Bool? do
   let first = state(payload(parts, "INIT"))
   let last = state(payload(parts, "FINA"))
   let own = registers(payload(chunks(payload(parts, "FINA"), 0), "RM32"))
-  let name: String = BEAM.erlang.binary_part(
-    payload(parts, "NAME"), 4, size(payload(parts, "NAME")) - 4
-  )
+  let name: String = BEAM.erlang.binary_part(payload(parts, "NAME"), 4, size(payload(parts, "NAME")) - 4)
   let given = own.empty? then fileMasks else own
-  let masks = given.put(
-    17, Bits.and(given.get(17).or(0xFFFFFFFF), Bits.xor(undefinedFlags(name), 0xFFFFFFFF))
-  )
+  let masks = given.put(17, Bits.and(given.get(17).or(0xFFFFFFFF), Bits.xor(undefinedFlags(name), 0xFFFFFFFF)))
   let addresses = [...first.ram, ...last.ram]
   # Nothing answers at most ports of the recorded machine.
   let input? = name.contains?("in ") || name.contains?("ins")

@@ -110,9 +110,7 @@ make Machine do
     end
 
     # +fit+ elements that cannot fault. Answers how many were done.
-    foul stretch(
-      work: Work, from: Integer, dest: Integer, fit: Integer, latched?: Bool
-    ) -> Integer do
+    foul stretch(work: Work, from: Integer, dest: Integer, fit: Integer, latched?: Bool) -> Integer do
       let width = work.width
       let size = width / 8
       match work.opcode do
@@ -148,37 +146,21 @@ make Machine do
       end
     end
 
-    foul copy(
-      user: Integer,
-      width: Integer,
-      size: Integer,
-      from: Integer,
-      dest: Integer,
-      left: Integer
-    ) -> Void do
+    foul copy(user: Integer, width: Integer, size: Integer, from: Integer, dest: Integer, left: Integer) -> Void do
       if left > 0
         this.wr(user, width, dest, this.rd(user, width, from))
         this.copy(user, width, size, from + size, dest + size, left - 1)
       end
     end
 
-    foul fill(
-      user: Integer,
-      width: Integer,
-      size: Integer,
-      dest: Integer,
-      left: Integer,
-      value: Integer
-    ) -> Void do
+    foul fill(user: Integer, width: Integer, size: Integer, dest: Integer, left: Integer, value: Integer) -> Void do
       if left > 0
         this.wr(user, width, dest, value)
         this.fill(user, width, size, dest + size, left - 1, value)
       end
     end
 
-    foul compare(
-      work: Work, from: Integer, dest: Integer, left: Integer, done: Integer
-    ) -> Integer do
+    foul compare(work: Work, from: Integer, dest: Integer, left: Integer, done: Integer) -> Integer do
       let width = work.width
       let a = this.rd(work.user, width, from)
       let b = this.rd(work.user, width, dest)

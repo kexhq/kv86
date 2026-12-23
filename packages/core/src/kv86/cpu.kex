@@ -61,9 +61,7 @@ make Machine do
     let general = names.mapIndexed { |name, i| "${name}=${hex(this.peek(1 + i))}" }
     let segments = ["es", "cs", "ss", "ds", "fs", "gs"]
       .mapIndexed { |name, i| "${name}=${hex(this.peek(Slot.SELECTOR + i))}" }
-    let rest = ["fl=${hex(this.eflags)}", "cr0=${hex(this.peek(Slot.CR0))}", "cpl=${this.peek(
-      Slot.CPL
-    )}"]
+    let rest = ["fl=${hex(this.eflags)}", "cr0=${hex(this.peek(Slot.CR0))}", "cpl=${this.peek(Slot.CPL)}"]
     [...general, ...segments, ...rest].join(" ")
   end
 
@@ -154,9 +152,7 @@ make Machine do
     end
 
     # Decodes up to +most+ instructions from +offset+ bytes after +at+.
-    foul gathered(
-      at: Integer, mode: Integer, room: Integer, offset: Integer, most: Integer
-    ) -> (Steps, Integer, Integer) do
+    foul gathered(at: Integer, mode: Integer, room: Integer, offset: Integer, most: Integer) -> (Steps, Integer, Integer) do
       let edge = 4096 - Bits.and(at, 4095)
       # Only a block's first instruction may turn out not to be all there.
       if most == 0 || (offset > 0 && (offset + 15 > edge || (offset + 15 > room && room > 0)))

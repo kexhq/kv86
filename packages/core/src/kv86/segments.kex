@@ -82,9 +82,7 @@ make Machine do
   # ---------------------------------------------------------------------------
 
   # Loads a segment register's hidden part, and the packed forms made from it.
-  foul setSegment(
-    segment: Integer, selector: Integer, base: Integer, limit: Integer, access: Integer
-  ) -> Void do
+  foul setSegment(segment: Integer, selector: Integer, base: Integer, limit: Integer, access: Integer) -> Void do
     this.poke(Slot.SELECTOR + segment, selector)
     this.poke(Slot.BASE + segment, base)
     this.poke(Slot.LIMIT + segment, limit)
@@ -93,12 +91,8 @@ make Machine do
     let down? = data? && any?(access, 4)
     let usable? = Bits.and(access, 0x90) == 0x90
     let whole = Bits.or(Bits.shiftLeft(packedLimit(limit), 32), base)
-    this.poke(
-      Slot.READ + segment, usable? && !down? && (data? || any?(access, 2)) then whole else base
-    )
-    this.poke(
-      Slot.WRITE + segment, usable? && !down? && data? && any?(access, 2) then whole else base
-    )
+    this.poke(Slot.READ + segment, usable? && !down? && (data? || any?(access, 2)) then whole else base)
+    this.poke(Slot.WRITE + segment, usable? && !down? && data? && any?(access, 2) then whole else base)
     this.poke(Slot.EXEC, whole) if segment == CS
     this.refreshMode if segment == CS || segment == SS
   end
@@ -382,9 +376,7 @@ make Machine do
     end
 
     # A jump or call to a gate or a task segment.
-    foul throughSystem(
-      selector: Integer, found: Descriptor, following: Integer, call?: Bool
-    ) -> Void do
+    foul throughSystem(selector: Integer, found: Descriptor, following: Integer, call?: Bool) -> Void do
       let access = found.access
       let asked = Bits.and(selector, 3).max(this.peek(Slot.CPL))
       fault(13, errorCode(selector)) if level(access) < asked
@@ -404,9 +396,7 @@ make Machine do
       end
     end
 
-    foul throughGate(
-      width: Integer, selector: Integer, gate: Descriptor, following: Integer, call?: Bool
-    ) -> Void do
+    foul throughGate(width: Integer, selector: Integer, gate: Descriptor, following: Integer, call?: Bool) -> Void do
       fault(11, errorCode(selector)) if !present?(gate.access)
       let target = Bits.shiftRight(gate.low, 16)
       let upper = width == 32 then Bits.and(gate.high, 0xFFFF0000) else 0
@@ -457,9 +447,7 @@ make Machine do
 
     # The rest of a far return or IRET in protected mode. The return address
     # took +used+ bytes of the stack.
-    foul returnTo(
-      width: Integer, selector: Integer, offset: Integer, used: Integer, extra: Integer
-    ) -> Void do
+    foul returnTo(width: Integer, selector: Integer, offset: Integer, used: Integer, extra: Integer) -> Void do
       let cpl = this.peek(Slot.CPL)
       let ring = Bits.and(selector, 3)
       fault(13, 0) if Bits.and(selector, 0xFFFC) == 0
@@ -514,9 +502,7 @@ make Machine do
       end
     end
 
-    foul protectedInterrupt(
-      vector: Integer, code: Integer, software?: Bool, following: Integer
-    ) -> Void do
+    foul protectedInterrupt(vector: Integer, code: Integer, software?: Bool, following: Integer) -> Void do
       let external = software? then 0 else 1
       let wrong = vector * 8 + 2 + external
       fault(13, wrong) if vector * 8 + 7 > this.peek(Slot.IDT_LIMIT)
@@ -604,9 +590,7 @@ make Machine do
 
     # Leaves the running task for another. +how+ is 0 for a jump, 1 for a call
     # or an interrupt, which nest, and 2 for the IRET that comes back.
-    foul switchTask(
-      selector: Integer, found: Descriptor, how: Integer, following: Integer
-    ) -> Void do
+    foul switchTask(selector: Integer, found: Descriptor, how: Integer, following: Integer) -> Void do
       let busy? = any?(found.access, 2)
       fault(how == 2 then 10 else 13, errorCode(selector)) if busy? != (how == 2)
       let wide? = any?(found.access, 8)

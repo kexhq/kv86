@@ -77,9 +77,7 @@ private do
     end
   end
 
-  let character(
-    code: Integer, shifts: Integer, shift?: Bool, control?: Bool, alt?: Bool
-  ) -> Integer do
+  let character(code: Integer, shifts: Integer, shift?: Bool, control?: Bool, alt?: Bool) -> Integer do
     let plain = plainText.at(code).or('?').codepoint
     let letter? = plain >= 97 && plain <= 122
     let upper? = letter? && KV86.Word.any?(shifts, 0x40) then !shift? else shift?

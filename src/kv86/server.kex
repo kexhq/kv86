@@ -87,9 +87,7 @@ private do
     end
   end
 
-  let integerIn(
-    body: Map<String, JSON.Value>, name: String, otherwise: Integer
-  ) -> Integer or! Refusal do
+  let integerIn(body: Map<String, JSON.Value>, name: String, otherwise: Integer) -> Integer or! Refusal do
     match body.get(name) do
       Just(number: Integer) => Ok(number)
       None                  => Ok(otherwise)

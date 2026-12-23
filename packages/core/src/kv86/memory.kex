@@ -39,9 +39,7 @@ make Machine do
     let page = this.peek(Bits.shiftRight(at, 12) + user + Slot.TLB_READ)
     if page != 0
       Bits.and(
-        Bits.shiftRight(
-          this.peek(page + Bits.shiftRight(Bits.and(at, 4095), 2)), Bits.and(at, 3) * 8
-        ),
+        Bits.shiftRight(this.peek(page + Bits.shiftRight(Bits.and(at, 4095), 2)), Bits.and(at, 3) * 8),
         0xFF
       )
     else
@@ -53,9 +51,7 @@ make Machine do
     let page = this.peek(Bits.shiftRight(at, 12) + user + Slot.TLB_READ)
     if page != 0 && Bits.and(at, 3) != 3
       Bits.and(
-        Bits.shiftRight(
-          this.peek(page + Bits.shiftRight(Bits.and(at, 4095), 2)), Bits.and(at, 3) * 8
-        ),
+        Bits.shiftRight(this.peek(page + Bits.shiftRight(Bits.and(at, 4095), 2)), Bits.and(at, 3) * 8),
         0xFFFF
       )
     else
@@ -151,9 +147,7 @@ make Machine do
         Bits.and(Bits.shiftRight(this.peek(cell), shift), ones(width))
       else
         Bits.and(
-          Bits.or(
-            Bits.shiftRight(this.peek(cell), shift), Bits.shiftLeft(this.peek(cell + 1), 32 - shift)
-          ),
+          Bits.or(Bits.shiftRight(this.peek(cell), shift), Bits.shiftLeft(this.peek(cell + 1), 32 - shift)),
           ones(width)
         )
       end
@@ -192,9 +186,7 @@ make Machine do
       let over = 32 - shift
       this.poke(
         cell + 1,
-        merge(
-          this.peek(cell + 1), Bits.shiftRight(ones(width), over), Bits.shiftRight(value, over), 0
-        )
+        merge(this.peek(cell + 1), Bits.shiftRight(ones(width), over), Bits.shiftRight(value, over), 0)
       )
     end
   end

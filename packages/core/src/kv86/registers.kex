@@ -65,9 +65,7 @@ make Machine do
     let size = width / 8
     let mask = any?(mode, 2) then 0xFFFFFFFF else 0xFFFF
     let top = Bits.and(old - size, mask)
-    this.wr(
-      Bits.shiftLeft(Bits.and(mode, 4), 19), width, this.linear(Slot.WRITE + 2, top, size), value
-    )
+    this.wr(Bits.shiftLeft(Bits.and(mode, 4), 19), width, this.linear(Slot.WRITE + 2, top, size), value)
     this.poke(Slot.ESP, Bits.or(Bits.and(old, Bits.xor(mask, 0xFFFFFFFF)), top))
   end
 
@@ -82,9 +80,7 @@ make Machine do
     let mode = this.peek(Slot.MODE)
     let at = this.peek(Slot.ESP) + offset
     let from = any?(mode, 2) then low32(at) else Bits.and(at, 0xFFFF)
-    this.rd(
-      Bits.shiftLeft(Bits.and(mode, 4), 19), width, this.linear(Slot.READ + 2, from, width / 8)
-    )
+    this.rd(Bits.shiftLeft(Bits.and(mode, 4), 19), width, this.linear(Slot.READ + 2, from, width / 8))
   end
 
   # Drops +bytes+ from the stack.
@@ -109,9 +105,7 @@ make Machine do
 
     foul setReg8(index: Integer, value: Integer) -> Void do
       if index < 4
-        this.poke(
-          Slot.REG + index, Bits.or(Bits.and(this.peek(Slot.REG + index), 0xFFFFFF00), value)
-        )
+        this.poke(Slot.REG + index, Bits.or(Bits.and(this.peek(Slot.REG + index), 0xFFFFFF00), value))
       else
         let cell = Slot.REG + index - 4
         this.poke(cell, Bits.or(Bits.and(this.peek(cell), 0xFFFF00FF), Bits.shiftLeft(value, 8)))

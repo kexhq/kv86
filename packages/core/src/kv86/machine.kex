@@ -131,9 +131,7 @@ make Machine do
           this.sendKey(event)
         else
           let across = Bits.and(Bits.shiftRight(event, 10), 1023) - 256
-          this.moveMouse(
-            across, Bits.and(event, 1023) - 256, Bits.and(Bits.shiftRight(event, 20), 7)
-          )
+          this.moveMouse(across, Bits.and(event, 1023) - 256, Bits.and(Bits.shiftRight(event, 20), 7))
         end
         this.poke(Slot.INPUT_HEAD, Bits.and(head + 1, 511))
         this.takeInput
