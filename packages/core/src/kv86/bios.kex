@@ -2,9 +2,9 @@
 #
 # Every interrupt vector points at a stub in the ROM. Where it needs a
 # service it runs the bytes 0F 3F n, which no 386 has and the decoder takes
-# as a call to +serve+, only inside the ROM. The stubs do what must be seen
-# to happen by whoever watches the ports, such as the end of an interrupt, in
-# real instructions.
+# as a call to +serve+, only inside the ROM. The stubs, in
+# KV86.Rom, do what must be seen to happen by whoever watches the ports, such
+# as the end of an interrupt, in real instructions.
 module KV86.Bios
 
 using KV86.Cells
@@ -20,6 +20,7 @@ using KV86.Display
 using KV86.Font
 using KV86.Disk
 using KV86.Keys
+using KV86.Rom
 
 let STUBS      = 0x8000                         # 16 bytes for each vector
 # Where things are in the segment F000; each must end before the next.
@@ -41,7 +42,7 @@ make Machine do
   foul installBios -> Void do
     repeat(256) { |vector| this.burn(STUBS + vector * 16, stub(vector)) }
     this.burn(KEYWAIT, keyWait)
-    this.burn(MOUSE_CODE, mouseCode)
+    this.burn(MOUSE_CODE, mouse)
     this.burn(REPLAY, replay)
     # Model FCh, an AT, with two interrupt controllers, a clock and an EBDA.
     this.burn(TABLE, [8, 0, 0xFC, 1, 0, 0x74, 0, 0, 0, 0])
@@ -644,42 +645,6 @@ make Machine do
 end
 
 private do
-  # The code for an interrupt, unless a plain IRET will do.
-  stub : Integer -> [Integer]
-  # Count the tick, let programs know, end the interrupt.
-  let stub(0x08) = [0x0F, 0x3F, 0x08, 0xCD, 0x1C, 0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
-  # Read the key, take note of it, end the interrupt.
-  let stub(0x09)       = [0x50, 0xE4, 0x60, 0x0F, 0x3F, 0x09, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
-  let stub(0x0A..0x0F) = [0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
-  let stub(0x70..0x73) = [0x50, 0xB0, 0x20, 0xE6, 0xA0, 0xE6, 0x20, 0x58, 0xCF]
-  let stub(0x75..0x77) = stub(0x70)
-  let stub(0x16)       = [0xCF]
-  let stub(vector)     = vector >= 0x10 && vector <= 0x1A then [0x0F, 0x3F, vector, 0xCF] else [0xCF]
-
-  # STI, then ask; after an answer IRET, else HLT and ask again.
-  let keyWait -> [Byte] = [0xFB, 0x0F, 0x3F, 0x16, 0xCF, 0xF4, 0xEB, 0xF9]
-
-  # Takes the steps a video service left behind; see KV86.Adapter.nextStep.
-  let replay -> [Byte] do
-    [
-      0x60, 0x1E, 0x06, 0xFC,                  # PUSHA, PUSH DS, PUSH ES, CLD
-      0x0F, 0x3F, 0x76,                        # ask, and choose by the flags
-      0x72, 0x14, 0x74, 0x07, 0x78, 0x08, 0x7A, 0x0A,
-      0xEE, 0xEB, 0xF2,                        # OUT DX, AL
-      0xEC, 0xEB, 0xEF,                        # IN AL, DX
-      0xF3, 0xA4, 0xEB, 0xEB,                  # REP MOVSB
-      0xF3, 0xAB, 0xEB, 0xE7,                  # REP STOSW
-      0x07, 0x1F, 0x61, 0xCF
-    ]
-  end
-
-  # Read a byte from the mouse and end the interrupt. A finished packet
-  # makes service 75h call the program's handler, which returns to ADD SP, 8.
-  let mouseCode -> [Byte] do
-    [0x60, 0x1E, 0x06, 0xE4, 0x60, 0x0F, 0x3F, 0x74, 0xB0, 0x20, 0xE6, 0xA0, 0xE6, 0x20,
-     0x0F, 0x3F, 0x75, 0x83, 0xC4, 0x08, 0x07, 0x1F, 0x61, 0xCF]
-  end
-
   foul system?(number: Integer) -> Bool do
     match inserted(number) do
       None        => false

@@ -1,0 +1,124 @@
+using Assembler
+
+# An instruction, and its bytes in 16-bit and in 32-bit code. They are those
+# that Yasm 1.3.0 makes.
+let CASES = [
+  ("mov(AL, BH)", mov(AL, BH), "88f8", "88f8"),
+  ("mov(CX, 0x1234)", mov(CX, 0x1234), "b93412", "66b93412"),
+  ("mov(ESI, 0x12345678)", mov(ESI, 0x12345678), "66be78563412", "be78563412"),
+  ("mov(DS, AX)", mov(DS, AX), "8ed8", "8ed8"),
+  ("mov(CR0, EAX)", mov(CR0, EAX), "0f22c0", "0f22c0"),
+  ("mov(EDX, CR3)", mov(EDX, CR3), "0f20da", "0f20da"),
+  ("mov(AX, at(BP))", mov(AX, at(BP)), "8b4600", "67668b4600"),
+  ("mov(AX, at(BX, 200))", mov(AX, at(BX, 200)), "8b87c800", "67668b87c800"),
+  ("mov(at(SI, -4), CL)", mov(at(SI, -4), CL), "884cfc", "67884cfc"),
+  ("mov(word(at(0x7000)), 100)", mov(word(at(0x7000)), 100), "c70600706400", "66c705007000006400"),
+  ("mov(dword(at(DI)), 1)", mov(dword(at(DI)), 1), "66c70501000000", "67c70501000000"),
+  ("mov(EAX, at(EBX, 8))", mov(EAX, at(EBX, 8)), "67668b4308", "8b4308"),
+  ("mov(EAX, at(ESP, 4))", mov(EAX, at(ESP, 4)), "67668b442404", "8b442404"),
+  ("mov(EAX, at(EBP))", mov(EAX, at(EBP)), "67668b4500", "8b4500"),
+  ("mov(at(EBP, ECX), DX)", mov(at(EBP, ECX), DX), "6789540d00", "6689540d00"),
+  ("mov(at(0x11000, ECX, 4), EAX)", mov(at(0x11000, ECX, 4), EAX), "676689048d00100100", "89048d00100100"),
+  ("mov(at(FS, 0x40), BX)", mov(at(FS, 0x40), BX), "64891e4000", "6466891d40000000"),
+  ("mov(at(ES, EDI), AL)", mov(at(ES, EDI), AL), "26678807", "268807"),
+  ("add(AL, 5)", add(AL, 5), "0405", "0405"),
+  ("add(AX, 0x1234)", add(AX, 0x1234), "053412", "66053412"),
+  ("add(BX, 0x1234)", add(BX, 0x1234), "81c33412", "6681c33412"),
+  ("sub(EDX, 0x10000)", sub(EDX, 0x10000), "6681ea00000100", "81ea00000100"),
+  ("and(DL, 0x7F)", and(DL, 0x7F), "80e27f", "80e27f"),
+  ("or(EAX, 1)", or(EAX, 1), "6683c801", "83c801"),
+  ("xor(byte(at(SI)), 0x80)", xor(byte(at(SI)), 0x80), "803480", "67803480"),
+  ("cmp(CX, at(DI, 2))", cmp(CX, at(DI, 2)), "3b4d02", "67663b4d02"),
+  ("cmp(at(DI, 2), CX)", cmp(at(DI, 2), CX), "394d02", "6766394d02"),
+  ("rol(EAX, 1)", rol(EAX, 1), "66d1c0", "d1c0"),
+  ("shl(BX, 4)", shl(BX, 4), "c1e304", "66c1e304"),
+  ("shr(AL, CL)", shr(AL, CL), "d2e8", "d2e8"),
+  ("not(EAX)", not(EAX), "66f7d0", "f7d0"),
+  ("mul(BL)", mul(BL), "f6e3", "f6e3"),
+  ("div(word(at(BX)))", div(word(at(BX))), "f737", "6766f737"),
+  ("test(AL, AL)", test(AL, AL), "84c0", "84c0"),
+  ("xchg(at(ES, DI), AL)", xchg(at(ES, DI), AL), "268605", "26678605"),
+  ("lea(EDI, at(ESI, 0x400000))", lea(EDI, at(ESI, 0x400000)), "67668dbe00004000", "8dbe00004000"),
+  ("movzx(EAX, byte(at(SI)))", movzx(EAX, byte(at(SI))), "660fb604", "670fb604"),
+  ("movzx(CX, DL)", movzx(CX, DL), "0fb6ca", "660fb6ca"),
+  ("imul(CX, BX, 80)", imul(CX, BX, 80), "6bcb50", "666bcb50"),
+  ("imul(EAX, EAX, 1103515245)", imul(EAX, EAX, 1103515245), "6669c06d4ec641", "69c06d4ec641"),
+  ("inc(byte(at(BX)))", inc(byte(at(BX))), "fe07", "67fe07"),
+  ("dec(DL)", dec(DL), "feca", "feca"),
+  ("inc(EDI)", inc(EDI), "6647", "47"),
+  ("push(FS)", push(FS), "0fa0", "0fa0"),
+  ("pop(GS)", pop(GS), "0fa9", "0fa9"),
+  ("push(-1)", push(-1), "6aff", "6aff"),
+  ("in(EAX, DX)", in(EAX, DX), "66ed", "ed"),
+  ("in(AX, 0x40)", in(AX, 0x40), "e540", "66e540"),
+  ("out(DX, AX)", out(DX, AX), "ef", "66ef"),
+  ("int(0x13)", int(0x13), "cd13", "cd13"),
+  ("rep(movsd)", rep(movsd), "66f3a5", "f3a5"),
+  ("repe(cmpsb)", repe(cmpsb), "f3a6", "f3a6"),
+  ("repne(scasb)", repne(scasb), "f2ae", "f2ae"),
+  ("lgdt(at(0x7C16))", lgdt(at(0x7C16)), "0f0116167c", "0f0115167c0000"),
+]
+
+let hex(program: Block<[Entry]>) -> String = assemble(program).map { |bytes| Binary.fromBytes(bytes).hex }.or("")
+
+describe("an instruction") do
+  CASES.each do |name, entry, small, large|
+    it("${name} has the right bytes") do
+      assert(hex { entry } == small)
+      let wide = hex do
+        bits(32)
+        entry
+      end
+      assert(wide == large)
+    end
+  end
+end
+
+describe("a label") do
+  it("can be before and after its jumps") do
+    let code = hex do
+    label("start")
+      jz("end")
+      call("start")
+      jmp("start")
+    label("end")
+      hlt
+    end
+    assert(code == "7405e8fbffebf9f4")
+  end
+
+  it("has an address that begins at the origin") do
+    let code = assemble(0x7C00) do
+      mov(AX, at("data"))
+    label("data")
+      dd("data")
+    end
+    assert(code.map { |bytes| Binary.fromBytes(bytes).hex }.or("") == "8b06047c047c0000")
+  end
+
+  it("must exist, once, and near enough for a short jump") do
+    assert(assemble { jmp("nowhere") } == Error(NoLabel("nowhere")))
+    let twice = assemble do
+    label("a")
+    label("a")
+      hlt
+    end
+    assert(twice == Error(TwoLabels("a")))
+    let far = assemble do
+      jmp("a")
+      db((1..200).map { |_| 0 })
+    label("a")
+      hlt
+    end
+    assert(far == Error(TooFar("a")))
+  end
+end
+
+describe("operands that do not go together") do
+  it("are an error") do
+    assert(assemble { mov(AX, BL) }.error?)
+    assert(assemble { inc(at(BX)) }.error?)
+    assert(assemble { pop(CS) }.error?)
+    assert(assemble { rep(label("a")) }.error?)
+  end
+end
