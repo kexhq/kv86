@@ -151,9 +151,7 @@ private do
   # ---------------------------------------------------------------------------
   foul general(code: Code, opcode: Integer, at: Integer) -> Step do
     match Bits.shiftRight(opcode, 4) do
-      4  => step(code, opcode, at)
-      5  => stackRegister(code, opcode, at)
-      6  => sixties(code, opcode, at)
+      4, 5, 6 => decoded(Code { ...code, opcode: opcode, at: at }, opcode)
       7  => jumpIf(code, Bits.and(opcode, 15), at, 8)
       8  => eighties(code, opcode, at)
       9  => nineties(code, opcode, at)
@@ -171,75 +169,30 @@ private do
     end
   end
 
-  foul step(code: Code, opcode: Integer, at: Integer) -> Step do
-    let w = width(code)
-    let index = Bits.and(opcode, 7)
-    if opcode < 0x48
-      plain(at) { |m| m.setReg(w, index, m.increment(w, m.reg(w, index))) }
-    else
-      plain(at) { |m| m.setReg(w, index, m.decrement(w, m.reg(w, index))) }
-    end
+  # The opcodes 40-6F. Each says what its encoding holds, and gets that to
+  # make the closure that will run.
+  decoded : Code -> Integer -> Step
+  foul decoded(code, 0x40..0x47) = code.register { |w, r| { |m| m.setReg(w, r, m.increment(w, m.reg(w, r))) } }
+  foul decoded(code, 0x48..0x4F) = code.register { |w, r| { |m| m.setReg(w, r, m.decrement(w, m.reg(w, r))) } }
+  foul decoded(code, 0x50..0x57) = code.register { |w, r| { |m| m.push(w, m.reg(w, r)) } }
+  foul decoded(code, 0x58..0x5F) = code.register { |w, r| { |m| m.setReg(w, r, m.pop(w)) } }
+  foul decoded(code, 0x60)       = code.alone { |w| { |m| m.pushAll(w) } }
+  foul decoded(code, 0x61)       = code.alone { |w| { |m| m.popAll(w) } }
+  foul decoded(code, 0x62) do
+    let user = code.user
+    code.memory { |w, r, from| { |m| m.bound(user, w, from(m), signed(m.reg(w, r), w)) } }
   end
+  foul decoded(code, 0x63)       = code.changed(16) { |r, load, save| { |m| m.adjusted(r, load, save) } }
+  foul decoded(code, 0x68)       = code.number { |w, value| { |m| m.push(w, value) } }
+  foul decoded(code, 0x6A)       = code.signedByte { |w, value| { |m| m.push(w, value) } }
+  foul decoded(code, 0x69)       = code.product(width(code))
+  foul decoded(code, 0x6B)       = code.product(8)
+  foul decoded(code, 0x6C..0x6F) = stringOf(code, code.opcode, code.at)
+  foul decoded(_, _)             = undefined
 
-  foul stackRegister(code: Code, opcode: Integer, at: Integer) -> Step do
-    let w = width(code)
-    let index = Bits.and(opcode, 7)
-    if opcode < 0x58
-      plain(at) { |m| m.push(w, m.reg(w, index)) }
-    else
-      plain(at) { |m| m.setReg(w, index, m.pop(w)) }
-    end
-  end
-
-  foul sixties(code: Code, opcode: Integer, at: Integer) -> Step do
-    let w = width(code)
-    match opcode do
-      0x60 => plain(at) { |m| m.pushAll(w) }
-      0x61 => plain(at) { |m| m.popAll(w) }
-      0x62 => do
-        let where = operand(code, at)
-        if memory?(where)
-          let from = source(where, w)
-          let user = code.user
-          let index = where.field
-          plain(where.past) { |m| m.bound(user, w, from(m), signed(m.reg(w, index), w)) }
-        else
-          undefined
-        end
-      end
-      0x63 => do
-        let where = operand(code, at)
-        let index = where.field
-        let load = reader(code, where, 16)
-        let save = writer(code, where, 16)
-        plain(where.past) do |m|
-          fault(6, -1) if !m.protected? || m.virtual?
-          let old = load(m)
-          let raised = m.adjustLevel(old, m.reg(16, index))
-          # A level that stays is not written, even to memory that is read-only.
-          save(m, raised) if raised != old
-        end
-      end
-      0x68 => do
-        let value = immediate(code, at, w)
-        plain(at + w / 8) { |m| m.push(w, value) }
-      end
-      0x6A => do
-        let value = Bits.and(signed(immediate(code, at, 8), 8), ones(w))
-        plain(at + 1) { |m| m.push(w, value) }
-      end
-      0x69, 0x6B => do
-        let where = operand(code, at)
-        let from = reader(code, where, w)
-        let size = opcode == 0x69 then w else 8
-        let value = Bits.and(signed(immediate(code, where.past, size), size), ones(w))
-        let index = where.field
-        plain(where.past + size / 8) { |m| m.setReg(w, index, m.multiplySigned(w, from(m), value)) }
-      end
-      0x6C, 0x6D, 0x6E, 0x6F => stringOf(code, opcode, at)
-      _ => undefined
-    end
-  end
+  # The low +size+ bits of +value+, with their sign, in +width+ bits.
+  let extendedTo(width: Integer, value: Integer, size: Integer) -> Integer
+    = Bits.and(signed(value, size), ones(width))
 
   foul stringOf(code: Code, opcode: Integer, at: Integer) -> Step do
     let work = Strings.decoded(code, opcode, at)
@@ -614,8 +567,64 @@ private do
   end
 end
 
+# What can follow an opcode. Each reads it, and gives it to a block that
+# answers the closure to run.
+make Code do
+  private do
+    # Nothing.
+    foul alone(run: Integer -> (Machine -> Void)) -> Step = plain(@at, run(width(this)))
+
+    # Nothing: the opcode's low three bits are a register.
+    foul register(run: Integer -> Integer -> (Machine -> Void)) -> Step
+      = plain(@at, run(width(this), Bits.and(@opcode, 7)))
+
+    # A number as wide as the operands.
+    foul number(run: Integer -> Integer -> (Machine -> Void)) -> Step do
+      let w = width(this)
+      plain(@at + w / 8, run(w, immediate(this, @at, w)))
+    end
+
+    # A byte with a sign.
+    foul signedByte(run: Integer -> Integer -> (Machine -> Void)) -> Step do
+      let w = width(this)
+      plain(@at + 1, run(w, extendedTo(w, immediate(this, @at, 8), 8)))
+    end
+
+    # ModRM: a register, and a place in memory. Another register is undefined.
+    foul memory(run: Integer -> Integer -> (Machine -> Integer) -> (Machine -> Void)) -> Step do
+      let w = width(this)
+      let where = operand(this, @at)
+      memory?(where) then plain(where.past, run(w, where.field, source(where, w))) else undefined
+    end
+
+    # ModRM: a register, and an operand to read and to write.
+    foul changed(w: Integer, run: Integer -> (Machine -> Integer) -> (Machine -> Integer -> Void) -> (Machine -> Void)) -> Step do
+      let where = operand(this, @at)
+      plain(where.past, run(where.field, reader(this, where, w), writer(this, where, w)))
+    end
+
+    # ModRM and a number of +size+ bits: IMUL with three operands.
+    foul product(size: Integer) -> Step do
+      let w = width(this)
+      let where = operand(this, @at)
+      let r = where.field
+      let from = reader(this, where, w)
+      let value = extendedTo(w, immediate(this, where.past, size), size)
+      plain(where.past + size / 8) { |m| m.setReg(w, r, m.multiplySigned(w, from(m), value)) }
+    end
+  end
+end
+
 make Machine do
   private do
+    # ARPL. A level that stays is not written, even to memory that is read-only.
+    foul adjusted(r: Integer, load: Machine -> Integer, save: Machine -> Integer -> Void) -> Void do
+      fault(6, -1) if !this.protected? || this.virtual?
+      let old = load(this)
+      let raised = this.adjustLevel(old, this.reg(16, r))
+      save(this, raised) if raised != old
+    end
+
     foul outputNow(w: Integer, port: Integer) -> Void do
       this.checkPort(port, w / 8)
       this.portOut(w, port, this.reg(w, 0))

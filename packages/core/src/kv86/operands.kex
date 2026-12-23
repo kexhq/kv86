@@ -21,6 +21,8 @@ record Code do
   segment : Integer = -1                       # an override, or -1
   repeat  : Integer = 0                        # 0F2h, 0F3h or 0
   locked? : Bool = false
+  opcode  : Integer = 0
+  at      : Integer = 0                        # where the byte after the opcode is
 end
 
 let width(code: Code) -> Integer = code.wide? then 32 else 16
