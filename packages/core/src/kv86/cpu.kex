@@ -28,9 +28,7 @@ end
 make Machine do
   # Puts the processor's registers in their state after a reset.
   foul resetRegisters -> Void do
-    (1..90).each do |cell|
-      this.poke(cell, 0) if cell != Slot.A20 && cell != Slot.RAM_TOP && cell != Slot.CLOCK
-    end
+    (1..90).each { |cell| this.poke(cell, 0) if cell != Slot.A20 && cell != Slot.RAM_TOP && cell != Slot.CLOCK }
     this.poke(Slot.CR0, 0x10)
     this.poke(Slot.EDX, 0x0308)                    # a 386DX, stepping D1
     this.poke(Slot.IDT_LIMIT, 0x3FF)

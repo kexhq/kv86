@@ -22,8 +22,8 @@ enhanced mode, on FreeDOS only in standard mode, with `win /s`. See
 Needs Kex 0.4.0-rc.6 or later, and an Erlang with wx (Homebrew's has it).
 
 ```sh
-tey run -- run --hda dos.img                    # a hard disk
-tey run -- run --fda setup1.img --hda dos.img   # start from the floppy
+tey run start --hda dos.img                    # a hard disk
+tey run start --fda setup1.img --hda dos.img   # start from the floppy
 ```
 
 Images are raw sectors: `.img` or `.ima`, not `.vhd` or `.qcow2`. A machine
@@ -46,7 +46,7 @@ Then `fdisk`, start again, and `format c: /s`.
 ### Without a window
 
 ```sh
-tey run -- headless --hda dos.img --scratch --seconds 5 \
+tey run headless --hda dos.img --scratch --seconds 5 \
   --type 'dir\n' --type '@20,0,0' --picture screen.png
 ```
 
@@ -86,7 +86,7 @@ For programs in any other language, `serve` answers requests, on this
 computer only:
 
 ```sh
-tey run -- serve --images images --port 8086
+tey run serve --images images --port 8086
 
 curl localhost:8086/machines -d '{"hda": "dos.img"}'            # {"machine":1, …}
 curl localhost:8086/machines/1/wait -d '{"text": "C:\>", "seconds": 60}'
@@ -164,10 +164,49 @@ tey test --workspace
 runs the specs. Two larger suites are not part of the package:
 
 - [SingleStepTests/80386](https://github.com/SingleStepTests/80386), recorded
-  from a real 386: `tey vectors -- v1_ex_real_mode --limit 500`.
+  from a real 386: `tey vectors v1_ex_real_mode --limit 500`.
 - [test386.asm](https://github.com/barotto/test386.asm), for protected mode.
-  Build it with `POST_PORT` 80h and `OUT_PORT` E9h; `tey rom -- test386.bin`
+  Build it with `POST_PORT` 80h and `OUT_PORT` E9h; `tey rom test386.bin`
   ends with code FF, and prints what its reference file holds.
+
+## Measure it
+
+```sh
+tey bench                   # all the workloads
+tey bench sieve paging   # only these
+```
+
+runs small 386 programs from `packages/core/bench` and checks their answers. It
+says how fast Kex runs the emulator, so it is also a benchmark of Kex:
+
+| | |
+| --- | --- |
+| `sieve` | Primes: loads, stores and branches |
+| `calls` | Fibonacci numbers: calls and the stack |
+| `crc` | CRC-32: shifts, tests and XOR |
+| `divide` | Greatest common divisors: 32-bit `MUL` and `DIV` |
+| `strings` | `REP MOVS`, `STOS`, `CMPS` and `SCAS` over 32 KB blocks |
+| `paging` | Protected mode, through shuffled pages |
+| `draw` | Pixels through the VGA latches |
+| `render` | Turning the screen into a picture |
+
+A workload executes the same 386 instructions every time. The time varies, by
+a third on a busy computer; `--runs 5` shows the fastest of five. Reductions
+(about one for each function call) stay the same to within 0.1%, but say little
+about the work inside a function.
+
+The processor's own counters are steadier than the time. On a Mac, compile the
+script and start Erlang directly, since `time` does not see the programs that
+`kex` starts:
+
+```sh
+kex -c --source-root packages/core/src -o /tmp/bench packages/core/script/bench.kex
+/usr/bin/time -l erl -noshell -pa /tmp/bench \
+  -eval 'kex_bench:main([<<"--runs">>, <<"3">>, <<"calls">>]), halt().'
+```
+
+Do it with 1 run and with 3: half the difference is one run, without the
+startup. To compare two versions of Kex, do this with each on the same computer.
 
 ## License
 

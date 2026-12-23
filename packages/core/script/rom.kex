@@ -1,7 +1,7 @@
 # Runs a program that takes the place of the BIOS, such as test386.asm, and
 # reports where it halts and the last code it sent to port 80h.
 #
-#   tey rom -- test386.bin [--limit SLICES]
+#   tey rom test386.bin [--limit SLICES]
 using KV86.Cells
 using KV86.Word
 using KV86.Loops
@@ -16,10 +16,15 @@ let CLI = OptionParser.define("rom", "Run a ROM image in place of the BIOS")
   .integer(
     "limit", Just('n'), "Stop after this many slices of 4000 instructions", Just("20000"), false
   )
-  .command("run", "<file>", "Run it", ~runRom)
 
 main(args) do
-  System.exit(CLI.run(["run", ...args]))
+  match CLI.parse(args) do
+    Ok(options)    => System.exit(runRom(options))
+    Error(problem) => do
+      IO.printError("${problem.message}\n${CLI.help}")
+      System.exit(2)
+    end
+  end
 end
 
 foul runRom(options: ParsedOptions) -> Integer do

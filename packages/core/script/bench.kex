@@ -1,0 +1,194 @@
+# Measures how fast Kex runs the emulator, on small programs with a known
+# answer. Their sources are in packages/core/bench, one .asm file each.
+#
+#   tey bench                  all of them
+#   tey bench sieve paging  only these
+#
+# Every program runs in a process of its own, once to warm up and then
+# measured, and always executes the same instructions. The last line is
+# "bench kernel_ns=" and the times shown, added up.
+using KV86.Cells
+using KV86.Loops
+using KV86.Slot, as: Slot
+using KV86.Word
+using KV86.Display, only: [setMode]
+using KV86.Memory, only: [store]
+using KV86.Machine, only: [create, run, Counted]
+using KV86.Screen, only: [render]
+using KV86.Segments, only: [setReal]
+using OptionParser
+
+# What a workload measures: the processor running a program, or drawing the
+# screen that the program leaves, so many times.
+type Work = Running | Drawing(Integer)
+
+record Workload do
+  name   : String
+  work   : Work
+  answer : Integer                             # EAX at the end, or the sum of the picture's bytes
+  code   : String                              # the program, in hexadecimal
+end
+
+# What a run cost. Reductions and words are the same in every run; the time
+# is not.
+record Cost do
+  nanoseconds  : Integer
+  reductions   : Integer                       # function calls, about
+  words        : Integer                       # reclaimed by the garbage collector
+  instructions : Integer                       # of the 386
+end
+
+let DRAW = "fcb800a08ec0bace03b8010fefbd180089e8240f88c4b000bace03efb008ee4289ebc1e304be3c0089e96bc914c706007064006bfb5089c8c1e80301c75180e107b080d2e859ee26860541ff0e007075e2434e75d34d75b86631db31f6ba009626660fb6046601c3464a75f46689d8f4"
+
+let WORKLOADS = [
+  Workload {
+    name: "sieve", work: Running, answer: 3512,
+    code: "b800208ec0fcba280031ff31c0b90040f3ab31dbbe020026803c00750f4389f701f7780826c6050101f779f84679e84a75d7660fb7c3f4"
+  },
+  Workload {
+    name: "calls", work: Running, answer: 75025,
+    code: "6a19e80100f45589e5660fb7460483f802721c4850e8eeff83c40266508b460483e80250e8dfff83c402665a6601d05dc3"
+  },
+  Workload {
+    name: "crc", work: Running, answer: 814232777,
+    code: "b800208ed866b80100000031ff6669c06d4ec6416605393000006689c366c1eb10881d4779e7bd080066b8ffffffff31f63204b9080066d1e8730666352083b8ed4975f24679ea4d75e566f7d0f4"
+  },
+  Workload {
+    name: "divide", work: Running, answer: 49274938,
+    code: "6631ed66b9a08601006689c86669c06d4ec64166053930000066bba0cb40536631d266f7f36689d86689d36685db75ef6601c5664975d26689e8f4"
+  },
+  Workload {
+    name: "strings", work: Running, answer: 759901478,
+    code: "fcb800208ed8b800308ec06631dbba3c00061e0731ff66b801010101f6e288c4b90040f3abc606ff7fee0731f631ffb9002066f3a5be0100bf0280b9f07ff3a431f631ffb90080f3a601fb31ffb0eeb9fffff2ae6601fb2666031ee0ff4a75b16689d8f4"
+  },
+  Workload {
+    name: "paging", work: Running, answer: 454970871,
+    code: "fa0f0116167c0f20c00c010f22c066ea347c0000080017001c7c00000000000000000000ffff0000009acf00ffff00000092cf0066b810008ed88ec08ed0bc00700000c7050000010003100100c705040001000320010031c989c8c1e00c83c80389048d001001004181f90002000072e831c96bc12583e07fc1e00c050300100089048d002001004181f98000000072e2b8000001000f22d80f20c00d000000800f22c0eb0031dbbd03000000bf000040008d042f890783c70481ff0000480072f031f68dbe00004000031f81c70010000081ff0000480072f0d1c383c60481fe0010000072dd4d75c389d8f4"
+  },
+  Workload { name: "draw", work: Running, answer: 979800, code: DRAW },
+  Workload { name: "render", work: Drawing(10), answer: 21046000, code: DRAW },
+]
+
+let CLI = OptionParser.define("bench", "Measure how fast Kex runs the emulator")
+  .integer("runs", Just('n'), "Measure this many runs, and show the fastest", Just("1"), false)
+
+main(args) do
+  match CLI.parse(args) do
+    Ok(options)    => System.exit(measureThem(options))
+    Error(problem) => do
+      IO.printError("${problem.message}\n${CLI.help}")
+      System.exit(2)
+    end
+  end
+end
+
+foul measureThem(options: ParsedOptions) -> Integer do
+  let names = options.arguments
+  let unknown = names.reject { |name| WORKLOADS.any? { |each| each.name == name } }
+  if unknown.empty?
+    let runs = options.integerValue("runs").or(1).max(1)
+    let chosen = WORKLOADS.filter { |each| names.empty? || names.contains?(each.name) }
+    IO.printLine(row("", ["ms", "386 instr.", "ns/instr.", "reductions", "words"]))
+    let costs = chosen.map { |each| Task.start { each.measured(runs) }.await.or { |_| None } }
+    IO.printLine("bench kernel_ns=${costs.filterMap { |cost| cost }.sum(&.nanoseconds)}")
+    costs.all?(&.set?) then 0 else 1
+  else
+    IO.printError("no such workload: ${unknown.join(", ")}")
+    2
+  end
+end
+
+make Workload do
+  # Warms up, measures and prints one line. +None+ if the answer is wrong.
+  foul measured(runs: Integer) -> Cost? do
+    this.run
+    let results = (1..runs).map { |_| this.run }
+    let wrong = results.find { |answer, _| answer != @answer }
+    if let Just((answer, _)) = wrong
+      IO.printError("${@name}: the answer is ${answer}, not ${@answer}")
+      None
+    else
+      let fastest = results.map { |_, cost| cost }.sortBy(&.nanoseconds).first
+      IO.printLine(row(@name, fastest.map(&.columns).or([])))
+      fastest
+    end
+  end
+
+  # One run on a new machine: the answer and what it cost.
+  foul run -> (Integer, Cost) do
+    let m = this.loaded
+    match @work do
+      Running        => costOf(m) { m.untilHalt }
+      Drawing(times) => do
+        m.untilHalt
+        costOf(m) { drawn(m, times) }
+      end
+    end
+  end
+
+  # A machine about to run the program at 0000:7C00, in the 16-colour mode.
+  foul loaded -> Machine do
+    let m = create(2, DateTime.fromEpochSeconds(757382400))
+    let bytes = Binary.fromHex(@code).map(&.bytes).or([])
+    numbered(bytes) { |byte, i| m.store(8, 0x7C00 + i, byte) }
+    [0, 1, 2, 3].each { |segment| m.setReal(segment, 0) }
+    m.setMode(0x12)
+    m.poke(Slot.ESP, 0x7000)
+    m.poke(Slot.EIP, 0x7C00)
+    m
+  end
+end
+
+make Machine do
+  # Runs, with the clock and the devices, until the program halts.
+  foul untilHalt -> Integer do
+    if any?(this.peek(Slot.ATTN), 4)
+      this.peek(Slot.EAX)
+    else
+      this.run(Counted, 1)
+      this.untilHalt
+    end
+  end
+end
+
+# Draws the screen so many times, and adds up the last picture.
+foul drawn(m: Machine, times: Integer) -> Integer do
+  let picture = m.render(true)
+  times == 1 then picture.pixels.bytes.sum else drawn(m, times - 1)
+end
+
+foul costOf(m: Machine, work: Block<Integer>) -> (Integer, Cost) do
+  BEAM.erlang.garbage_collect()
+  let steps = m.peek(Slot.STEPS)
+  let words = reclaimed
+  let calls = callsMade
+  let begun = Time.monotonicNanos
+  let answer = work()
+  let ended = Time.monotonicNanos
+  let cost = Cost {
+    nanoseconds: ended - begun,
+    reductions: callsMade - calls,
+    words: reclaimed - words,
+    instructions: m.peek(Slot.STEPS) - steps
+  }
+  (answer, cost)
+end
+
+foul callsMade -> Integer do
+  let (_, count): (Atom, Integer) = BEAM.erlang.process_info(BEAM.erlang.self(), :reductions)
+  count
+end
+
+foul reclaimed -> Integer do
+  let (_, words, _): (Integer, Integer, Integer) = BEAM.erlang.statistics(:garbage_collection)
+  words
+end
+
+make Cost do
+  let columns -> [String] do
+    let each = @instructions == 0 then "" else "${@nanoseconds / @instructions}"
+    ["${@nanoseconds / 1000000}", "${@instructions}", each, "${@reductions}", "${@words}"]
+  end
+end
+
+let row(name: String, columns: [String]) -> String = name.padRight(8) + columns.map(&.padLeft(12)).join
