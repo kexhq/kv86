@@ -106,10 +106,8 @@ end
 # The flags Intel leaves undefined after an instruction, by its mnemonic: OF
 # 800h, SF 80h, ZF 40h, AF 10h, PF 4, CF 1.
 let undefinedFlags(name: String) -> Integer do
-  let words = name.split(" ")
-  match words.find { |word| ![
-    "lock", "o32", "a32", "rep", "repe", "repne", "cs", "ds", "es", "fs", "gs", "ss"
-  ].contains?(word) }.or("") do
+  let prefixes = ["lock", "o32", "a32", "rep", "repe", "repne", "cs", "ds", "es", "fs", "gs", "ss"]
+  match name.split(" ").find { |word| !prefixes.contains?(word) }.or("") do
     "bt", "bts", "btr", "btc" => 0x894
     "bsf", "bsr"              => 0x895
     "mul", "imul"             => 0xD4
