@@ -27,10 +27,7 @@ make Local<V> do
 end
 
 private do
-  let found(entry: Any) -> X? do
-    match entry do
-      (:kept, value) => Just(value)
-      _              => None
-    end
-  end
+  found : Any -> X?
+  let found((:kept, value)) = Just(value)
+  let found(_)              = None
 end

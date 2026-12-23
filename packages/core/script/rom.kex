@@ -43,15 +43,12 @@ foul runRom(options: ParsedOptions) -> Integer do
   end
 end
 
-foul slices(m: Machine, left: Integer) -> String do
-  if left == 0
-    "out of time"
-  elif any?(m.peek(Slot.ATTN), 4)
-    "halted"
-  else
-    match m.execute(4000) do
-      Reset => "reset"
-      Ran   => slices(m, left - 1)
-    end
+slices : Machine -> Integer -> String
+foul slices(_, 0) = "out of time"
+foul slices(m, left) do
+  return "halted" if any?(m.peek(Slot.ATTN), 4)
+  match m.execute(4000) do
+    Reset => "reset"
+    Ran   => slices(m, left - 1)
   end
 end

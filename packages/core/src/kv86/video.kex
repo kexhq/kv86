@@ -69,49 +69,48 @@ make Machine do
   # Registers, at 3B0-3DF
   # ---------------------------------------------------------------------------
 
-  foul videoIn(port: Integer) -> Integer do
-    match port do
-      0x3C0        => this.peek(Slot.VGA_INDEX + 3)
-      0x3C1        => this.peek(Slot.VGA_ATTR + Bits.and(this.peek(Slot.VGA_INDEX + 3), 31))
-      0x3C2        => 0x10
-      0x3C4        => this.peek(Slot.VGA_INDEX)
-      0x3C5        => this.peek(Slot.VGA_SEQ + Bits.and(this.peek(Slot.VGA_INDEX), 7))
-      0x3C6        => 0xFF
-      0x3C7        => 0
-      0x3C8        => this.peek(Slot.VGA_DAC_AT)
-      0x3C9        => this.dacRead
-      0x3CC        => this.peek(Slot.VGA_MISC)
-      0x3CE        => this.peek(Slot.VGA_INDEX + 1)
-      0x3CF        => this.peek(Slot.VGA_GC + Bits.and(this.peek(Slot.VGA_INDEX + 1), 15))
-      0x3B4, 0x3D4 => this.peek(Slot.VGA_INDEX + 2)
-      0x3B5, 0x3D5 => this.peek(Slot.VGA_CRTC + Bits.and(this.peek(Slot.VGA_INDEX + 2), 31))
-      0x3BA, 0x3DA => this.status
-      _            => 0xFF
-    end
-  end
+  videoIn :> Integer -> Integer
+  foul videoIn(0x3C0) = this.peek(Slot.VGA_INDEX + 3)
+  foul videoIn(0x3C1) = this.peek(Slot.VGA_ATTR + Bits.and(this.peek(Slot.VGA_INDEX + 3), 31))
+  foul videoIn(0x3C2) = 0x10
+  foul videoIn(0x3C4) = this.peek(Slot.VGA_INDEX)
+  foul videoIn(0x3C5) = this.peek(Slot.VGA_SEQ + Bits.and(this.peek(Slot.VGA_INDEX), 7))
+  foul videoIn(0x3C6) = 0xFF
+  foul videoIn(0x3C7) = 0
+  foul videoIn(0x3C8) = this.peek(Slot.VGA_DAC_AT)
+  foul videoIn(0x3C9) = this.dacRead
+  foul videoIn(0x3CC) = this.peek(Slot.VGA_MISC)
+  foul videoIn(0x3CE) = this.peek(Slot.VGA_INDEX + 1)
+  foul videoIn(0x3CF) = this.peek(Slot.VGA_GC + Bits.and(this.peek(Slot.VGA_INDEX + 1), 15))
+  foul videoIn(0x3B4) = this.videoIn(0x3D4)
+  foul videoIn(0x3D4) = this.peek(Slot.VGA_INDEX + 2)
+  foul videoIn(0x3B5) = this.videoIn(0x3D5)
+  foul videoIn(0x3D5) = this.peek(Slot.VGA_CRTC + Bits.and(this.peek(Slot.VGA_INDEX + 2), 31))
+  foul videoIn(0x3BA) = this.videoIn(0x3DA)
+  foul videoIn(0x3DA) = this.status
+  foul videoIn(_)     = 0xFF
 
-  foul videoOut(port: Integer, value: Integer) -> Void do
-    match port do
-      0x3C0        => this.attribute(value)
-      0x3C2        => this.poke(Slot.VGA_MISC, value)
-      0x3C4        => this.poke(Slot.VGA_INDEX, value)
-      0x3C5        => this.poke(Slot.VGA_SEQ + Bits.and(this.peek(Slot.VGA_INDEX), 7), value)
-      0x3C7        => do
-        this.poke(Slot.VGA_DAC_AT + 2, value)
-        this.poke(Slot.VGA_DAC_AT + 3, 0)
-      end
-      0x3C8        => do
-        this.poke(Slot.VGA_DAC_AT, value)
-        this.poke(Slot.VGA_DAC_AT + 1, 0)
-      end
-      0x3C9        => this.dacWrite(Bits.and(value, 63))
-      0x3CE        => this.poke(Slot.VGA_INDEX + 1, value)
-      0x3CF        => this.poke(Slot.VGA_GC + Bits.and(this.peek(Slot.VGA_INDEX + 1), 15), value)
-      0x3B4, 0x3D4 => this.poke(Slot.VGA_INDEX + 2, value)
-      0x3B5, 0x3D5 => this.crtc(Bits.and(this.peek(Slot.VGA_INDEX + 2), 31), value)
-      _            => ()
-    end
+  videoOut :> Integer -> Integer -> Void
+  foul videoOut(0x3C0, value) = this.attribute(value)
+  foul videoOut(0x3C2, value) = this.poke(Slot.VGA_MISC, value)
+  foul videoOut(0x3C4, value) = this.poke(Slot.VGA_INDEX, value)
+  foul videoOut(0x3C5, value) = this.poke(Slot.VGA_SEQ + Bits.and(this.peek(Slot.VGA_INDEX), 7), value)
+  foul videoOut(0x3C7, value) do
+    this.poke(Slot.VGA_DAC_AT + 2, value)
+    this.poke(Slot.VGA_DAC_AT + 3, 0)
   end
+  foul videoOut(0x3C8, value) do
+    this.poke(Slot.VGA_DAC_AT, value)
+    this.poke(Slot.VGA_DAC_AT + 1, 0)
+  end
+  foul videoOut(0x3C9, value) = this.dacWrite(Bits.and(value, 63))
+  foul videoOut(0x3CE, value) = this.poke(Slot.VGA_INDEX + 1, value)
+  foul videoOut(0x3CF, value) = this.poke(Slot.VGA_GC + Bits.and(this.peek(Slot.VGA_INDEX + 1), 15), value)
+  foul videoOut(0x3B4, value) = this.videoOut(0x3D4, value)
+  foul videoOut(0x3D4, value) = this.poke(Slot.VGA_INDEX + 2, value)
+  foul videoOut(0x3B5, value) = this.videoOut(0x3D5, value)
+  foul videoOut(0x3D5, value) = this.crtc(Bits.and(this.peek(Slot.VGA_INDEX + 2), 31), value)
+  foul videoOut(_, _)         = ()
 
   private do
     # Where +at+ falls in the window the graphics controller maps, or -1.

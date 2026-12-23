@@ -135,16 +135,12 @@ make Machine do
       Image { width: shape.columns * across, height: height, pixels: joined(rows) }
     end
 
-    foul places(at: Integer, stride: Integer, left: Integer, decode: Integer -> [Integer]) -> [Binary] do
-      if left == 0
-        []
-      else
-        let planes = this.peek(Slot.VRAM + Bits.and(at, 0xFFFF))
-        let run = known((:run, planes)) do |_|
-          joined(decode(planes).map { |colour| bytesOf(colour) })
-        end
-        [run | this.places(at + stride, stride, left - 1, decode)]
-      end
+    places :> Integer -> Integer -> Integer -> (Integer -> [Integer]) -> [Binary]
+    foul places(_, _, 0, _) = []
+    foul places(at, stride, left, decode) do
+      let planes = this.peek(Slot.VRAM + Bits.and(at, 0xFFFF))
+      let run = known((:run, planes)) { |_| joined(decode(planes).map { |colour| bytesOf(colour) }) }
+      [run | this.places(at + stride, stride, left - 1, decode)]
     end
 
     foul renderText(shape: Layout, cursor?: Bool) -> Image do
