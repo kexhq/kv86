@@ -20,6 +20,8 @@ let CLI = OptionParser.define("kv86", "A 386 PC, with your disk images in it")
   .integer("memory", Just('m'), "Megabytes of memory, 2 to 64", Just("16"), false)
   .flag("scratch", Just('s'), "Leave the images as they are: forget what is written")
   .flag("mute", None, "start: no sound")
+  .flag("quick", Just('q'), "start: skip the start screen")
+  .flag("post", None, "headless: show the start screen first")
   .command("start", "Start the computer in a window", ~inWindow)
   .command("headless", "Start it without a window, for tests", ~headless)
   .command("serve", "Answer requests over HTTP, for programs to drive machines", ~serve)
@@ -71,12 +73,12 @@ foul inserted(session: Server<Session>, options: ParsedOptions) -> Integer or! S
   Ok(images.count)
 end
 
-foul assembled(options: ParsedOptions, date: DateTime.DateTime) -> Machine do
-  create(options.integerValue("memory").or(16).clamp(2, 64), date)
+foul assembled(options: ParsedOptions, date: DateTime.DateTime, post?: Bool) -> Machine do
+  create(options.integerValue("memory").or(16).clamp(2, 64), date, post?)
 end
 
 foul inWindow(options: ParsedOptions) -> Integer do
-  let machine = assembled(options, DateTime.now)
+  let machine = assembled(options, DateTime.now, !options.flagEnabled?("quick"))
   let session = Session.open(machine, Real)
   match inserted(session, options) do
     Error(message) => do
@@ -96,7 +98,7 @@ foul inWindow(options: ParsedOptions) -> Integer do
 end
 
 foul headless(options: ParsedOptions) -> Integer do
-  let machine = assembled(options, SOME_DAY)
+  let machine = assembled(options, SOME_DAY, options.flagEnabled?("post"))
   let session = Session.open(machine).within(FOREVER)
   match inserted(session, options) do
     Error(message) => do

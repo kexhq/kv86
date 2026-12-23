@@ -9,6 +9,7 @@ using KV86.Machine, only: [create]
 using KV86.Display, only: [setMode]
 using KV86.Segments, only: [setReal]
 using KV86.Screen, only: [text]
+using KV86.Session, except: [open]
 
 # A machine about to run +code+ at 0000:7C00.
 foul loaded(code: [Integer]) -> Machine do
@@ -80,5 +81,24 @@ describe("the BIOS") do
     m.execute(100)
     assert(m.text.contains?("2 MB, 0 floppy, 0 hard disk"))
     assert(m.text.contains?("No bootable disk."))
+  end
+
+  it("shows its start screen first, if asked") do
+    let m = create(2, DateTime.now, true)
+    let session = Session.open(m)
+    session.pass(3.second)
+    # 640 by 480, in 16 colours, with the biscuit in the corner.
+    assert(m.physRead(8, 0x449) == 0x12)
+    assert((0..79).any? { |i| m.peek(Slot.VRAM + 80 * 40 + i) != 0 })
+    session.pass(12.second)
+    assert(m.text.contains?("No bootable disk."))
+    session.close
+  end
+
+  it("skips the start screen after a key") do
+    let session = Session.open(create(2, DateTime.now, true))
+    session.type(" ")
+    assert(session.waitFor("No bootable disk.", 1.second) == Ok(Reached))
+    session.close
   end
 end

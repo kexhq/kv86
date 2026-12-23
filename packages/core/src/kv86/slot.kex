@@ -72,6 +72,7 @@ let INPUT_TAIL = 481
 let STOP    = 482                            # 1 when the machine was turned off
 let DATE    = 483                            # when CLOCK was 0: seconds since 1970, local time
 let ORIGIN  = 484                            # the host's clock when CLOCK was 0
+let POST    = 485                            # 1 to show the start screen; see KV86.Post
 let INPUT   = 512                            # 512 events
 
 # Video adapter registers.

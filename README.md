@@ -31,6 +31,13 @@ starts from the floppy if there is one with a system on it. Writes go to the
 image; `--scratch` leaves it as it was. `--memory` sets the megabytes, 16 if
 not given.
 
+![The start screen: a biscuit, a memory count and the drives](screenshots/post.png)
+
+The start screen is a program for the 386 in the machine's ROM, written with
+`packages/assembler`; its pictures are drawn with letters in
+`packages/core/src/kv86/art.kex`. Any key skips the tests, and `--quick` the
+whole screen. `headless` shows it only with `--post`.
+
 Click in the window to give the mouse to the machine. Right Command on a Mac,
 or Right Control on any computer, takes it back; so does switching to another
 window. The title says which.

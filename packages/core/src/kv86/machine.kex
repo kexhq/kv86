@@ -23,12 +23,14 @@ private do
 end
 
 # A machine with +megabytes+ of memory, about to start its BIOS. Its own clock
-# begins at +date+.
-foul create(megabytes: Integer, date: DateTime.DateTime = DateTime.now) -> Machine do
+# begins at +date+. With +post?+ it first shows its start screen for a few
+# seconds, as a real one does.
+foul create(megabytes: Integer, date: DateTime.DateTime = DateTime.now, post?: Bool = false) -> Machine do
   let bytes = megabytes * 1048576
   let m = Machine { cells: BEAM.atomics.new(Slot.RAM + bytes / 4 + 16, [(:signed, true)]) }
   m.poke(Slot.RAM_TOP, bytes)
   m.poke(Slot.DATE, date.epochSeconds + date.offset.wholeNanoseconds / 1000000000)
+  m.poke(Slot.POST, post? then 1 else 0)
   forgetBlocks
   m.startOver
   m
