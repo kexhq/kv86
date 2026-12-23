@@ -40,9 +40,8 @@ let hexBytes(data: Any) -> String = BEAM.binary.encode_hex(part(data, 4, size(da
 
 let part(data: Any, at: Integer, size: Integer) -> Any = BEAM.binary.part(data, at, size)
 
-let word(
-  data: Any, at: Integer
-) -> Integer = BEAM.binary.decode_unsigned(part(data, at, 4), :little)
+let word(data: Any, at: Integer) -> Integer
+  = BEAM.binary.decode_unsigned(part(data, at, 4), :little)
 
 # The chunks of +data+ from +at+: a name and a payload each.
 let chunks(data: Any, at: Integer) -> [(String, Any)] do
@@ -106,10 +105,8 @@ end
 # The flags Intel leaves undefined after an instruction, by its mnemonic: OF
 # 800h, SF 80h, ZF 40h, AF 10h, PF 4, CF 1.
 let undefinedFlags(name: String) -> Integer do
-  let words = name.split(" ")
-  match words.find { |word| ![
-    "lock", "o32", "a32", "rep", "repe", "repne", "cs", "ds", "es", "fs", "gs", "ss"
-  ].contains?(word) }.or("") do
+  let prefixes = ["lock", "o32", "a32", "rep", "repe", "repne", "cs", "ds", "es", "fs", "gs", "ss"]
+  match name.split(" ").find { |word| !prefixes.contains?(word) }.or("") do
     "bt", "bts", "btr", "btc" => 0x894
     "bsf", "bsr"              => 0x895
     "mul", "imul"             => 0xD4
@@ -131,9 +128,7 @@ foul finished(m: Machine, limit: Integer) -> Void do
 end
 
 # What differs from the recording, in words.
-foul differences(
-  m: Machine, first: State, last: State, masks: Registers, flagsAt: Integer
-) -> [String] do
+foul differences(m: Machine, first: State, last: State, masks: Registers, flagsAt: Integer) -> [String] do
   let mask = { |index| masks.get(index).or(0xFFFFFFFF) }
   let wanted = { |index| last.registers.get(index).or(first.registers.get(index).or(0)) }
   let check = do |name, index, got, bits|
@@ -167,13 +162,9 @@ foul test(m: Machine, data: Any, fileMasks: Registers, show?: Bool) -> Bool? do
   let first = state(payload(parts, "INIT"))
   let last = state(payload(parts, "FINA"))
   let own = registers(payload(chunks(payload(parts, "FINA"), 0), "RM32"))
-  let name: String = BEAM.erlang.binary_part(
-    payload(parts, "NAME"), 4, size(payload(parts, "NAME")) - 4
-  )
+  let name: String = BEAM.erlang.binary_part(payload(parts, "NAME"), 4, size(payload(parts, "NAME")) - 4)
   let given = own.empty? then fileMasks else own
-  let masks = given.put(
-    17, Bits.and(given.get(17).or(0xFFFFFFFF), Bits.xor(undefinedFlags(name), 0xFFFFFFFF))
-  )
+  let masks = given.put(17, Bits.and(given.get(17).or(0xFFFFFFFF), Bits.xor(undefinedFlags(name), 0xFFFFFFFF)))
   let addresses = [...first.ram, ...last.ram]
   # Nothing answers at most ports of the recorded machine.
   let input? = name.contains?("in ") || name.contains?("ins")

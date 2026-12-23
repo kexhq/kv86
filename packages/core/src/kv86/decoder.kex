@@ -416,49 +416,44 @@ private do
     end
   end
 
-  foul thirteens(code: Code, opcode: Integer, at: Integer) -> Step do
-    match opcode do
-      0xD0, 0xD1 => do
-        let where = operand(code, at)
-        shifting(code, opcode, where, where.past) { |_| 1 }
-      end
-      0xD2, 0xD3 => do
-        let where = operand(code, at)
-        shifting(code, opcode, where, where.past) { |m| m.reg(8, 1) }
-      end
-      0xD4 => do
-        let base = immediate(code, at, 8)
-        plain(at + 1) do |m|
-          fault(0, -1) if base == 0
-          let al = m.reg(8, 0)
-          m.setReg(16, 0, Bits.or(Bits.shiftLeft(al / base, 8), al % base))
-          m.logic(8, al % base)
-        end
-      end
-      0xD5 => do
-        let base = immediate(code, at, 8)
-        plain(at + 1) do |m|
-          let ax = m.reg(16, 0)
-          let al = Bits.and(Bits.shiftRight(ax, 8) * base, 0xFF)
-          m.setReg(16, 0, m.add(8, al, Bits.and(ax, 0xFF), 0))
-        end
-      end
-      0xD6 => plain(at) { |m| m.setReg(8, 0, m.carry * 0xFF) }
-      0xD7 => do
-        let span = code.far? then 32 else 16
-        let segment = code.segment < 0 then 3 else code.segment
-        let user = code.user
-        plain(at) do |m|
-          let offset = Bits.and(m.reg(span, 3) + m.reg(8, 0), ones(span))
-          m.setReg(8, 0, m.rd8(user, m.linear(Slot.READ + segment, offset, 1)))
-        end
-      end
-      _ => do
-        # There is no 80387: its instructions do nothing, which is how
-        # software finds out, unless CR0 says to trap them.
-        let where = operand(code, at)
-        plain(where.past) { |m| fault(7, -1) if any?(m.peek(Slot.CR0), 12) }
-      end
+  thirteens : Code -> Integer -> Integer -> Step
+  foul thirteens(code, 0xD4, at) do
+    let base = immediate(code, at, 8)
+    plain(at + 1) do |m|
+      fault(0, -1) if base == 0
+      let al = m.reg(8, 0)
+      m.setReg(16, 0, Bits.or(Bits.shiftLeft(al / base, 8), al % base))
+      m.logic(8, al % base)
+    end
+  end
+  foul thirteens(code, 0xD5, at) do
+    let base = immediate(code, at, 8)
+    plain(at + 1) do |m|
+      let ax = m.reg(16, 0)
+      let al = Bits.and(Bits.shiftRight(ax, 8) * base, 0xFF)
+      m.setReg(16, 0, m.add(8, al, Bits.and(ax, 0xFF), 0))
+    end
+  end
+  foul thirteens(_, 0xD6, at) = plain(at) { |m| m.setReg(8, 0, m.carry * 0xFF) }
+  foul thirteens(code, 0xD7, at) do
+    let span = code.far? then 32 else 16
+    let segment = code.segment < 0 then 3 else code.segment
+    let user = code.user
+    plain(at) do |m|
+      let offset = Bits.and(m.reg(span, 3) + m.reg(8, 0), ones(span))
+      m.setReg(8, 0, m.rd8(user, m.linear(Slot.READ + segment, offset, 1)))
+    end
+  end
+  foul thirteens(code, opcode, at) do
+    let where = operand(code, at)
+    if opcode < 0xD2
+      shifting(code, opcode, where, where.past) { |_| 1 }
+    elif opcode < 0xD4
+      shifting(code, opcode, where, where.past) { |m| m.reg(8, 1) }
+    else
+      # There is no 80387: its instructions do nothing, which is how
+      # software finds out, unless CR0 says to trap them.
+      plain(where.past) { |m| fault(7, -1) if any?(m.peek(Slot.CR0), 12) }
     end
   end
 
@@ -534,29 +529,25 @@ private do
     end
   end
 
-  foul shifting(
-    code: Code, opcode: Integer, where: Operand, past: Integer, count: Machine -> Integer
-  ) -> Step do
+  foul shifting(code: Code, opcode: Integer, where: Operand, past: Integer, count: Machine -> Integer) -> Step do
     let w = widthOf(code, opcode)
     let operation = where.field
     plain(past, changing(code, where, w) { |m, old| m.shift(operation, w, old, count(m)) })
   end
 
-  foul fifteens(code: Code, opcode: Integer, at: Integer) -> Step do
-    match opcode do
-      0xF1 => leaving(at) { |m| m.interrupt(1, -1, false, m.peek(Slot.EIP) + at) }
-      0xF4 => Step { kind: Stopping, length: at, run: { |m| m.halt } }
-      0xF5 => plain(at) { |m| m.poke(Slot.FLAGS, Bits.xor(m.peek(Slot.FLAGS), 1)) }
-      0xF6, 0xF7 => unary(code, opcode, at)
-      0xF8 => plain(at) { |m| m.poke(Slot.FLAGS, Bits.and(m.peek(Slot.FLAGS), 0xFFE)) }
-      0xF9 => plain(at) { |m| m.poke(Slot.FLAGS, Bits.or(m.peek(Slot.FLAGS), 1)) }
-      0xFA => plain(at) { |m| m.enableInterrupts(0) }
-      0xFB => Step { kind: Masking, length: at, run: { |m| m.enableInterrupts(0x200) } }
-      0xFC => plain(at) { |m| m.poke(Slot.SYSTEM, Bits.and(m.peek(Slot.SYSTEM), 0x3FBFF)) }
-      0xFD => plain(at) { |m| m.poke(Slot.SYSTEM, Bits.or(m.peek(Slot.SYSTEM), 0x400)) }
-      _    => lastGroup(code, opcode, at)
-    end
-  end
+  fifteens : Code -> Integer -> Integer -> Step
+  foul fifteens(_, 0xF1, at) = leaving(at) { |m| m.interrupt(1, -1, false, m.peek(Slot.EIP) + at) }
+  foul fifteens(_, 0xF4, at) = Step { kind: Stopping, length: at, run: { |m| m.halt } }
+  foul fifteens(_, 0xF5, at) = plain(at) { |m| m.poke(Slot.FLAGS, Bits.xor(m.peek(Slot.FLAGS), 1)) }
+  foul fifteens(_, 0xF8, at) = plain(at) { |m| m.poke(Slot.FLAGS, Bits.and(m.peek(Slot.FLAGS), 0xFFE)) }
+  foul fifteens(_, 0xF9, at) = plain(at) { |m| m.poke(Slot.FLAGS, Bits.or(m.peek(Slot.FLAGS), 1)) }
+  foul fifteens(_, 0xFA, at) = plain(at) { |m| m.enableInterrupts(0) }
+  foul fifteens(_, 0xFB, at) = Step { kind: Masking, length: at, run: { |m| m.enableInterrupts(0x200) } }
+  foul fifteens(_, 0xFC, at) = plain(at) { |m| m.poke(Slot.SYSTEM, Bits.and(m.peek(Slot.SYSTEM), 0x3FBFF)) }
+  foul fifteens(_, 0xFD, at) = plain(at) { |m| m.poke(Slot.SYSTEM, Bits.or(m.peek(Slot.SYSTEM), 0x400)) }
+  # F6, F7, FE and FF.
+  foul fifteens(code, opcode, at)
+    = opcode <= 0xF7 then unary(code, opcode, at) else lastGroup(code, opcode, at)
 
   # F6 and F7.
   foul unary(code: Code, opcode: Integer, at: Integer) -> Step do

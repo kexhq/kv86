@@ -9,6 +9,7 @@ package "kv86" do
 
   command("vectors", run: "packages/core/script/vectors.kex", description: "Check the processor against SingleStepTests files")
   command("rom", run: "packages/core/script/rom.kex", description: "Run a ROM such as test386.asm in place of the BIOS")
+  command("bench", run: "packages/core/script/bench.kex", description: "Measure how fast Kex runs the emulator")
 
   target("kv86", entrypoint: "src/main.kex", default: true)
 

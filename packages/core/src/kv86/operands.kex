@@ -114,9 +114,7 @@ private do
     inMemory(code, field, offset, segment, rest + size / 8)
   end
 
-  foul inMemory(
-    code: Code, field: Integer, offset: Machine -> Integer, segment: Integer, past: Integer
-  ) -> Operand do
+  foul inMemory(code: Code, field: Integer, offset: Machine -> Integer, segment: Integer, past: Integer) -> Operand do
     let chosen = code.segment < 0 then segment else code.segment
     Operand { field: field, index: -1, offset: offset, segment: chosen, past: past }
   end
@@ -128,17 +126,13 @@ private do
     { |m| Bits.and(m.peek(cell) + displacement, mask) }
   end
 
-  foul sum(
-    first: Integer, second: Integer, displacement: Integer, mask: Integer
-  ) -> (Machine -> Integer) do
+  foul sum(first: Integer, second: Integer, displacement: Integer, mask: Integer) -> (Machine -> Integer) do
     let a = Slot.REG + first
     let b = Slot.REG + second
     { |m| Bits.and(m.peek(a) + m.peek(b) + displacement, mask) }
   end
 
-  foul scaled(
-    base: Integer, index: Integer, scale: Integer, displacement: Integer
-  ) -> (Machine -> Integer) do
+  foul scaled(base: Integer, index: Integer, scale: Integer, displacement: Integer) -> (Machine -> Integer) do
     let a = Slot.REG + base
     let b = Slot.REG + index
     if index == 4

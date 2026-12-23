@@ -220,9 +220,7 @@ make Machine do
     this.release(w)
     if w == 32 && !this.bigStack?
       # Only SP is kept from being loaded, not the half above it.
-      this.poke(
-        Slot.ESP, Bits.or(Bits.and(image, 0xFFFF0000), Bits.and(this.peek(Slot.ESP), 0xFFFF))
-      )
+      this.poke(Slot.ESP, Bits.or(Bits.and(image, 0xFFFF0000), Bits.and(this.peek(Slot.ESP), 0xFFFF)))
     end
   end
 
@@ -345,15 +343,11 @@ make Machine do
       let big? = this.bigStack?
       this.load(segment, selector)
       let moved = old + w / 8
-      let top = big? then low32(moved) else Bits.or(
-        Bits.and(old, 0xFFFF0000), Bits.and(moved, 0xFFFF)
-      )
+      let top = big? then low32(moved) else Bits.or(Bits.and(old, 0xFFFF0000), Bits.and(moved, 0xFFFF))
       this.poke(Slot.ESP, top)
     end
 
-    foul loadPointerNow(
-      user: Integer, w: Integer, segment: Integer, index: Integer, at: Integer
-    ) -> Void do
+    foul loadPointerNow(user: Integer, w: Integer, segment: Integer, index: Integer, at: Integer) -> Void do
       let offset = this.rd(user, w, at)
       this.load(segment, this.rd16(user, low32(at + w / 8)))
       this.setReg(w, index, offset)

@@ -1,4 +1,4 @@
-# The command line: "kv86 --hda disk.img" starts a computer.
+# The command line: "kv86 start --hda disk.img" starts a computer.
 using KV86.Cpu, only: [registersText]
 using KV86.Disk
 using KV86.Machine
@@ -12,14 +12,15 @@ using KV86.Cells, only: [peek]
 using OptionParser
 
 let CLI = OptionParser.define("kv86", "A 386 PC, with your disk images in it")
+  .flag("help", Just('h'), "Show this help")
   .string("fda", Just('a'), "Floppy disk image for drive A:", None, false)
   .string("fdb", Just('b'), "Floppy disk image for drive B:", None, false)
   .string("hda", Just('c'), "Hard disk image for drive C:", None, false)
   .string("hdb", Just('d'), "Hard disk image for a second hard disk", None, false)
   .integer("memory", Just('m'), "Megabytes of memory, 2 to 64", Just("16"), false)
   .flag("scratch", Just('s'), "Leave the images as they are: forget what is written")
-  .flag("mute", None, "run: no sound")
-  .command("run", "Start the computer in a window", ~inWindow)
+  .flag("mute", None, "start: no sound")
+  .command("start", "Start the computer in a window", ~inWindow)
   .command("headless", "Start it without a window, for tests", ~headless)
   .command("serve", "Answer requests over HTTP, for programs to drive machines", ~serve)
   .integer("port", None, "serve: the port to listen on, on this computer only", Just("8086"), false)
@@ -42,7 +43,14 @@ let CLI = OptionParser.define("kv86", "A 386 PC, with your disk images in it")
 let SOME_DAY -> DateTime.DateTime = DateTime.fromEpochSeconds(757382400)
 
 main(args) do
-  System.exit(CLI.run(args))
+  match CLI.parse(args).map { |options| options.arguments.drop(1) } do
+    Ok([word | _]) => do
+      # Not to be passed over: with --scrach, DOS would write to the image.
+      IO.printError("kv86 does not know ${word}")
+      System.exit(1)
+    end
+    _              => System.exit(CLI.run(args))
+  end
 end
 
 # The longest a call can wait, in milliseconds: 49 days.

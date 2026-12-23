@@ -1,7 +1,7 @@
 # Runs a program that takes the place of the BIOS, such as test386.asm, and
 # reports where it halts and the last code it sent to port 80h.
 #
-#   tey rom -- test386.bin [--limit SLICES]
+#   tey rom test386.bin [--limit SLICES]
 using KV86.Cells
 using KV86.Word
 using KV86.Loops
@@ -13,13 +13,16 @@ using KV86.Devices, only: [tick]
 using OptionParser
 
 let CLI = OptionParser.define("rom", "Run a ROM image in place of the BIOS")
-  .integer(
-    "limit", Just('n'), "Stop after this many slices of 4000 instructions", Just("20000"), false
-  )
-  .command("run", "<file>", "Run it", ~runRom)
+  .integer("limit", Just('n'), "Stop after this many slices of 4000 instructions", Just("20000"), false)
 
 main(args) do
-  System.exit(CLI.run(["run", ...args]))
+  match CLI.parse(args) do
+    Ok(options)    => System.exit(runRom(options))
+    Error(problem) => do
+      IO.printError("${problem.message}\n${CLI.help}")
+      System.exit(2)
+    end
+  end
 end
 
 foul runRom(options: ParsedOptions) -> Integer do
@@ -40,15 +43,12 @@ foul runRom(options: ParsedOptions) -> Integer do
   end
 end
 
-foul slices(m: Machine, left: Integer) -> String do
-  if left == 0
-    "out of time"
-  elif any?(m.peek(Slot.ATTN), 4)
-    "halted"
-  else
-    match m.execute(4000) do
-      Reset => "reset"
-      Ran   => slices(m, left - 1)
-    end
+slices : Machine -> Integer -> String
+foul slices(_, 0) = "out of time"
+foul slices(m, left) do
+  return "halted" if any?(m.peek(Slot.ATTN), 4)
+  match m.execute(4000) do
+    Reset => "reset"
+    Ran   => slices(m, left - 1)
   end
 end

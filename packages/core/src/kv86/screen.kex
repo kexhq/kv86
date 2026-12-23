@@ -130,25 +130,17 @@ make Machine do
       let rows = (0..height - 1).map do |line|
         let row = shape.folded? then line / shape.tall else line
         let fold = shape.folded? then line % shape.tall * 0x2000 else 0
-        joined(
-          this.places(shape.start + row * shape.pitch + fold, shape.stride, shape.columns, decode)
-        )
+        joined(this.places(shape.start + row * shape.pitch + fold, shape.stride, shape.columns, decode))
       end
       Image { width: shape.columns * across, height: height, pixels: joined(rows) }
     end
 
-    foul places(
-      at: Integer, stride: Integer, left: Integer, decode: Integer -> [Integer]
-    ) -> [Binary] do
-      if left == 0
-        []
-      else
-        let planes = this.peek(Slot.VRAM + Bits.and(at, 0xFFFF))
-        let run = known((:run, planes)) do |_|
-          joined(decode(planes).map { |colour| bytesOf(colour) })
-        end
-        [run | this.places(at + stride, stride, left - 1, decode)]
-      end
+    places :> Integer -> Integer -> Integer -> (Integer -> [Integer]) -> [Binary]
+    foul places(_, _, 0, _) = []
+    foul places(at, stride, left, decode) do
+      let planes = this.peek(Slot.VRAM + Bits.and(at, 0xFFFF))
+      let run = known((:run, planes)) { |_| joined(decode(planes).map { |colour| bytesOf(colour) }) }
+      [run | this.places(at + stride, stride, left - 1, decode)]
     end
 
     foul renderText(shape: Layout, cursor?: Bool) -> Image do
@@ -167,9 +159,7 @@ make Machine do
         end
         (0..shape.tall - 1).map do |line|
           let beam? = line >= Bits.and(first, 31) && line <= last
-          joined(
-            cells.map { |cell, here?| this.glyphLine(cell, line, here? && beam?, blinks?, table) }
-          )
+          joined(cells.map { |cell, here?| this.glyphLine(cell, line, here? && beam?, blinks?, table) })
         end
       end
       Image {
@@ -179,12 +169,8 @@ make Machine do
       }
     end
 
-    foul glyphLine(
-      cell: Integer, line: Integer, beam?: Bool, blinks?: Bool, table: [Integer]
-    ) -> Binary do
-      let row = Bits.and(
-        Bits.shiftRight(this.peek(Slot.VRAM + Bits.and(cell, 0xFF) * 32 + line), 16), 0xFF
-      )
+    foul glyphLine(cell: Integer, line: Integer, beam?: Bool, blinks?: Bool, table: [Integer]) -> Binary do
+      let row = Bits.and(Bits.shiftRight(this.peek(Slot.VRAM + Bits.and(cell, 0xFF) * 32 + line), 16), 0xFF)
       let shape = beam? then 0xFF else row
       let colour = Bits.shiftRight(cell, 8)
       let ink = Bits.and(colour, 15)

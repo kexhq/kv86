@@ -100,9 +100,7 @@ make Machine do
       let top = Bits.and(this.peek(Slot.ESP) + 4, this.bigStack? then 0xFFFFFFFF else 0xFFFF)
       let at = this.linear(Slot.WRITE + 2, top, 2)
       let old = this.rd16(this.user, at)
-      this.wr(
-        this.user, 16, at, on? then Bits.or(old, flag) else Bits.and(old, Bits.xor(flag, 0xFFFF))
-      )
+      this.wr(this.user, 16, at, on? then Bits.or(old, flag) else Bits.and(old, Bits.xor(flag, 0xFFFF)))
     end
 
     foul carryOut(on?: Bool) -> Void = this.answer(1, on?)
@@ -301,9 +299,7 @@ make Machine do
             this.setReg(8, 0, 0)
             this.finishDisk(number, 4, true)
           else
-            this.transfer(
-              drive, service == 2, at, count, low32(this.peek(Slot.BASE) + this.reg(16, 3))
-            )
+            this.transfer(drive, service == 2, at, count, low32(this.peek(Slot.BASE) + this.reg(16, 3)))
             this.finishDisk(number, 0, false)
           end
         end
@@ -320,9 +316,7 @@ make Machine do
             )
           )
           this.setReg(8, 6, drive.heads - 1)
-          this.setReg(
-            8, 2, number < 0x80 then 1 + bit(this.data(16, 0x10), 6) else this.data(8, 0x75)
-          )
+          this.setReg(8, 2, number < 0x80 then 1 + bit(this.data(16, 0x10), 6) else this.data(8, 0x75))
           if number < 0x80
             this.setReal(0, 0xF000)
             this.setReg(16, 7, FLOPPY)
@@ -383,9 +377,7 @@ make Machine do
       end
     end
 
-    foul transfer(
-      drive: Drive, reading?: Bool, at: Integer, count: Integer, place: Integer
-    ) -> Void do
+    foul transfer(drive: Drive, reading?: Bool, at: Integer, count: Integer, place: Integer) -> Void do
       let u = this.user
       repeat(count) do |i|
         if reading?
@@ -549,9 +541,7 @@ make Machine do
             this.poke(Slot.EIP, following + 1)
           else
             this.setReg(16, 0, this.plainKey(this.data(16, head)))
-            this.setData(
-              16, 0x1A, head + 2 >= this.data(16, 0x82) then this.data(16, 0x80) else head + 2
-            )
+            this.setData(16, 0x1A, head + 2 >= this.data(16, 0x82) then this.data(16, 0x80) else head + 2)
           end
         end
         1, 0x11 => do
@@ -655,20 +645,16 @@ end
 
 private do
   # The code for an interrupt, unless a plain IRET will do.
-  let stub(vector: Integer) -> [Integer] do
-    match vector do
-      # Count the tick, let programs know, end the interrupt.
-      0x08 => [0x0F, 0x3F, 0x08, 0xCD, 0x1C, 0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
-      # Read the key, take note of it, end the interrupt.
-      0x09 => [0x50, 0xE4, 0x60, 0x0F, 0x3F, 0x09, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
-      0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F => [0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
-      0x70, 0x71, 0x72, 0x73, 0x75, 0x76, 0x77 => [
-        0x50, 0xB0, 0x20, 0xE6, 0xA0, 0xE6, 0x20, 0x58, 0xCF
-      ]
-      0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x17, 0x18, 0x19, 0x1A => [0x0F, 0x3F, vector, 0xCF]
-      _    => [0xCF]
-    end
-  end
+  stub : Integer -> [Integer]
+  # Count the tick, let programs know, end the interrupt.
+  let stub(0x08) = [0x0F, 0x3F, 0x08, 0xCD, 0x1C, 0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
+  # Read the key, take note of it, end the interrupt.
+  let stub(0x09)       = [0x50, 0xE4, 0x60, 0x0F, 0x3F, 0x09, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
+  let stub(0x0A..0x0F) = [0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF]
+  let stub(0x70..0x73) = [0x50, 0xB0, 0x20, 0xE6, 0xA0, 0xE6, 0x20, 0x58, 0xCF]
+  let stub(0x75..0x77) = stub(0x70)
+  let stub(0x16)       = [0xCF]
+  let stub(vector)     = vector >= 0x10 && vector <= 0x1A then [0x0F, 0x3F, vector, 0xCF] else [0xCF]
 
   # STI, then ask; after an answer IRET, else HLT and ask again.
   let keyWait -> [Byte] = [0xFB, 0x0F, 0x3F, 0x16, 0xCF, 0xF4, 0xEB, 0xF9]

@@ -77,9 +77,7 @@ private do
     end
   end
 
-  let character(
-    code: Integer, shifts: Integer, shift?: Bool, control?: Bool, alt?: Bool
-  ) -> Integer do
+  let character(code: Integer, shifts: Integer, shift?: Bool, control?: Bool, alt?: Bool) -> Integer do
     let plain = plainText.at(code).or('?').codepoint
     let letter? = plain >= 97 && plain <= 122
     let upper? = letter? && KV86.Word.any?(shifts, 0x40) then !shift? else shift?
@@ -114,41 +112,39 @@ private do
     coded.find { |key, _| key == wanted }.map { |_, code| code }
   end
 
-  let keyFor(code: Integer) -> (Bool, Integer) do
-    match code do
-      8        => (false, 0x0E)
-      9        => (false, 0x0F)
-      13       => (false, 0x1C)
-      27       => (false, 0x01)
-      32       => (false, 0x39)
-      127      => (true, 0x53)
-      306      => (false, 0x2A)
-      307      => (false, 0x38)
-      # Control, which on a Mac is the Command key, and the real one there.
-      308, 396 => (false, 0x1D)
-      311      => (false, 0x3A)
-      312      => (true, 0x4F)
-      313      => (true, 0x47)
-      314      => (true, 0x4B)
-      315      => (true, 0x48)
-      316      => (true, 0x4D)
-      317      => (true, 0x50)
-      322      => (true, 0x52)
-      350      => (false, 0x57)
-      351      => (false, 0x58)
-      364      => (false, 0x45)
-      365      => (false, 0x46)
-      366      => (true, 0x49)
-      367      => (true, 0x51)
-      370      => (true, 0x1C)
-      387      => (false, 0x37)
-      388      => (false, 0x4E)
-      390      => (false, 0x4A)
-      391      => (false, 0x53)
-      392      => (true, 0x35)
-      _        => otherKey(code)
-    end
-  end
+  keyFor : Integer -> (Bool, Integer)
+  let keyFor(8)    = (false, 0x0E)
+  let keyFor(9)    = (false, 0x0F)
+  let keyFor(13)   = (false, 0x1C)
+  let keyFor(27)   = (false, 0x01)
+  let keyFor(32)   = (false, 0x39)
+  let keyFor(127)  = (true, 0x53)
+  let keyFor(306)  = (false, 0x2A)
+  let keyFor(307)  = (false, 0x38)
+  # Control, which on a Mac is the Command key, and the real one there.
+  let keyFor(308)  = (false, 0x1D)
+  let keyFor(396)  = (false, 0x1D)
+  let keyFor(311)  = (false, 0x3A)
+  let keyFor(312)  = (true, 0x4F)
+  let keyFor(313)  = (true, 0x47)
+  let keyFor(314)  = (true, 0x4B)
+  let keyFor(315)  = (true, 0x48)
+  let keyFor(316)  = (true, 0x4D)
+  let keyFor(317)  = (true, 0x50)
+  let keyFor(322)  = (true, 0x52)
+  let keyFor(350)  = (false, 0x57)
+  let keyFor(351)  = (false, 0x58)
+  let keyFor(364)  = (false, 0x45)
+  let keyFor(365)  = (false, 0x46)
+  let keyFor(366)  = (true, 0x49)
+  let keyFor(367)  = (true, 0x51)
+  let keyFor(370)  = (true, 0x1C)
+  let keyFor(387)  = (false, 0x37)
+  let keyFor(388)  = (false, 0x4E)
+  let keyFor(390)  = (false, 0x4A)
+  let keyFor(391)  = (false, 0x53)
+  let keyFor(392)  = (true, 0x35)
+  let keyFor(code) = otherKey(code)
 
   let otherKey(code: Integer) -> (Bool, Integer) do
     if code >= 340 && code <= 349
