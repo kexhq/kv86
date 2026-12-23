@@ -1,0 +1,40 @@
+using KV86.Word
+using KV86.Slot, as: Slot
+using KV86.Devices, only: [portOut]
+using KV86.Machine, only: [create]
+using KV86.Speaker, only: [wave]
+
+# The rises of a second of sound: its pitch.
+let pitch(sound: Binary) -> Integer do
+  let highs = sound.bytes.mapIndexed { |byte, i| (byte, i) }.filter { |_, i| i % 2 == 1 }
+  let up = highs.map { |byte, _| byte < 128 }
+  up.zip(up.drop(1)).count { |a, b| !a && b }
+end
+
+describe("the speaker") do
+  it("plays the pitch of the timer's count") do
+    # 1193182 / 1193: 1000 Hz.
+    let (sound, _) = wave(1193, 0, 44100)
+    assert(sound.bytes.count == 88200)
+    assert((pitch(sound) - 1000).abs <= 1)
+  end
+
+  it("goes on where the wave was") do
+    let (whole, _) = wave(1193, 0, 200)
+    let (first, phase) = wave(1193, 0, 70)
+    let (second, _) = wave(1193, phase, 130)
+    assert(first + second == whole)
+  end
+
+  it("notes a tone when it is switched on, and its end") do
+    let m = create(2)
+    portOut(m, 8, 0x43, 0xB6)
+    portOut(m, 8, 0x42, 0xA9)
+    portOut(m, 8, 0x42, 0x04)
+    portOut(m, 8, 0x61, 3)
+    portOut(m, 8, 0x61, 0)
+    assert(peek(m, Slot.TONE_TAIL) == 2)
+    assert(peek(m, Slot.TONES + 1) == 0x4A9)
+    assert(peek(m, Slot.TONES + 3) == 0)
+  end
+end

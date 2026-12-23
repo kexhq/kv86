@@ -1,0 +1,287 @@
+# What the monitor shows, worked out from the video adapter's registers and
+# memory: as text, as pixels, or as a PNG file.
+#
+# Any process can draw it while the machine runs. Runs of pixels already
+# worked out are kept in the process dictionary of the one that draws.
+module KV86.Screen
+
+using KV86.Word
+using KV86.Slot
+
+# Rows of red, green and blue bytes, from the top.
+record Image do
+  width  : Integer
+  height : Integer
+  pixels : Binary
+end
+
+# How the adapter walks its memory.
+record Layout do
+  columns : Integer                            # character clocks in a line
+  lines   : Integer                            # lines, before any repeats are left out
+  tall    : Integer                            # lines to a row
+  start   : Integer
+  pitch   : Integer                            # places from one row to the next
+  stride  : Integer                            # places from one column to the next
+  folded? : Bool                               # odd lines of a row are 8K further on: CGA modes
+end
+
+private do
+  foul layout(m: Any) -> Layout do
+    let register = { |index| peek(m, Slot.VGA_CRTC + index) }
+    let high = register(7)
+    let shown = 1 + register(18) + bit(high, 1) * 256 + bit(high, 6) * 512
+    let twice = any?(register(9), 0x80) then 2 else 1
+    let way = register(23)
+    let stride = if any?(register(20), 0x40)
+      4
+    else
+      any?(way, 0x40) then 1 else 2
+    end
+    Layout {
+      columns: register(1) + 1,
+      lines: shown / twice,
+      tall: Bits.and(register(9), 31) + 1,
+      start: (register(12) * 256 + register(13)) * stride,
+      pitch: register(19) * 2 * stride,
+      stride: stride,
+      folded?: !any?(way, 1)
+    }
+  end
+
+  foul graphics?(m: Any) -> Bool = any?(peek(m, Slot.VGA_GC + 6), 1)
+  foul many?(m: Any) -> Bool = any?(peek(m, Slot.VGA_GC + 5), 0x40)
+
+  # The sixteen colours, through the attribute controller and the DAC.
+  foul colours(m: Any) -> [Integer] do
+    let way = peek(m, Slot.VGA_ATTR + 16)
+    let chosen = peek(m, Slot.VGA_ATTR + 20)
+    (0..15).map do |i|
+      let index = Bits.and(peek(m, Slot.VGA_ATTR + i), 63)
+      let low = any?(way, 0x80) then Bits.and(index, 15) + Bits.and(chosen, 3) * 16 else index
+      peek(m, Slot.VGA_DAC + low + Bits.and(chosen, 12) * 16)
+    end
+  end
+
+  # A colour of 6 bits a part as three bytes.
+  let bytesOf(colour: Integer) -> Binary do
+    let parts = [16, 8, 0].map { |shift| Bits.and(Bits.shiftRight(colour, shift), 63) * 255 / 63 }
+    Binary.fromBytes(parts.map { |part| part.to(Byte).or(0) })
+  end
+
+  let joined(parts: [Binary]) -> Binary = parts.reduce(Binary.empty) { |whole, part| whole + part }
+
+  # What +work+ makes of +key+, worked out once.
+  foul known(key: Any, work: Any -> Binary) -> Binary do
+    match BEAM.erlang.get(key) do
+      # Inside a tuple, which keeps Erlang from getting the bare bytes.
+      (:kept, run) => run
+      _            => do
+        let run = work(key)
+        BEAM.erlang.put(key, (:kept, run))
+        run
+      end
+    end
+  end
+
+  # Forgets every run of pixels when the colours are not the ones they were
+  # made with, or when there are very many.
+  foul useColours(colours: [Integer]) -> Void do
+    let kept: Integer = BEAM.erlang.length(BEAM.erlang.get_keys())
+    if BEAM.erlang.get(:colours) != colours || kept > 200000
+      let keys: [Any] = BEAM.erlang.get_keys()
+      keys.each { |key| forget(key) }
+      BEAM.erlang.put(:colours, colours)
+      ()
+    end
+  end
+
+  # Whoever draws keeps things of its own in there too.
+  foul forget(key: Any) -> Void do
+    match key do
+      (:run, _) => do
+        BEAM.erlang.erase(key)
+        ()
+      end
+      _         => ()
+    end
+  end
+end
+
+# ---------------------------------------------------------------------------
+# Pixels
+# ---------------------------------------------------------------------------
+
+# The screen as it is now. The cursor of a text mode shows if +cursor?+,
+# which whoever draws turns on and off to make it blink.
+foul render(m: Any, cursor?: Bool) -> Image do
+  let shape = layout(m)
+  if !graphics?(m)
+    renderText(m, shape, cursor?)
+  elif many?(m)
+    let table = (0..255).map { |i| peek(m, Slot.VGA_DAC + i) }
+    useColours(table)
+    pixels(m, shape, 4) { |planes| [0, 8, 16, 24].map { |shift| table.at(Bits.and(
+      Bits.shiftRight(planes, shift), 255
+    )).or(0) } }
+  else
+    let table = colours(m)
+    useColours(table)
+    if any?(peek(m, Slot.VGA_GC + 5), 0x20)
+      pixels(m, shape, 8) { |planes| pairs(planes, table) }
+    else
+      let enabled = Bits.and(peek(m, Slot.VGA_ATTR + 18), 15)
+      pixels(m, shape, 8) { |planes| planar(planes, enabled, table) }
+    end
+  end
+end
+
+private do
+  # One line of the image for every line of memory. +decode+ makes the
+  # colours that one place holds.
+  foul pixels(m: Any, shape: Layout, across: Integer, decode: Integer -> [Integer]) -> Image do
+    let height = shape.folded? then shape.lines else shape.lines / shape.tall
+    let rows = (0..height - 1).map do |line|
+      let row = shape.folded? then line / shape.tall else line
+      let fold = shape.folded? then line % shape.tall * 0x2000 else 0
+      joined(places(m, shape.start + row * shape.pitch + fold, shape.stride, shape.columns, decode))
+    end
+    Image { width: shape.columns * across, height: height, pixels: joined(rows) }
+  end
+
+  foul places(
+    m: Any, at: Integer, stride: Integer, left: Integer, decode: Integer -> [Integer]
+  ) -> [Binary] do
+    if left == 0
+      []
+    else
+      let planes = peek(m, Slot.VRAM + Bits.and(at, 0xFFFF))
+      let run = known((:run, planes)) do |_|
+        joined(decode(planes).map { |colour| bytesOf(colour) })
+      end
+      [run | places(m, at + stride, stride, left - 1, decode)]
+    end
+  end
+
+  let planar(planes: Integer, enabled: Integer, table: [Integer]) -> [Integer] do
+    [7, 6, 5, 4, 3, 2, 1, 0].map do |x|
+      let index = bit(
+        planes, x
+      ) + bit(planes, x + 8) * 2 + bit(planes, x + 16) * 4 + bit(planes, x + 24) * 8
+      table.at(Bits.and(index, enabled)).or(0)
+    end
+  end
+
+  # CGA's four colours: two bits a pixel, four pixels from each plane.
+  let pairs(planes: Integer, table: [Integer]) -> [Integer] do
+    [6, 4, 2, 0, 14, 12, 10, 8].map do |shift|
+      table.at(Bits.and(Bits.shiftRight(planes, shift), 3)).or(0)
+    end
+  end
+
+  foul renderText(m: Any, shape: Layout, cursor?: Bool) -> Image do
+    let table = colours(m)
+    useColours(table)
+    let position = (peek(m, Slot.VGA_CRTC + 14) * 256 + peek(m, Slot.VGA_CRTC + 15)) * shape.stride
+    let first = peek(m, Slot.VGA_CRTC + 10)
+    let last = Bits.and(peek(m, Slot.VGA_CRTC + 11), 31)
+    let lit? = cursor? && !any?(first, 0x20)
+    let blinks? = any?(peek(m, Slot.VGA_ATTR + 16), 8)
+    let rows = (0..shape.lines / shape.tall - 1).map do |row|
+      let cells = (0..shape.columns - 1).map do |column|
+        let place = Bits.and(shape.start + row * shape.pitch + column * shape.stride, 0xFFFF)
+        (Bits.and(peek(m, Slot.VRAM + place), 0xFFFF), lit? && place == position)
+      end
+      (0..shape.tall - 1).map do |line|
+        let beam? = line >= Bits.and(first, 31) && line <= last
+        joined(cells.map { |cell, here?| glyphLine(m, cell, line, here? && beam?, blinks?, table) })
+      end
+    end
+    Image {
+      width: shape.columns * 8,
+      height: shape.lines / shape.tall * shape.tall,
+      pixels: joined(rows.flatten)
+    }
+  end
+
+  foul glyphLine(
+    m: Any, cell: Integer, line: Integer, beam?: Bool, blinks?: Bool, table: [Integer]
+  ) -> Binary do
+    let row = Bits.and(
+      Bits.shiftRight(peek(m, Slot.VRAM + Bits.and(cell, 0xFF) * 32 + line), 16), 0xFF
+    )
+    let shape = beam? then 0xFF else row
+    let colour = Bits.shiftRight(cell, 8)
+    let ink = Bits.and(colour, 15)
+    let paper = Bits.and(Bits.shiftRight(colour, 4), blinks? then 7 else 15)
+    known((:run, (shape, ink, paper))) do |_|
+      let on = bytesOf(table.at(ink).or(0))
+      let off = bytesOf(table.at(paper).or(0))
+      joined([7, 6, 5, 4, 3, 2, 1, 0].map { |x| bit(shape, x) == 1 then on else off })
+    end
+  end
+end
+
+# ---------------------------------------------------------------------------
+# Text and files
+# ---------------------------------------------------------------------------
+
+# How many pixels wide the screen is now.
+foul width(m: Any) -> Integer = layout(m).columns * (graphics?(m) && many?(m) then 4 else 8)
+
+# The lines of a text mode, or a note of the size of a graphics mode.
+foul text(m: Any) -> String do
+  let shape = layout(m)
+  if graphics?(m)
+    let width = shape.columns * (many?(m) then 4 else 8)
+    let height = shape.folded? then shape.lines else shape.lines / shape.tall
+    "(graphics, ${width} by ${height})"
+  else
+    let rows = (0..shape.lines / shape.tall - 1).map do |row|
+      let line = (0..shape.columns - 1).map do |column|
+        let place = Bits.and(shape.start + row * shape.pitch + column * shape.stride, 0xFFFF)
+        character(Bits.and(peek(m, Slot.VRAM + place), 0xFF))
+      end
+      line.join("").trimEnd
+    end
+    rows.join("\n").trimEnd
+  end
+end
+
+private do
+  let character(code: Integer) -> String do
+    if code >= 32 && code < 127
+      String.fromCodepoint(code).or(" ")
+    else
+      code == 0 then " " else "."
+    end
+  end
+end
+
+# The image as the bytes of a PNG file, for Erlang to write: its zlib
+# does the packing.
+let png(image: Image) -> Any do
+  let size = image.width * 3
+  # Every line starts with a byte for its filter: none.
+  let lines = (0..image.height - 1).map do |row|
+    [0, BEAM.binary.part(image.pixels, row * size, size)]
+  end
+  let header = [number(image.width), number(image.height), [8, 2, 0, 0, 0]]
+  BEAM.erlang.iolist_to_binary([
+    [137, 80, 78, 71, 13, 10, 26, 10],
+    chunk("IHDR", BEAM.erlang.iolist_to_binary(header)),
+    chunk("IDAT", BEAM.zlib.compress(lines)),
+    chunk("IEND", "")
+  ])
+end
+
+private do
+  let number(value: Integer) -> [Integer] do
+    [24, 16, 8, 0].map { |shift| Bits.and(Bits.shiftRight(value, shift), 255) }
+  end
+
+  let chunk(name: String, content: Any) -> [Any] do
+    let sum: Integer = BEAM.erlang.crc32([name, content])
+    [number(BEAM.erlang.byte_size(content)), name, content, number(sum)]
+  end
+end

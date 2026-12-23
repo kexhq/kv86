@@ -1,0 +1,139 @@
+# The PC speaker, heard through ffplay, which comes with FFmpeg. Without it
+# the machine is silent.
+#
+# The processor notes each change of tone and when it came; a process of its
+# own turns the notes into samples and hands them to ffplay. That is started
+# when a sound begins and let go some time after the last. In a short silence
+# it is sent nothing: ffplay plays all it is given, so whatever waits there
+# when a sound starts is how late that sound will be.
+module KV86.Speaker
+
+using KV86.Word
+using KV86.Slot
+
+compiled do
+  let RATE   = 44100
+  let PERIOD = 10                              # milliseconds between looks at the notes
+  let LOUD   = 16000                           # of 32767
+  let LAG    = 20000000                        # nanoseconds behind the machine, against gaps
+  let REST   = 150000000                       # of silence, before nothing is sent
+  let CLOSE  = 3000000000                      # of silence, before the player is let go
+  let RETRY  = 1000000000                      # between starts of a player that ended
+end
+
+record Speaker do
+  machine : Any
+  port    : Any = :none
+  opened  : Integer = -1000000000              # the machine's time when it was
+  tone    : Integer = 0                        # the timer count of a period, or 0
+  quiet   : Integer = 0                        # when the last tone ended
+  until   : Integer = 0                        # the machine's time that has been played
+  spare   : Integer = 0                        # nanoseconds of it too short for a sample
+  phase   : Integer = 0                        # how far into a wave, in timer ticks * RATE
+end
+
+# Erlang wants the name as a list of characters.
+let player -> Any = BEAM.os.find_executable(BEAM.unicode.characters_to_list("ffplay"))
+
+# The samples of +count+ steps of a square wave, and the phase after them.
+let wave(tone: Integer, phase: Integer, count: Integer) -> (Binary, Integer) do
+  if tone == 0
+    (Binary.fromHex("0000".repeat(count)).or(Binary.empty), 0)
+  else
+    let whole = tone * KV86.Speaker.RATE
+    let samples = (0..count - 1).map do |i|
+      let high? = (phase + i * 1193182) % whole < whole / 2
+      high? then KV86.Speaker.LOUD else 0 - KV86.Speaker.LOUD
+    end
+    let bytes = samples.map { |s| [Bits.and(s, 0xFF), Bits.and(Bits.shiftRight(s, 8), 0xFF)] }
+    let sound = Binary.fromBytes(bytes.flatten.map { |byte| byte.to(Byte).or(0) })
+    (sound, (phase + count * 1193182) % whole)
+  end
+end
+
+private do
+  foul opened(program: Any) -> Any do
+    BEAM.erlang.open_port((:spawn_executable, program), [
+      :binary,
+      (:args, [
+        "-loglevel", "quiet", "-nodisp", "-autoexit", "-probesize", "32",
+        "-analyzeduration", "0", "-fflags", "nobuffer",
+        "-f", "s16le", "-ar", "44100", "-i", "-"
+      ])
+    ])
+  end
+
+  foul open?(speaker: Speaker) -> Bool = BEAM.erlang.port_info(speaker.port) != :undefined
+
+  # Starts a player for a sound, also if the last one ended or was stopped,
+  # and lets it go when it has been quiet.
+  foul attended(speaker: Speaker, now: Integer) -> Speaker do
+    let m = speaker.machine
+    let sound? = speaker.tone != 0 || peek(m, Slot.TONE_HEAD) != peek(m, Slot.TONE_TAIL)
+    if open?(speaker)
+      if !sound? && now - speaker.quiet > KV86.Speaker.CLOSE
+        BEAM.erlang.port_close(speaker.port)
+        Speaker { ...speaker, port: :none }
+      else
+        speaker
+      end
+    elif sound? && now - speaker.opened >= KV86.Speaker.RETRY
+      Speaker { ...speaker, port: opened(player), opened: now }
+    else
+      speaker
+    end
+  end
+end
+
+serving Speaker do
+  foul starting do
+    self.play if player != false
+  end
+
+  foul async slot play do
+    let now = peek(@machine, Slot.CLOCK) - KV86.Speaker.LAG
+    new = played(attended(this, now), now)
+    self.after(KV86.Speaker.PERIOD).play
+  end
+end
+
+private do
+  # Plays the notes up to +now+, one after the other.
+  foul played(speaker: Speaker, now: Integer) -> Speaker do
+    let m = speaker.machine
+    let head = peek(m, Slot.TONE_HEAD)
+    let at = peek(m, Slot.TONES + head * 2)
+    if head != peek(m, Slot.TONE_TAIL) && at <= now
+      let before = sounded(speaker, at)
+      let tone = peek(m, Slot.TONES + head * 2 + 1)
+      poke(m, Slot.TONE_HEAD, Bits.and(head + 1, 255))
+      let quiet = tone == 0 && before.tone != 0 then at else before.quiet
+      played(Speaker { ...before, tone: tone, quiet: quiet }, now)
+    else
+      sounded(speaker, now)
+    end
+  end
+
+  # The player can end at any moment, also between a look and a write.
+  foul hand(speaker: Speaker, sound: Binary) -> Void do
+    BEAM.erlang.port_command(speaker.port, sound)
+    ()
+  rescue |_error|
+    ()
+  end
+
+  # Sends what the present tone sounds like up to +now+.
+  foul sounded(speaker: Speaker, now: Integer) -> Speaker do
+    let passed = now - speaker.until
+    if passed <= 0
+      speaker
+    elif speaker.tone == 0 && speaker.until - speaker.quiet >= KV86.Speaker.REST
+      Speaker { ...speaker, until: now, spare: 0, phase: 0 }
+    else
+      let units = passed.min(1000000000) * KV86.Speaker.RATE + speaker.spare
+      let (sound, phase) = wave(speaker.tone, speaker.phase, units / 1000000000)
+      hand(speaker, sound)
+      Speaker { ...speaker, until: now, spare: units % 1000000000, phase: phase }
+    end
+  end
+end

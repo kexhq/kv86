@@ -1,0 +1,166 @@
+# Disk images. Each drive is a server that has the image file open, so what
+# the machine writes goes to the file while the processor runs on.
+#
+# The processor's side keeps what it has read, 64 KB at a time, in its
+# process dictionary, and so waits for a server only the first time.
+module KV86.Disk
+
+using FS
+
+record Drive do
+  number    : Integer                          # as the BIOS counts: 0 for A:, 80h for C:
+  image     : Server<ImageFile>                # has the file open
+  sectors   : Integer
+  cylinders : Integer
+  heads     : Integer
+  track     : Integer                          # sectors in one
+end
+
+type DiskError = CannotOpen(String)
+               | NotAnImage(String)
+
+compiled do
+  let CHUNK = 65536
+end
+
+# The file behind a drive. With +scratch?+ it never changes: what the machine
+# writes is gone when it stops.
+record ImageFile do
+  path     : String
+  scratch? : Bool
+  file     : FileHandle<CanRead, CanWrite>? = None
+end
+
+serving ImageFile do
+  foul starting do
+    new.file = FS.File.open(@path, FS.ReadWrite).to(Optional)
+  end
+
+  foul slot chunk(index: Integer) -> Binary do
+    match @file do
+      None       => Binary.empty
+      Just(file) => do
+        file.seek(index * KV86.Disk.CHUNK)
+        match file.get do
+          Ok(Just(data)) => data
+          _              => Binary.empty
+        end
+      end
+    end
+  end
+
+  foul async slot save(offset: Integer, data: Binary) do
+    match @file do
+      Just(file) when !@scratch? => do
+        file.seek(offset)
+        file.put(data)
+        ()
+      end
+      _ => ()
+    end
+  end
+
+  # Answers once everything sent before it is in the file.
+  slot settled -> Bool = true
+end
+
+# Puts the image at +path+ in drive +number+.
+foul insert(number: Integer, path: String, scratch?: Bool) -> Drive or! DiskError do
+  let size = FS.File.size(path).or(0)
+  if !FS.File.exists?(path)
+    # Opened to be written, a file that is not there would be created.
+    Error(CannotOpen(path))
+  elif size < 512
+    Error(NotAnImage(path))
+  else
+    let sectors = size / 512
+    let image = Process.spawn(ImageFile { path: path, scratch?: scratch? })
+    # Reading the partition table takes a drive to read it from.
+    let plain = Drive {
+      number: number, image: image, sectors: sectors,
+      cylinders: 0, heads: 0, track: 0
+    }
+    let (cylinders, heads, track) = number < 0x80 then floppy(sectors) else fixed(plain)
+    let drive = Drive { ...plain, cylinders: cylinders, heads: heads, track: track }
+    BEAM.erlang.put((:drive, number), drive)
+    Ok(drive)
+  end
+end
+
+foul inserted(number: Integer) -> Drive? do
+  match BEAM.erlang.get((:drive, number)) do
+    :undefined => None
+    found      => Just(found)
+  end
+end
+
+# Waits until everything written is in the files.
+foul settle -> Void do
+  [0, 1, 0x80, 0x81].each do |number|
+    if let Just(drive) = inserted(number)
+      drive.image.settled
+      ()
+    end
+  end
+end
+
+# The 512 bytes of the sector +at+ from the start of the disk.
+foul read(drive: Drive, at: Integer) -> Binary do
+  let offset = at * 512
+  chunk(drive, offset / KV86.Disk.CHUNK).slice(offset % KV86.Disk.CHUNK, 512)
+end
+
+foul write(drive: Drive, at: Integer, data: Binary) -> Void do
+  let offset = at * 512
+  let index = offset / KV86.Disk.CHUNK
+  let start = offset % KV86.Disk.CHUNK
+  let old = chunk(drive, index)
+  let changed = old.take(start) + data + old.drop(start + 512)
+  BEAM.erlang.put((:chunk, drive.number, index), (:kept, changed))
+  drive.image.save(offset, data)
+end
+
+private do
+  foul chunk(drive: Drive, index: Integer) -> Binary do
+    match BEAM.erlang.get((:chunk, drive.number, index)) do
+      # Inside a tuple: on its own a Binary goes to Erlang as raw bytes, and
+      # would come back as them.
+      (:kept, data) => data
+      _             => do
+        let found = drive.image.chunk(index).or(Binary.empty)
+        BEAM.erlang.put((:chunk, drive.number, index), (:kept, found))
+        found
+      end
+    end
+  end
+
+  let floppy(sectors: Integer) -> (Integer, Integer, Integer) do
+    match sectors do
+      320  => (40, 1, 8)
+      360  => (40, 1, 9)
+      640  => (40, 2, 8)
+      720  => (40, 2, 9)
+      1440 => (80, 2, 9)
+      2400 => (80, 2, 15)
+      5760 => (80, 2, 36)
+      _    => (80, 2, 18)
+    end
+  end
+
+  # The geometry the disk was partitioned with, which shows in where its
+  # partitions end, or else the usual one for its size.
+  foul fixed(drive: Drive) -> (Integer, Integer, Integer) do
+    let table = read(drive, 0)
+    let byte = { |at| table.get(at, 0) }
+    let used = [446, 462, 478, 494].filter { |at| byte(at + 4) != 0 }
+    let ends = used.map { |at| (byte(at + 5) + 1, Bits.and(byte(at + 6), 63)) }
+    let found = ends.find { |heads, track| heads > 1 && track > 0 }
+    let (heads, track) = found.or(usual(drive.sectors))
+    ((drive.sectors / (heads * track)).min(1024), heads, track)
+  end
+
+  let usual(sectors: Integer) -> (Integer, Integer) do
+    let heads = [16, 32, 64, 128].find { |count| sectors / (count * 63) <= 1024 }
+    (heads.or(255), 63)
+  end
+end

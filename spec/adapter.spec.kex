@@ -1,0 +1,20 @@
+using KV86.Word
+using KV86.Slot, as: Slot
+using KV86.Adapter
+using KV86.Machine, only: [create]
+
+describe("the video BIOS in virtual 8086 mode") do
+  it("leaves its writes to the ROM, in order") do
+    let m = create(2)
+    poke(m, Slot.SYSTEM, 0x20000)
+    program(m, Slot.VGA_CRTC + 9, 0x4F)
+    assert(peek(m, Slot.VGA_CRTC + 9) != 0x4F)
+    nextStep(m)
+    assert((peek(m, Slot.EDX), peek(m, Slot.EAX)) == (0x3D4, 9))
+    nextStep(m)
+    assert((peek(m, Slot.EDX), peek(m, Slot.EAX)) == (0x3D5, 0x4F))
+    assert(!waiting?)
+    nextStep(m)
+    assert(peek(m, Slot.FLAGS) == 1)
+  end
+end

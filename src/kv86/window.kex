@@ -1,0 +1,211 @@
+# The monitor, keyboard and mouse: a window, through Erlang's wx and OpenGL.
+#
+# The window has a process of its own, which puts keys and mouse movements in
+# the machine's input ring, and +KV86.Painter+ is another. The processor never
+# waits for them, and a key never waits for a picture.
+#
+# Clicking in the window gives the mouse to the machine. The host key, Right
+# Command on a Mac or Right Control anywhere, takes it back.
+module KV86.Window
+
+using KV86.Word
+using KV86.Slot
+using KV86.Screen
+using KV86.Keys, only: [scansOf]
+using KV86.Painter
+using KV86.Pointer
+using KV86.Machine, only: [sendScan, sendMouse, stop]
+
+compiled do
+  let BLANK_CURSOR = 26
+  let ARROW_CURSOR = 1
+end
+
+record Window do
+  env       : Any                              # wx's, from the process that started it
+  frame     : Any
+  canvas    : Any
+  painter   : Server<Painter>
+  machine   : Any
+  pointer   : Pointer? = None                  # there is one while the machine has the mouse
+  buttons   : Integer = 0                      # down, as the machine counts them
+  held      : [Integer] = []                   # keys the machine thinks are down
+end
+
+let hostKey -> String do
+  System.macOS? then "Right Command or Right Control" else "Right Control"
+end
+
+# The title says how to get in, and once in, how to get out.
+let freeTitle -> String = "kv86: click to give it the mouse"
+let capturedTitle -> String = "kv86: press ${hostKey} to get the mouse back"
+
+# Opens a window on +machine+.
+foul open(machine: Any) -> Server<Window> do
+  let wx = BEAM.wx.new()
+  let frame = BEAM.wxFrame.new(wx, -1, freeTitle, [(:size, (960, 740))])
+  # Colours of red, green and blue, and two buffers.
+  let canvas = BEAM.wxGLCanvas.new(frame, [(:attribList, [1, 4, 0]), (:style, 262144)])
+  BEAM.wxFrame.show(frame)
+  let context = BEAM.wxGLContext.new(canvas)
+  let painter = Process.spawn(Painter {
+    env: BEAM.wx.get_env(), canvas: canvas, context: context, machine: machine
+  })
+  Process.spawn(Window {
+    env: BEAM.wx.get_env(), frame: frame, canvas: canvas,
+    painter: painter, machine: machine
+  })
+end
+
+private do
+  foul onEvent(widget: Any, kind: Atom, handler: (Any, Any) -> Void) -> Void do
+    BEAM.wxEvtHandler.connect(widget, kind, [(:callback, handler)])
+    ()
+  end
+
+  # The key of an event, and whether it is the host key. wx has one code for
+  # both of a pair, so that takes the system's own: from macOS, X11 and
+  # Windows, which marks the right one with a flag.
+  let keyOf(event: Any) -> (Integer, Bool) do
+    match event do
+      (:wx, _, _, _, (:wxKey, _, _, _, code, _, _, _, _, _, raw, flags)) => do
+        (code, hostKey?(code, raw, flags))
+      end
+      _ => (0, false)
+    end
+  end
+
+  let hostKey?(code: Integer, raw: Integer, flags: Integer) -> Bool do
+    let mac? = (code == 308 && raw == 54) || (code == 396 && raw == 62)
+    let windows? = code == 308 && raw == 17 && bit(flags, 24) == 1
+    mac? || windows? || (code == 308 && raw == 0xFFE4)
+  end
+
+  let placeOf(event: Any) -> (Integer, Integer) do
+    match event do
+      (:wx, _, _, _, (:wxMouse, _, x, y, _, _, _, _, _, _, _, _, _, _)) => (x, y)
+      _ => (0, 0)
+    end
+  end
+
+  foul showPointer(window: Window, kind: Integer) -> Void do
+    BEAM.wxWindow.setCursor(window.canvas, BEAM.wxCursor.new(kind))
+    ()
+  end
+end
+
+private do
+  # Hands the mouse to the machine.
+  foul capture(window: Window, place: (Integer, Integer)) -> Pointer do
+    let size: (Integer, Integer) = BEAM.wxWindow.getClientSize(window.canvas)
+    let (width, height) = size
+    showPointer(window, KV86.Window.BLANK_CURSOR)
+    BEAM.wxFrame.setTitle(window.frame, capturedTitle)
+    BEAM.wxWindow.warpPointer(window.canvas, width / 2, height / 2)
+    pointerSent(place, (width / 2, height / 2))
+  end
+
+  # Takes the mouse back, and lets go of all that is down in the machine.
+  foul release(window: Window) -> Void do
+    window.held.each { |code| scansOf(code, false).each { |scan| sendScan(window.machine, scan) } }
+    if window.pointer.set?
+      sendMouse(window.machine, 0, 0, 0) if window.buttons != 0
+      showPointer(window, KV86.Window.ARROW_CURSOR)
+      BEAM.wxFrame.setTitle(window.frame, freeTitle)
+      ()
+    end
+  end
+end
+
+serving Window do
+  foul starting do
+    BEAM.wx.set_env(@env)
+    let canvas = @canvas
+    onEvent(@frame, :close_window) { |_, _| self.close }
+    onEvent(canvas, :kill_focus) { |_, _| self.leave }
+    onEvent(canvas, :key_down) { |event, _| self.key(keyOf(event), true) }
+    onEvent(canvas, :key_up) { |event, _| self.key(keyOf(event), false) }
+    onEvent(canvas, :motion) { |event, _| self.move(placeOf(event)) }
+    # The second press of a double click is an event of its own.
+    [
+      (:left_down, 1), (:left_dclick, 1), (:right_down, 2),
+      (:right_dclick, 2), (:middle_down, 4), (:middle_dclick, 4)
+    ].each do |kind, button|
+      onEvent(canvas, kind) { |event, _| self.press(button, placeOf(event)) }
+    end
+    [(:left_up, 1), (:right_up, 2), (:middle_up, 4)].each do |kind, button|
+      onEvent(canvas, kind) { |_, _| self.lift(button) }
+    end
+    BEAM.wxWindow.setFocus(canvas)
+  end
+
+  foul async slot key(pressed: (Integer, Bool), down?: Bool) do
+    let (code, host?) = pressed
+    if host?
+      self.leave if down?
+    else
+      let machine = @machine
+      scansOf(code, down?).each { |scan| sendScan(machine, scan) }
+      let others = @held.reject { |other| other == code }
+      new.held = down? then [code | others] else others
+    end
+  end
+
+  foul async slot press(button: Integer, place: (Integer, Integer)) do
+    match @pointer do
+      None    => do
+        # The click that captures the mouse is not the machine's.
+        new.pointer = Just(capture(this, place))
+      end
+      Just(_) => do
+        let buttons = Bits.or(@buttons, button)
+        sendMouse(@machine, 0, 0, buttons)
+        new.buttons = buttons
+      end
+    end
+  end
+
+  foul async slot lift(button: Integer) do
+    if @pointer.set? && any?(@buttons, button)
+      let buttons = @buttons - button
+      sendMouse(@machine, 0, 0, buttons)
+      new.buttons = buttons
+    end
+  end
+
+  foul async slot move(place: (Integer, Integer)) do
+    match @pointer do
+      None          => ()
+      Just(pointer) => do
+        let (width, height) = BEAM.wxWindow.getClientSize(@canvas)
+        let (_, _, shown, _) = fitted(width, height)
+        let wide = Screen.width(@machine).max(640)
+        let (moved, across, down) = pointer.follow(place, wide, shown)
+        sendMouse(@machine, across, down, @buttons) if across != 0 || down != 0
+        if moved.astray?(width.min(height) / 2)
+          let (middleX, middleY) = moved.middle
+          BEAM.wxWindow.warpPointer(@canvas, middleX, middleY)
+          new.pointer = Just(moved.sentBack)
+        else
+          new.pointer = Just(moved)
+        end
+      end
+    end
+  end
+
+  # The host key, or another window coming to the front.
+  foul async slot leave do
+    release(this)
+    new.pointer = None
+    new.buttons = 0
+    new.held = []
+  end
+
+  foul async slot close -> Async do
+    stop(@machine)
+    @painter.finish
+    # Only hidden: wx destroys it when the program ends, and must not do it twice.
+    BEAM.wxFrame.hide(@frame)
+    Done
+  end
+end

@@ -1,0 +1,100 @@
+# kv86
+
+A 386 PC written in Kex: processor, chipset, VGA, BIOS, disks, keyboard and
+mouse. It starts from your own disk images, in a window or without one.
+
+There is no Microsoft software in here. To run Windows 3.11 you need an image
+of a disk with DOS and Windows on it. On MS-DOS it runs in 386 enhanced mode,
+on FreeDOS only in standard mode, with `win /s`. See [What works](#what-works).
+
+## Run it
+
+Needs Kex 0.4.0-rc.7 or later, and an Erlang with wx (Homebrew's has it).
+
+```sh
+tey run -- run --hda dos.img                    # a hard disk
+tey run -- run --fda setup1.img --hda dos.img   # start from the floppy
+```
+
+Images are raw sectors: `.img` or `.ima`, not `.vhd` or `.qcow2`. A machine
+starts from the floppy if there is one with a system on it. Writes go to the
+image; `--scratch` leaves it as it was. `--memory` sets the megabytes, 16 if
+not given.
+
+Click in the window to give the mouse to the machine. Right Command on a Mac,
+or Right Control on any computer, takes it back; so does switching to another
+window. The title says which.
+
+For a new hard disk, make an empty file and partition it from DOS:
+
+```sh
+dd if=/dev/zero of=dos.img bs=1m count=0 seek=200
+```
+
+Then `fdisk`, start again, and `format c: /s`.
+
+### Without a window
+
+```sh
+tey run -- headless --hda dos.img --scratch --seconds 5 \
+  --type 'dir\n' --type '@20,0,0' --picture screen.png
+```
+
+runs for five seconds of the machine's own time, types, moves the mouse, runs
+five seconds after each, prints the text on the screen and saves a picture.
+Time is counted in instructions here, so a run is the same every time.
+
+## What is in the machine
+
+- An 80386: real, protected and virtual 8086 mode, paging, task switching,
+  privilege levels, debug traps. No 387; programs are told so.
+- Two 8259 interrupt controllers, an 8254 timer, a CMOS clock, a PS/2 keyboard
+  and mouse.
+- VGA with 256 KB: text, CGA, planar and 256-colour modes, and 800 by 600 in
+  16 colours (mode 6Ah, or VESA mode 102h).
+- Up to four disks, through the BIOS. There is no IDE or floppy controller to
+  talk to directly, so leave 32-bit disk access off in Windows.
+- The PC speaker, played through `ffplay` if FFmpeg is installed; `--mute`
+  turns it off. Tones only, not samples.
+- No sound card, serial ports, network or DMA transfers.
+
+## What works
+
+Tried, and working:
+
+- FreeDOS 1.3: from floppy; `fdisk`, `format` and `sys` on a new hard disk;
+  and from that hard disk.
+- JEMMEX, which does what EMM386 does: DOS in virtual 8086 mode, with EMS and
+  upper memory.
+- HDPMI32, and 32-bit protected-mode programs with threads on top of it.
+- OpenGEM: a desktop in 640 by 480 and 800 by 600 with 16 colours, used with
+  the mouse.
+- Prince of Persia 1.4: its setup, the title and the start of level 1.
+- MS-DOS 6.22, from a hard disk.
+- Windows 3.11 on MS-DOS 6.22, in 386 enhanced mode: Program Manager, and a DOS
+  prompt both full screen and in a window.
+- Windows 3.11 on FreeDOS: its setup, and Program Manager in standard mode.
+  Enhanced mode does not start on FreeDOS, here or in QEMU: with kernel 2043
+  it says "Unsupported MS-DOS version", with 2046 it just ends.
+
+## How it works
+
+The whole computer is one Erlang `atomics` array: registers, devices, TLB,
+video memory and RAM. `src/kv86/slot.kex` is its map. Instructions are decoded
+once, a block at a time, into closures, and kept until something writes over
+them. The window, the picture in it, the speaker and each disk image are
+servers of their own, beside the process that runs the processor.
+
+## Test it
+
+```sh
+tey test
+```
+
+runs the specs. Two larger suites are not part of the package:
+
+- [SingleStepTests/80386](https://github.com/SingleStepTests/80386), recorded
+  from a real 386: `tey vectors -- v1_ex_real_mode --limit 500`.
+- [test386.asm](https://github.com/barotto/test386.asm), for protected mode.
+  Build it with `POST_PORT` 80h and `OUT_PORT` E9h; `tey rom -- test386.bin`
+  ends with code FF, and prints what its reference file holds.

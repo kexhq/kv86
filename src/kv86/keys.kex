@@ -1,0 +1,203 @@
+# What the keys of a US keyboard type, as the BIOS sees them: by scan code of
+# set 1.
+module KV86.Keys
+
+let plainText -> String = "??1234567890-=\u{8}\tqwertyuiop[]\r?asdfghjkl;'`?\\zxcvbnm,./?*? "
+let shiftText -> String = "??!@#$%^&*()_+\u{8}\tQWERTYUIOP{}\r?ASDFGHJKL:\"~?|ZXCVBNM<>??*? "
+
+# The bit of 0040:0017 that a key held down sets, or 0.
+let shiftOf(code: Integer, extended?: Bool) -> Integer do
+  match code do
+    0x2A => extended? then 0 else 2
+    0x36 => extended? then 0 else 1
+    0x1D => 4
+    0x38 => 8
+    _    => 0
+  end
+end
+
+# The bit of 0040:0017 that a lock key turns, or 0.
+let lockOf(code: Integer) -> Integer do
+  match code do
+    0x3A => 0x40
+    0x45 => 0x20
+    0x46 => 0x10
+    _    => 0
+  end
+end
+
+# Scan code in the high byte, character in the low, or 0 for a key that types
+# nothing.
+let typed(code: Integer, shifts: Integer, extended?: Bool) -> Integer do
+  let shift? = KV86.Word.any?(shifts, 3)
+  let control? = KV86.Word.any?(shifts, 4)
+  let alt? = KV86.Word.any?(shifts, 8)
+  if code >= 0x3B && code <= 0x44
+    functionKey(code, shift?, control?, alt?)
+  elif code == 0x57 || code == 0x58
+    (code + 0x2E) * 256
+  elif code >= 0x47 && code <= 0x53
+    pad(code, extended?, shift? != KV86.Word.any?(shifts, 0x20), control?)
+  elif code == 1
+    0x011B
+  elif code == 0x35 && extended?
+    0xE02F
+  elif code == 0x1C && extended?
+    0xE00D
+  elif code < 0x3A
+    character(code, shifts, shift?, control?, alt?)
+  else
+    0
+  end
+end
+
+private do
+  let functionKey(code: Integer, shift?: Bool, control?: Bool, alt?: Bool) -> Integer do
+    if alt?
+      (code + 0x2D) * 256
+    elif control?
+      (code + 0x23) * 256
+    else
+      (shift? then code + 0x19 else code) * 256
+    end
+  end
+
+  # The numeric pad, and the grey keys that share its codes.
+  let pad(code: Integer, extended?: Bool, digits?: Bool, control?: Bool) -> Integer do
+    let digit = "789-456+1230.".at(code - 0x47).or(' ')
+    if code == 0x4A || code == 0x4E || (digits? && !extended?)
+      code * 256 + digit.codepoint
+    elif control?
+      let moved = match code do
+        0x4B => 0x73
+        0x4D => 0x74
+        0x47 => 0x77
+        0x4F => 0x75
+        0x49 => 0x84
+        0x51 => 0x76
+        _    => code
+      end
+      moved * 256
+    else
+      code * 256 + (extended? then 0xE0 else 0)
+    end
+  end
+
+  let character(
+    code: Integer, shifts: Integer, shift?: Bool, control?: Bool, alt?: Bool
+  ) -> Integer do
+    let plain = plainText.at(code).or('?').codepoint
+    let letter? = plain >= 97 && plain <= 122
+    let upper? = letter? && KV86.Word.any?(shifts, 0x40) then !shift? else shift?
+    let typed = upper? then shiftText.at(code).or('?').codepoint else plain
+    if alt?
+      code >= 2 && code <= 0x0D then (code + 0x76) * 256 else code * 256
+    elif control?
+      if letter?
+        code * 256 + plain - 96
+      else
+        match code do
+          0x1A => 0x1A1B
+          0x2B => 0x2B1C
+          0x1B => 0x1B1D
+          0x1C => 0x1C0A
+          0x0E => 0x0E7F
+          0x39 => 0x3920
+          _    => 0
+        end
+      end
+    elif typed == 63 && code != 0x35
+      0
+    elif code == 0x0F && shift?
+      0x0F00
+    else
+      code * 256 + typed
+    end
+  end
+end
+
+# The scan codes that type +text+: each key down and up again, with shift
+# around the characters that need it.
+let scansFor(text: String) -> [Integer] do
+  text.chars.map do |character|
+    let wanted = character == '\n' then '\r' else character
+    match (position(plainText, wanted), position(shiftText, wanted)) do
+      (Just(code), _)    => [code, code + 0x80]
+      (None, Just(code)) => [0x2A, code, code + 0x80, 0xAA]
+      _                  => []
+    end
+  end.flatten
+end
+
+private do
+  let position(keys: String, wanted: Char) -> Integer? do
+    let coded = keys.chars.mapIndexed { |key, code| (key, code) }
+    coded.find { |key, _| key == wanted }.map { |_, code| code }
+  end
+end
+
+# The scan codes of the key that wxWidgets calls +code+, for going down or
+# coming up; none for a key a PC does not have. Keys that came with the 101
+# key keyboard are preceded by E0h.
+let scansOf(code: Integer, down?: Bool) -> [Integer] do
+  let release = down? then 0 else 0x80
+  let (extended?, scan) = keyFor(code)
+  if scan == 0
+    []
+  else
+    extended? then [0xE0, scan + release] else [scan + release]
+  end
+end
+
+private do
+  let keyFor(code: Integer) -> (Bool, Integer) do
+    match code do
+      8        => (false, 0x0E)
+      9        => (false, 0x0F)
+      13       => (false, 0x1C)
+      27       => (false, 0x01)
+      32       => (false, 0x39)
+      127      => (true, 0x53)
+      306      => (false, 0x2A)
+      307      => (false, 0x38)
+      # Control, which on a Mac is the Command key, and the real one there.
+      308, 396 => (false, 0x1D)
+      311      => (false, 0x3A)
+      312      => (true, 0x4F)
+      313      => (true, 0x47)
+      314      => (true, 0x4B)
+      315      => (true, 0x48)
+      316      => (true, 0x4D)
+      317      => (true, 0x50)
+      322      => (true, 0x52)
+      350      => (false, 0x57)
+      351      => (false, 0x58)
+      364      => (false, 0x45)
+      365      => (false, 0x46)
+      366      => (true, 0x49)
+      367      => (true, 0x51)
+      370      => (true, 0x1C)
+      387      => (false, 0x37)
+      388      => (false, 0x4E)
+      390      => (false, 0x4A)
+      391      => (false, 0x53)
+      392      => (true, 0x35)
+      _        => otherKey(code)
+    end
+  end
+
+  let otherKey(code: Integer) -> (Bool, Integer) do
+    if code >= 340 && code <= 349
+      (false, 0x3B + code - 340)
+    elif code >= 324 && code <= 333
+      let pad = [0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49]
+      (false, pad.at(code - 324).or(0))
+    elif code > 32 && code < 127
+      let key = String.fromCodepoint(code).or("").lowerCase.first.or('?')
+      let found = position(plainText, key)
+      (false, (found.set? then found else position(shiftText, key)).or(0))
+    else
+      (false, 0)
+    end
+  end
+end

@@ -1,0 +1,123 @@
+# The command line: "kv86 --hda disk.img" starts a computer.
+using KV86.Machine
+using KV86.Disk
+using KV86.Screen
+using KV86.Window
+using KV86.Speaker
+using KV86.Word, only: [peek]
+using KV86.Cpu, only: [registersText]
+using KV86.Keys, only: [scansFor]
+using OptionParser
+
+let CLI = OptionParser.define("kv86", "A 386 PC, with your disk images in it")
+  .string("fda", Just('a'), "Floppy disk image for drive A:", None, false)
+  .string("fdb", Just('b'), "Floppy disk image for drive B:", None, false)
+  .string("hda", Just('c'), "Hard disk image for drive C:", None, false)
+  .string("hdb", Just('d'), "Hard disk image for a second hard disk", None, false)
+  .integer("memory", Just('m'), "Megabytes of memory, 2 to 64", Just("16"), false)
+  .flag("scratch", Just('s'), "Leave the images as they are: forget what is written")
+  .flag("mute", None, "run: no sound")
+  .command("run", "Start the computer in a window", ~inWindow)
+  .command("headless", "Start it without a window, for tests", ~headless)
+  .integer(
+    "seconds",
+    Just('n'),
+    "headless: run for so long, by the machine's own clock",
+    Just("30"),
+    false
+  )
+  .repeated(
+    "type",
+    Just('t'),
+    "headless: then type this (or @dx,dy,buttons for the mouse), and run as long again"
+  )
+  .string("picture", Just('p'), "headless: save the last screen in this PNG file", None, false)
+
+main(args) do
+  System.exit(CLI.run(args))
+end
+
+# The machine the options ask for, or why there is none.
+foul assembled(options: ParsedOptions) -> Any or! DiskError do
+  let scratch? = options.flagEnabled?("scratch")
+  let m = Machine.create(options.integerValue("memory").or(16).clamp(2, 64))
+  [("fda", 0), ("fdb", 1), ("hda", 0x80), ("hdb", 0x81)].each do |name, number|
+    let path = options.value(name, "")
+    Disk.insert(number, path, scratch?).try if !path.empty?
+  end
+  Ok(m)
+rescue |error|
+  Error(error)
+end
+
+foul inWindow(options: ParsedOptions) -> Integer do
+  match assembled(options) do
+    Error(error) => do
+      IO.printError(explained(error))
+      1
+    end
+    Ok(m)        => do
+      Window.open(m)
+      Process.spawn(Speaker { machine: m }) if !options.flagEnabled?("mute")
+      Machine.run(m, Real) { |_| false }
+      Disk.settle
+      0
+    end
+  end
+end
+
+foul headless(options: ParsedOptions) -> Integer do
+  match assembled(options) do
+    Error(error) => do
+      IO.printError(explained(error))
+      1
+    end
+    Ok(m)        => do
+      let seconds = options.integerValue("seconds").or(30).to(Float).or(30.0)
+      let begun: Integer = BEAM.erlang.monotonic_time(:millisecond)
+      runFor(m, seconds)
+      options.list("type").each do |text|
+        perform(m, text)
+        runFor(m, seconds)
+      end
+      Disk.settle
+      let spent: Integer = BEAM.erlang.monotonic_time(:millisecond) - begun
+      IO.printLine(Screen.text(m))
+      IO.printError("${peek(m, KV86.Slot.STEPS)} instructions in ${spent} ms")
+      IO.printError(registersText(m))
+      let picture = options.value("picture", "")
+      if !picture.empty?
+        BEAM.file.write_file(picture, Screen.png(Screen.render(m, true)))
+      end
+      0
+    end
+  end
+end
+
+# Types +text+, or for "@dx,dy,buttons" moves the mouse with those buttons down.
+foul perform(m: Any, text: String) -> Void do
+  if text.startsWith?("@")
+    let numbers = text.drop(1).split(",").map { |part| Integer.parse(part).or(0) }
+    Machine.sendMouse(m, numbers.at(0).or(0), numbers.at(1).or(0), numbers.at(2).or(0))
+  else
+    scansFor(text.replace("\\n", "\n")).each do |scan|
+      # A typist, not a flood: the BIOS keeps 15 keys.
+      Machine.sendScan(m, scan)
+      runFor(m, 0.03)
+    end
+  end
+end
+
+# Runs for +seconds+ of the machine's own time.
+foul runFor(m: Any, seconds: Float) -> Void do
+  let until = peek(m, KV86.Slot.CLOCK) + (seconds * 1000000000).round
+  Machine.run(m, Counted) { |machine| peek(machine, KV86.Slot.CLOCK) >= until }
+  ()
+end
+
+let explained(error: DiskError) -> String do
+  match error do
+    CannotOpen(path) => "cannot open ${path}"
+    NotAnImage(path) => "${path} is too small to be a disk image"
+  end
+end

@@ -1,0 +1,44 @@
+using KV86.Pointer
+
+# Clicked at the middle, which is where it was then sent.
+let start -> Pointer = pointerSent((400, 300), (400, 300))
+
+describe("a captured pointer") do
+  it("counts each movement once") do
+    let (first, a, _) = start.follow((410, 300), 1, 1)
+    let (_, b, _) = first.follow((415, 298), 1, 1)
+    assert(a == 10)
+    assert(b == 5)
+  end
+
+  it("does not count the way back to the middle") do
+    let (far, _, _) = start.follow((700, 300), 1, 1)
+    assert(far.astray?(300))
+    # One more event from before the move, then the first one after it.
+    let (late, a, _) = far.sentBack.follow((705, 300), 1, 1)
+    let (home, b, _) = late.follow((402, 300), 1, 1)
+    assert(a == 5)
+    assert(b == 2)
+    assert(!home.sent?)
+  end
+
+  it("counts from the middle after a click elsewhere") do
+    let (home, a, _) = pointerSent((50, 40), (400, 300)).follow((403, 300), 1, 1)
+    let (_, b, _) = home.follow((398, 300), 1, 1)
+    assert(a == 3)
+    assert(b == -5)
+  end
+
+  it("follows a turn back after a click in the middle") do
+    let (out, _, _) = start.follow((500, 300), 1, 1)
+    let (_, a, _) = out.follow((440, 300), 1, 1)
+    assert(a == -60)
+  end
+
+  it("keeps what is too small to move a pixel") do
+    let (one, a, _) = start.follow((401, 300), 640, 960)
+    let (_, b, _) = one.follow((402, 300), 640, 960)
+    assert(a == 0)
+    assert(b == 1)
+  end
+end

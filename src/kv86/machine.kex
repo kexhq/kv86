@@ -1,0 +1,137 @@
+# The computer put together: memory, devices and disks, and the loop that
+# gives the processor its time and the devices theirs.
+module KV86.Machine
+
+using KV86.Word
+using KV86.Slot
+using KV86.Cpu
+using KV86.Devices
+using KV86.Bios
+using KV86.Memory, only: [flushTlb]
+
+# What the clock follows. +Real+ is the clock on the wall. +Counted+ gives
+# every instruction the same time, so that a run is the same every time.
+type Pace = Real | Counted
+
+# Why +run+ came back.
+type Ending = Closed | Enough
+
+compiled do
+  let SLICE = 4000                             # instructions between looks at the devices
+  let INSTRUCTION = 100                        # nanoseconds, when counting
+end
+
+# A machine with +megabytes+ of memory, about to start its BIOS.
+foul create(megabytes: Integer) -> Any do
+  let bytes = megabytes * 1048576
+  let m = BEAM.atomics.new(Slot.RAM + bytes / 4 + 16, [(:signed, true)])
+  poke(m, Slot.RAM_TOP, bytes)
+  forgetBlocks
+  startOver(m)
+  m
+end
+
+private do
+  # What the reset button does. Memory stays, and so does the time.
+  foul startOver(m: Any) -> Void do
+    setA20(m, true)
+    resetRegisters(m)
+    flushTlb(m)
+    Devices.powerOn(m)
+    Bios.install(m)
+  end
+end
+
+# Runs until the window closes or +enough?+ says so, which is asked between
+# slices.
+foul run(m: Any, pace: Pace, enough?: Any -> Bool) -> Ending do
+  turn(m, pace, wallClock - peek(m, Slot.CLOCK), enough?)
+end
+
+private do
+  foul wallClock -> Integer = BEAM.erlang.monotonic_time(:nanosecond)
+
+  foul turn(m: Any, pace: Pace, origin: Integer, enough?: Any -> Bool) -> Ending do
+    if peek(m, Slot.STOP) == 1
+      Closed
+    elif enough?(m)
+      Enough
+    else
+      let earlier = peek(m, Slot.STEPS)
+      match Cpu.run(m, KV86.Machine.SLICE) do
+        Reset => startOver(m)
+        Ran   => ()
+      end
+      passTime(m, pace, origin, peek(m, Slot.STEPS) - earlier)
+      takeInput(m)
+      Devices.tick(m)
+      Devices.deliver(m)
+      turn(m, pace, origin, enough?)
+    end
+  end
+
+  foul passTime(m: Any, pace: Pace, origin: Integer, steps: Integer) -> Void do
+    let halted? = any?(peek(m, Slot.ATTN), 4)
+    let clock = peek(m, Slot.CLOCK)
+    let due = peek(m, Slot.PIT + Devices.NEXT)
+    match pace do
+      Counted => do
+        # A halted processor sleeps up to the next tick, unless a key waits.
+        let idle? = halted? && peek(m, Slot.INPUT_HEAD) == peek(m, Slot.INPUT_TAIL) && due > clock
+        poke(m, Slot.CLOCK, idle? then due else clock + steps.max(1) * KV86.Machine.INSTRUCTION)
+      end
+      Real => do
+        let now = wallClock - origin
+        if halted? && due > now
+          let rest: Integer = ((due - now) / 1000000).clamp(1, 5)
+          BEAM.timer.sleep(rest)
+        end
+        poke(m, Slot.CLOCK, (wallClock - origin).max(clock))
+      end
+    end
+  end
+end
+
+# ---------------------------------------------------------------------------
+# Input: a ring that any one process may fill
+# ---------------------------------------------------------------------------
+
+# Presses or lets go of a key: a byte of scan code set 1.
+foul sendScan(m: Any, value: Integer) -> Void = enqueue(m, value)
+
+# Moves the mouse, with these buttons down (1 left, 2 right, 4 middle).
+foul sendMouse(m: Any, dx: Integer, dy: Integer, buttons: Integer) -> Void do
+  let across = dx.clamp(-255, 255) + 256
+  let down = dy.clamp(-255, 255) + 256
+  enqueue(m, 0x1000000 + Bits.shiftLeft(buttons, 20) + Bits.shiftLeft(across, 10) + down)
+end
+
+# Turns the machine off.
+foul stop(m: Any) -> Void = poke(m, Slot.STOP, 1)
+
+private do
+  foul enqueue(m: Any, event: Integer) -> Void do
+    let tail = peek(m, Slot.INPUT_TAIL)
+    let grown = Bits.and(tail + 1, 511)
+    if grown != peek(m, Slot.INPUT_HEAD)
+      poke(m, Slot.INPUT + tail, event)
+      poke(m, Slot.INPUT_TAIL, grown)
+    end
+  end
+
+  # Keys go to the controller while it has room for them; the rest wait.
+  foul takeInput(m: Any) -> Void do
+    let head = peek(m, Slot.INPUT_HEAD)
+    if head != peek(m, Slot.INPUT_TAIL) && Devices.room?(m)
+      let event = peek(m, Slot.INPUT + head)
+      if event < 0x1000000
+        sendKey(m, event)
+      else
+        let across = Bits.and(Bits.shiftRight(event, 10), 1023) - 256
+        moveMouse(m, across, Bits.and(event, 1023) - 256, Bits.and(Bits.shiftRight(event, 20), 7))
+      end
+      poke(m, Slot.INPUT_HEAD, Bits.and(head + 1, 511))
+      takeInput(m)
+    end
+  end
+end

@@ -1,0 +1,8 @@
+ebin/
+erl_crash.dump
+
+# Disk images, and software that is not ours to publish.
+images/
+*.img
+*.7z
+*.zip

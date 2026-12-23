@@ -1,0 +1,249 @@
+# Checks the processor against instructions recorded on a real 80386EX: the
+# SingleStepTests project, github.com/SingleStepTests/80386.
+#
+#   tey vectors <directory or .MOO.gz files>... [--show N] [--limit N]
+#
+# Tests that touch A0000-FFFFF are skipped: the recordings have plain memory
+# there, this machine a video adapter and ROM.
+using FS
+using OptionParser
+using KV86.Word
+using KV86.Slot, as: Slot
+using KV86.Cpu
+using KV86.Memory
+using KV86.Registers
+using KV86.Segments
+
+record Tally do
+  passed  : Integer = 0
+  failed  : Integer = 0
+  skipped : Integer = 0
+end
+
+type Registers = Map<Integer, Integer>
+
+record State do
+  registers : Registers
+  ram       : [(Integer, Integer)]
+end
+
+let CLI = OptionParser.define("vectors", "Check the processor against recordings of a real one")
+  .integer("show", Just('s'), "How many failures to print for each file", Just("1"), false)
+  .integer("limit", Just('n'), "How many tests to run from each file", Just("1000000"), false)
+
+# Erlang binaries, as they come: a Kex Binary would have to be unwrapped for
+# every Erlang call here.
+let empty -> Any = BEAM.binary.copy("", 1)
+
+let size(data: Any) -> Integer = BEAM.erlang.byte_size(data)
+
+let hexBytes(data: Any) -> String = BEAM.binary.encode_hex(part(data, 4, size(data) - 4))
+
+let part(data: Any, at: Integer, size: Integer) -> Any = BEAM.binary.part(data, at, size)
+
+let word(
+  data: Any, at: Integer
+) -> Integer = BEAM.binary.decode_unsigned(part(data, at, 4), :little)
+
+# The chunks of +data+ from +at+: a name and a payload each.
+let chunks(data: Any, at: Integer) -> [(String, Any)] do
+  if at + 8 > size(data)
+    []
+  else
+    let size = word(data, at + 4)
+    let name: String = BEAM.erlang.binary_part(data, at, 4)
+    [(name, part(data, at + 8, size)) | chunks(data, at + 8 + size)]
+  end
+end
+
+let payload(parts: [(String, Any)], name: String) -> Any do
+  match parts.find { |(found, _)| found == name } do
+    Just((_, data)) => data
+    None            => empty
+  end
+end
+
+# A bit mask, then a doubleword for each bit set.
+let registers(data: Any) -> Registers do
+  if size(data) == 0
+    Map.from([])
+  else
+    let mask = word(data, 0)
+    let present = (0..19).filter { |i| bit(mask, i) == 1 }
+    Map.from(present.mapIndexed { |index, i| (index, word(data, 4 + i * 4)) })
+  end
+end
+
+let ram(data: Any) -> [(Integer, Integer)] do
+  if size(data) == 0
+    []
+  else
+    let count = word(data, 0)
+    count == 0 then [] else (0..count - 1).map { |i| (word(
+      data, 4 + i * 5
+    ), BEAM.binary.at(data, 8 + i * 5)) }
+  end
+end
+
+let state(data: Any) -> State do
+  let parts = chunks(data, 0)
+  State { registers: registers(payload(parts, "RG32")), ram: ram(payload(parts, "RAM ")) }
+end
+
+# Where the recordings' register numbers live: generalRows registers, then
+# segment registers.
+let generalRows = [(2, 0), (3, 3), (4, 1), (5, 2), (6, 6), (7, 7), (8, 5), (9, 4)]
+let segments = [(10, 1), (11, 3), (12, 0), (13, 4), (14, 5), (15, 2)]
+
+foul set(m: Any, start: State) -> Void do
+  let values = start.registers
+  resetRegisters(m)
+  generalRows.each { |(from, index)| poke(m, Slot.REG + index, values.get(from).or(0)) }
+  segments.each { |(from, index)| setReal(m, index, Bits.and(values.get(from).or(0), 0xFFFF)) }
+  poke(m, Slot.EIP, values.get(16).or(0))
+  setEflags(m, values.get(17).or(0), 0x7FD5)
+  start.ram.each { |(at, value)| store(m, 8, at, value) }
+end
+
+# The flags Intel leaves undefined after an instruction, by its mnemonic: OF
+# 800h, SF 80h, ZF 40h, AF 10h, PF 4, CF 1.
+let undefinedFlags(name: String) -> Integer do
+  let words = name.split(" ")
+  match words.find { |word| ![
+    "lock", "o32", "a32", "rep", "repe", "repne", "cs", "ds", "es", "fs", "gs", "ss"
+  ].contains?(word) }.or("") do
+    "bt", "bts", "btr", "btc" => 0x894
+    "bsf", "bsr"              => 0x895
+    "mul", "imul"             => 0xD4
+    "div", "idiv"             => 0x8D5
+    "shld", "shrd"            => 0x810
+    _                         => 0
+  end
+end
+
+foul finished(m: Any, limit: Integer) -> Void do
+  let origin = peek(m, Slot.EIP)
+  Cpu.step(m)
+  # The recorded processor went on to fetch the next instruction, which
+  # faults beyond the end of the segment.
+  Cpu.step(m) if peek(m, Slot.EIP) > 0xFFFF
+  # A long repeated instruction takes more than one go.
+  # Or the target of a jump is an instruction itself.
+  finished(m, limit - 1) if limit > 0 && peek(m, Slot.EIP) == origin && peek(m, Slot.ECX) != 0
+end
+
+# What differs from the recording, in words.
+foul differences(
+  m: Any, first: State, last: State, masks: Registers, flagsAt: Integer
+) -> [String] do
+  let mask = { |index| masks.get(index).or(0xFFFFFFFF) }
+  let wanted = { |index| last.registers.get(index).or(first.registers.get(index).or(0)) }
+  let check = do |name, index, got, bits|
+    let differs = Bits.and(Bits.xor(got, wanted(index)), Bits.and(bits, mask(index)))
+    differs == 0 then [] else ["${name} ${Cpu.hex(got)}, not ${Cpu.hex(wanted(index))}"]
+  end
+  let names = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"]
+  let inGeneral = generalRows.map { |(from, index)| check(
+    names.at(index).or(""), from, peek(m, Slot.REG + index), 0xFFFFFFFF
+  ) }.flatten
+  let inSegments = segments.map { |(from, index)| check(
+    "segment ${index}", from, peek(m, Slot.SELECTOR + index), 0xFFFF
+  ) }.flatten
+  let inFlags = check("flags", 17, eflags(m), 0x7FD5)
+  # The recording goes on through a HLT.
+  let halted = any?(peek(m, Slot.ATTN), 4) then 0 else 1
+  let inPointer = check("eip", 16, peek(m, Slot.EIP) + halted, 0xFFFF)
+  let inRam = last.ram.map do |at, value|
+    let got = physRead(m, 8, at)
+    # Flags pushed by an exception are as undefined as the flags.
+    let bits = at == flagsAt || at == flagsAt + 1 then Bits.and(
+      Bits.shiftRight(mask(17), (at - flagsAt) * 8), 0xFF
+    ) else 0xFF
+    Bits.and(
+      Bits.xor(got, value), bits
+    ) == 0 then [] else ["[${Cpu.hex(at)}] ${Cpu.hex(got)}, not ${Cpu.hex(value)}"]
+  end.flatten
+  [...inGeneral, ...inSegments, ...inFlags, ...inPointer, ...inRam]
+end
+
+foul test(m: Any, data: Any, fileMasks: Registers, show?: Bool) -> Bool? do
+  let parts = chunks(data, 4)
+  let first = state(payload(parts, "INIT"))
+  let last = state(payload(parts, "FINA"))
+  let own = registers(payload(chunks(payload(parts, "FINA"), 0), "RM32"))
+  let name: String = BEAM.erlang.binary_part(
+    payload(parts, "NAME"), 4, size(payload(parts, "NAME")) - 4
+  )
+  let given = own.empty? then fileMasks else own
+  let masks = given.put(
+    17, Bits.and(given.get(17).or(0xFFFFFFFF), Bits.xor(undefinedFlags(name), 0xFFFFFFFF))
+  )
+  let addresses = [...first.ram, ...last.ram]
+  # Nothing answers at most ports of the recorded machine.
+  let input? = name.contains?("in ") || name.contains?("ins")
+  if input? || addresses.any? { |at, _| at >= 0xA0000 && at < 0x100000 }
+    None
+  else
+    let exception = payload(parts, "EXCP")
+    let flagsAt = size(exception) == 0 then -10 else word(exception, 1)
+    set(m, first)
+    finished(m, 100)
+    let wrong = differences(m, first, last, masks, flagsAt)
+    if show? && !wrong.empty?
+      IO.printLine("    ${name} (${hexBytes(payload(parts, "BYTS"))}): ${wrong.join("; ")}")
+    end
+    Just(wrong.empty?)
+  end
+end
+
+foul file(m: Any, path: String, show: Integer, limit: Integer) -> Tally do
+  let packed: Any = BEAM.erlang.element(2, BEAM.file.read_file(path))
+  let data: Any = BEAM.zlib.gunzip(packed)
+  let parts = chunks(data, 0)
+  let masks = registers(payload(parts, "RM32"))
+  let tests = parts.filter { |(name, _)| name == "TEST" }.take(limit)
+  let tally = tests.reduce(Tally {}) do |sum, (_, body)|
+    match test(m, body, masks, sum.failed < show) do
+      Just(true)  => Tally { ...sum, passed: sum.passed + 1 }
+      Just(false) => Tally { ...sum, failed: sum.failed + 1 }
+      None        => Tally { ...sum, skipped: sum.skipped + 1 }
+    end
+  end
+  if tally.failed > 0
+    let name = path.split("/").last.or("")
+    IO.printLine("${name}: ${tally.failed} of ${tally.failed + tally.passed} wrong")
+  end
+  tally
+end
+
+foul filesOf(path: String) -> [String] do
+  if FS.Directory.exists?(path)
+    let names = FS.Directory.files(path).or([]).filter { |name| name.endsWith?(".MOO.gz") }
+    names.sort.map { |name| "${path}/${name}" }
+  else
+    [path]
+  end
+end
+
+main(args) do
+  match CLI.parse(args) do
+    Error(problem) => IO.printError("${problem}\n${CLI.help}")
+    Ok(options)    => do
+      let m = BEAM.atomics.new(Slot.RAM + 0x400000 + 16, [(:signed, true)])
+      poke(m, Slot.RAM_TOP, 0x1000000)
+      poke(m, Slot.A20, 0xFFFFFFFF)
+      let show = options.integerValue("show").or(1)
+      let limit = options.integerValue("limit").or(1000000)
+      let paths = options.arguments.map { |path| filesOf(path) }.flatten
+      let total = paths.reduce(Tally {}) do |sum, path|
+        let one = file(m, path, show, limit)
+        Tally {
+          passed: sum.passed + one.passed,
+          failed: sum.failed + one.failed,
+          skipped: sum.skipped + one.skipped
+        }
+      end
+      IO.printLine("${total.passed} passed, ${total.failed} failed, ${total.skipped} skipped")
+    end
+  end
+end

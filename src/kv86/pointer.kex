@@ -1,0 +1,52 @@
+# Following the host's pointer while the machine has the mouse.
+#
+# A captured pointer has no edge of the window to stop at: when it gets far
+# from the middle it is put back there. Movements from before that may still
+# be on their way then, so each event is measured from the one before it, and
+# the jump to the middle is recognised when it arrives.
+module KV86.Pointer
+
+record Pointer do
+  middle : (Integer, Integer)
+  last   : (Integer, Integer)
+  sent?  : Bool = false                        # back to the middle, not seen there yet
+  spare  : (Integer, Integer) = (0, 0)         # movement too small to pass on so far
+end
+
+# A pointer at +place+ that has just been sent to +middle+.
+let pointerSent(place: (Integer, Integer), middle: (Integer, Integer)) -> Pointer do
+  Pointer { middle: middle, last: place, sent?: true }
+end
+
+let distance(a: (Integer, Integer), b: (Integer, Integer)) -> Integer do
+  let (ax, ay) = a
+  let (bx, by) = b
+  (ax - bx).abs + (ay - by).abs
+end
+
+make Pointer do
+  # The pointer after an event at +place+, and how far the machine's mouse
+  # moves: +wide+ of its pixels for every +shown+ of the window's.
+  let follow(
+    place: (Integer, Integer), wide: Integer, shown: Integer
+  ) -> (This, Integer, Integer) do
+    let back? = @sent? && distance(place, @middle) <= distance(place, @last)
+    let (fromX, fromY) = back? then @middle else @last
+    let (x, y) = place
+    let (spareX, spareY) = @spare
+    let across = (x - fromX) * wide + spareX
+    let down = (y - fromY) * wide + spareY
+    let moved = New {
+      last: place,
+      sent?: @sent? && !back?,
+      spare: (across % shown, down % shown)
+    }
+    (moved, across / shown, down / shown)
+  end
+
+  # Whether it is time to put the pointer back in the middle, +room+ away
+  # from which is the edge.
+  let astray?(room: Integer) -> Bool = !@sent? && distance(@last, @middle) > room / 2
+
+  let sentBack -> This = New { sent?: true }
+end

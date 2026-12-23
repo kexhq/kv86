@@ -1,0 +1,74 @@
+# Machine words, and the array the whole computer lives in.
+#
+# The emulated machine is one Erlang +:atomics+ array: registers, device
+# registers, the TLB, video memory and RAM are all slots of it (+KV86.Slot+
+# is the map). A slot is read or written in a few nanoseconds with nothing to
+# collect, and any process can read it, which is how the window draws the
+# screen while the processor runs.
+#
+# An early +return+ is a throw on the BEAM, so nothing on the hot path uses one.
+module KV86.Word
+
+# Whether any of the bits of +mask+ is set in +a+.
+let any?(a: Integer, mask: Integer) -> Bool = Bits.and(a, mask) != 0
+
+# Bit +index+ of +a+, 0 or 1.
+let bit(a: Integer, index: Integer) -> Integer = Bits.and(Bits.shiftRight(a, index), 1)
+
+let u32(a: Integer) -> Integer = Bits.and(a, 0xFFFFFFFF)
+
+# All ones in +width+ bits.
+let ones(width: Integer) -> Integer do
+  match width do
+    8  => 0xFF
+    16 => 0xFFFF
+    _  => 0xFFFFFFFF
+  end
+end
+
+# The +width+ low bits of +a+, read as a signed number.
+let signed(a: Integer, width: Integer) -> Integer do
+  match width do
+    8  => Bits.and(a, 0xFF) - Bits.shiftLeft(Bits.and(a, 0x80), 1)
+    16 => Bits.and(a, 0xFFFF) - Bits.shiftLeft(Bits.and(a, 0x8000), 1)
+    _  => Bits.and(a, 0xFFFFFFFF) - Bits.shiftLeft(Bits.and(a, 0x80000000), 1)
+  end
+end
+
+foul peek(m: Any, cell: Integer) -> Integer = BEAM.atomics.get(m, cell)
+
+foul poke(m: Any, cell: Integer, value: Integer) -> Void do
+  BEAM.atomics.put(m, cell, value)
+end
+
+# Leaves the instruction with a processor exception. +code+ is the error
+# code, or -1 for the exceptions that push none. The run loop catches it.
+foul fault(vector: Integer, code: Integer) -> Integer = BEAM.erlang.throw((:fault, vector, code))
+
+# Calls +act+ with 0 up to but not including +count+.
+foul repeat(count: Integer, act: Integer -> Void) -> Void do
+  var i = 0
+  while i < count do
+    act(i)
+    i += 1
+  end
+end
+
+# Calls +act+ with each value and its position.
+foul numbered(
+  values: [Integer], act: Integer -> Integer -> Void
+) -> Void = numberedFrom(values, 0, act)
+
+private do
+  foul numberedFrom(
+    values: [Integer], position: Integer, act: Integer -> Integer -> Void
+  ) -> Void do
+    match values do
+      []             => ()
+      [value | rest] => do
+        act(value, position)
+        numberedFrom(rest, position + 1, act)
+      end
+    end
+  end
+end

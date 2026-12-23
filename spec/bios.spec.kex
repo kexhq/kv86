@@ -1,0 +1,17 @@
+using KV86.Bios, only: [install, serve]
+using KV86.Machine, only: [create]
+using KV86.Memory, only: [physRead]
+
+describe("the ROM") do
+  # Every routine ends in an IRET; one written over another loses its end.
+  it("keeps its parts apart, once the machine has started") do
+    let m = create(2)
+    install(m)
+    serve(m, 0xFF, 0)
+    let at = { |place| physRead(m, 8, 0xF0000 + place) }
+    assert((at(KV86.Bios.MOUSE), at(KV86.Bios.MOUSE + 23)) == (0x60, 0xCF))
+    assert((at(KV86.Bios.REPLAY), at(KV86.Bios.REPLAY + 32)) == (0x60, 0xCF))
+    assert((at(KV86.Bios.TABLE), at(KV86.Bios.TABLE + 2)) == (8, 0xFC))
+    assert((at(KV86.Bios.FLOPPY), at(KV86.Bios.FLOPPY + 10)) == (0xAF, 8))
+  end
+end

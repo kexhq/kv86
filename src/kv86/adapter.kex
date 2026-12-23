@@ -1,0 +1,114 @@
+# How the video BIOS reaches the adapter: its registers and its memory.
+#
+# Under a system that runs DOS in virtual 8086 mode the BIOS must not go
+# behind its back: Windows learns the state of the adapter from the port
+# writes it intercepts, and may show the program other memory than the
+# adapter's. So there the steps are only noted here, and the ROM takes them,
+# with instructions that can be intercepted.
+module KV86.Adapter
+
+using KV86.Word
+using KV86.Slot
+using KV86.Registers, only: [virtual?, setReg]
+using KV86.Segments, only: [setReal]
+
+# What the ROM is asked to do. +Write+ has a port and a value, +Read+ a port,
+# +Fill+ a segment, a number of words and their value. +Copy+ has a segment and
+# an offset to copy from, an offset in segment A000 to copy to, and the bytes.
+type Step = Write(Integer, Integer)
+          | Read(Integer)
+          | Fill(Integer, Integer, Integer)
+          | Copy(Integer, Integer, Integer, Integer)
+
+private do
+  # The steps left, in order.
+  foul pending -> [Step] do
+    match BEAM.erlang.get(:adapter) do
+      (:steps, left) => left
+      _              => []
+    end
+  end
+
+  foul keep(steps: [Step]) -> Void do
+    BEAM.erlang.put(:adapter, (:steps, steps))
+    ()
+  end
+
+  # What it takes to put +value+ in the register at +cell+.
+  let writesFor(cell: Integer, value: Integer) -> [Step] do
+    if cell == Slot.VGA_MISC
+      [Write(0x3C2, value)]
+    elif cell == Slot.VGA_INDEX + 3
+      [Read(0x3DA), Write(0x3C0, value)]
+    elif cell >= Slot.VGA_DAC
+      let parts = [16, 8, 0].map { |shift| Bits.and(Bits.shiftRight(value, shift), 63) }
+      [Write(0x3C8, cell - Slot.VGA_DAC), ...parts.map { |part| Write(0x3C9, part) }]
+    elif cell >= Slot.VGA_ATTR
+      [Read(0x3DA), Write(0x3C0, cell - Slot.VGA_ATTR), Write(0x3C0, value), Write(0x3C0, 0x20)]
+    elif cell >= Slot.VGA_CRTC
+      [Write(0x3D4, cell - Slot.VGA_CRTC), Write(0x3D5, value)]
+    elif cell >= Slot.VGA_GC
+      [Write(0x3CE, cell - Slot.VGA_GC), Write(0x3CF, value)]
+    else
+      [Write(0x3C4, cell - Slot.VGA_SEQ), Write(0x3C5, value)]
+    end
+  end
+end
+
+# Puts +value+ in the adapter's register at +cell+, now or through the ROM.
+foul program(m: Any, cell: Integer, value: Integer) -> Void do
+  if virtual?(m)
+    keep([...pending, ...writesFor(cell, value)])
+  else
+    poke(m, cell, value)
+    poke(m, Slot.VGA_FLIP, 0) if cell == Slot.VGA_INDEX + 3
+  end
+end
+
+foul waiting? -> Bool = !pending.empty?
+
+# Leaves +steps+ to the ROM.
+foul leave(steps: [Step]) -> Void = keep([...pending, ...steps])
+
+# Gives the ROM its next step: its operands in registers, and what to do in
+# the flags. Carry ends, zero reads, sign copies, parity fills, none writes.
+foul nextStep(m: Any) -> Void do
+  match pending do
+    [] => poke(m, Slot.FLAGS, 1)
+    [step | rest] => do
+      keep(rest)
+      poke(m, Slot.FLAGS, ready(m, step))
+    end
+  end
+end
+
+private do
+  foul ready(m: Any, step: Step) -> Integer do
+    match step do
+      Write(port, value) => do
+        setReg(m, 16, 2, port)
+        setReg(m, 8, 0, Bits.and(value, 0xFF))
+        0
+      end
+      Read(port) => do
+        setReg(m, 16, 2, port)
+        0x40
+      end
+      Fill(segment, words, value) => do
+        setReal(m, 0, segment)
+        setReg(m, 16, 7, 0)
+        setReg(m, 16, 1, words)
+        setReg(m, 16, 0, value)
+        0x04
+      end
+      Copy(segment, from, place, bytes) => do
+        setReal(m, 3, segment)
+        setReal(m, 0, 0xA000)
+        setReg(m, 16, 6, from)
+        setReg(m, 16, 7, place)
+        setReg(m, 16, 1, bytes)
+        0x80
+      end
+    end
+  end
+end

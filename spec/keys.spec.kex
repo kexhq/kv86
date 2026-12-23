@@ -1,0 +1,35 @@
+using KV86.Keys
+
+describe("typed") do
+  it("gives scan code and character") do
+    assert(typed(0x1E, 0, false) == 0x1E61)
+    assert(typed(0x1E, 2, false) == 0x1E41)
+  end
+
+  it("turns shift round under caps lock, for letters only") do
+    assert(typed(0x1E, 0x42, false) == 0x1E61)
+    assert(typed(0x02, 0x40, false) == 0x0231)
+  end
+
+  it("knows control, alt and function keys") do
+    assert(typed(0x2E, 4, false) == 0x2E03)
+    assert(typed(0x1E, 8, false) == 0x1E00)
+    assert(typed(0x3B, 0, false) == 0x3B00)
+  end
+end
+
+describe("scansFor") do
+  it("holds shift where it takes one") do
+    assert(scansFor("a") == [0x1E, 0x9E])
+    assert(scansFor("A") == [0x2A, 0x1E, 0x9E, 0xAA])
+  end
+end
+
+describe("scansOf") do
+  it("puts E0 before the grey keys") do
+    assert(scansOf(314, true) == [0xE0, 0x4B])
+    assert(scansOf(314, false) == [0xE0, 0xCB])
+    assert(scansOf(65, true) == [0x1E])
+    assert(scansOf(9999, true) == [])
+  end
+end

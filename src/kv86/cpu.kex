@@ -1,0 +1,251 @@
+# The processor: finds blocks, runs them, and answers exceptions and
+# interrupts.
+module KV86.Cpu
+
+using KV86.Word
+using KV86.Slot
+using KV86.Memory
+using KV86.Registers
+using KV86.Operands
+using KV86.Segments
+using KV86.Extended
+using KV86.Decoder
+using KV86.Devices, only: [acknowledge]
+
+# Why +run+ came back.
+type Outcome = Ran | Reset
+
+# A decoded block: how many instructions, and the closure and length of each.
+# The length is 0 for one that sets EIP itself, which is always the last.
+type Steps = [(Any -> Void, Integer)]
+type Decoded = (Integer, Steps)
+
+compiled do
+  let LONGEST = 40                             # instructions in a block
+end
+
+# Puts the processor's registers in their state after a reset.
+foul resetRegisters(m: Any) -> Void do
+  (1..90).each { |cell| poke(
+    m, cell, 0
+  ) if cell != Slot.A20 && cell != Slot.RAM_TOP && cell != Slot.CLOCK }
+  poke(m, Slot.CR0, 0x10)
+  poke(m, Slot.EDX, 0x0308)                    # a 386DX, stepping D1
+  poke(m, Slot.IDT_LIMIT, 0x3FF)
+  poke(m, Slot.GDT_LIMIT, 0xFFFF)
+  poke(m, Slot.SAVED_ESP, -1)
+  [0, 1, 2, 3, 4, 5].each { |segment| setSegment(m, segment, 0, 0, 0xFFFF, 0x93) }
+  setSegment(m, 1, 0xF000, 0xF0000, 0xFFFF, 0x93)
+  poke(m, Slot.EIP, 0xFFF0)
+end
+
+# Drops every decoded block: the process is about to run another machine.
+foul forgetBlocks -> Void do
+  let keys: [Any] = BEAM.erlang.get_keys()
+  keys.each do |key|
+    match key do
+      number: Integer => do
+        BEAM.erlang.erase(number)
+        ()
+      end
+      _ => ()
+    end
+  end
+end
+
+# Runs about +count+ instructions, fewer if one faults or the processor halts.
+foul run(m: Any, count: Integer) -> Outcome do
+  blocks(m, count)
+  Ran
+rescue |error|
+  recover(m, error)
+end
+
+# Runs exactly one instruction, without keeping its decoding.
+foul step(m: Any) -> Outcome do
+  single(m)
+  Ran
+rescue |error|
+  recover(m, error)
+end
+
+private do
+  foul blocks(m: Any, left: Integer) -> Void do
+    if left > 0
+      if peek(m, Slot.ATTN) == 0
+        let (count, steps) = block(m)
+        poke(m, Slot.STEPS, peek(m, Slot.STEPS) + count)
+        perform(m, steps, peek(m, Slot.EIP))
+        blocks(m, left - count)
+      else
+        attended(m, left)
+      end
+    end
+  end
+
+  # The way round when there is a reason to look first.
+  foul attended(m: Any, left: Integer) -> Void do
+    let why = peek(m, Slot.ATTN)
+    if any?(why, 1) && any?(peek(m, Slot.SYSTEM), 0x200)
+      attend(m, 4, false)
+      let vector = acknowledge(m)
+      interrupt(m, vector, -1, false, peek(m, Slot.EIP)) if vector >= 0
+      blocks(m, left - 1)
+    elif any?(why, 2)
+      single(m)
+      poke(m, Slot.DEBUG + 6, Bits.or(peek(m, Slot.DEBUG + 6), 0x4000))
+      interrupt(m, 1, -1, false, peek(m, Slot.EIP))
+      blocks(m, left - 1)
+    elif !any?(why, 4)
+      let (count, steps) = block(m)
+      poke(m, Slot.STEPS, peek(m, Slot.STEPS) + count)
+      perform(m, steps, peek(m, Slot.EIP))
+      blocks(m, left - count)
+    end
+  end
+
+  foul perform(m: Any, steps: Steps, eip: Integer) -> Void do
+    poke(m, Slot.EIP, eip)
+    match steps do
+      [(act, length) | rest] => do
+        act(m)
+        perform(m, rest, eip + length) if length != 0
+      end
+      [] => ()
+    end
+  end
+
+  # The block at CS:EIP, decoded now if it is not kept.
+  foul block(m: Any) -> Decoded do
+    let eip = peek(m, Slot.EIP)
+    let mode = peek(m, Slot.MODE)
+    let exec = peek(m, Slot.EXEC)
+    let limit = Bits.shiftRight(exec, 32)
+    fault(13, 0) if eip >= limit && limit != 0x7FFFFFF
+    let at = u32(eip + exec)
+    let user = Bits.shiftLeft(Bits.and(mode, 4), 19)
+    let page = peek(m, Bits.shiftRight(at, 12) + user + Slot.TLB_READ)
+    if page != 0
+      let key = Bits.shiftLeft(Bits.shiftLeft(page, 2) + Bits.and(at, 4095), 3) + mode
+      match BEAM.erlang.get(key) do
+        :undefined => decoded(m, key, at, mode, limit - eip)
+        kept       => kept
+      end
+    else
+      translate(m, user, at, 0)
+      # Known to the TLB from here on, unless it is not plain memory.
+      if peek(m, Bits.shiftRight(at, 12) + user + Slot.TLB_READ) != 0
+        block(m)
+      else
+        let (steps, _, _) = gathered(m, at, mode, limit - eip, 0, 1)
+        (1, steps)
+      end
+    end
+  end
+
+  foul decoded(m: Any, key: Integer, at: Integer, mode: Integer, room: Integer) -> Decoded do
+    let (steps, count, length) = gathered(m, at, mode, room, 0, KV86.Cpu.LONGEST)
+    let physical = Bits.shiftRight(key, 3) - Bits.shiftLeft(Slot.RAM, 2)
+    # An instruction across two pages is decoded afresh each time.
+    if Bits.and(at, 4095) + length <= 4096
+      keepCode(m, key, physical, physical + length, (count, steps))
+    end
+    (count, steps)
+  end
+
+  # Decodes up to +most+ instructions from +offset+ bytes after +at+.
+  foul gathered(
+    m: Any, at: Integer, mode: Integer, room: Integer, offset: Integer, most: Integer
+  ) -> (Steps, Integer, Integer) do
+    let edge = 4096 - Bits.and(at, 4095)
+    # Only a block's first instruction may turn out not to be all there.
+    if most == 0 || (offset > 0 && (offset + 15 > edge || (offset + 15 > room && room > 0)))
+      ([], 0, offset)
+    else
+      let wide? = any?(mode, 1)
+      let left = room < 0 then 15 else room - offset
+      let code = Code {
+        m: m, user: Bits.shiftLeft(Bits.and(mode, 4), 19),
+        start: u32(at + offset), room: left,
+        wide?: wide?, far?: wide?
+      }
+      let found = instruction(code)
+      match found.kind do
+        Final    => ([(found.run, 0)], 1, offset + found.length)
+        Stopping => ([(found.run, found.length)], 1, offset + found.length)
+        Plain    => do
+          let (rest, count, size) = gathered(m, at, mode, room, offset + found.length, most - 1)
+          ([(found.run, found.length) | rest], count + 1, size)
+        end
+        Masking  => do
+          let (rest, count, size) = gathered(m, at, mode, room, offset + found.length, 1)
+          ([(found.run, found.length) | rest], count + 1, size)
+        end
+      end
+    end
+  end
+
+  foul single(m: Any) -> Void do
+    let eip = peek(m, Slot.EIP)
+    let exec = peek(m, Slot.EXEC)
+    let limit = Bits.shiftRight(exec, 32)
+    fault(13, 0) if eip >= limit && limit != 0x7FFFFFF
+    let (steps, _, _) = gathered(m, u32(eip + exec), peek(m, Slot.MODE), limit - eip, 0, 1)
+    poke(m, Slot.STEPS, peek(m, Slot.STEPS) + 1)
+    perform(m, steps, eip)
+  end
+
+  # ---------------------------------------------------------------------------
+  # Exceptions
+  # ---------------------------------------------------------------------------
+
+  foul recover(m: Any, error: Any) -> Outcome do
+    match error do
+      (:fault, vector, code) => do
+        restore(m)
+        deliver(m, vector, code)
+      end
+      (:reset, _) => Reset
+      # Not the guest's doing: a defect in the emulator.
+      _ => do
+        IO.printError(registersText(m))
+        BEAM.erlang.error(error)
+      end
+    end
+  end
+
+  # Enters the handler of an exception. If that fails too it is a double
+  # fault, and if that one fails the processor gives up and resets.
+  foul deliver(m: Any, vector: Integer, code: Integer) -> Outcome do
+    let pushed = protected?(m) then code else -1
+    interrupt(m, vector, pushed, false, peek(m, Slot.EIP))
+    Ran
+  rescue |error|
+    match error do
+      (:fault, second, code2) => do
+        restore(m)
+        if vector == 8
+          IO.printError("triple fault: ${registersText(m)}")
+          Reset
+        elif second == 14 && vector != 14
+          deliver(m, second, code2)
+        else
+          deliver(m, 8, 0)
+        end
+      end
+      _ => BEAM.erlang.error(error)
+    end
+  end
+end
+
+# The registers in a line, for reports.
+foul registersText(m: Any) -> String do
+  let names = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "eip"]
+  let general = names.mapIndexed { |name, i| "${name}=${hex(peek(m, 1 + i))}" }
+  let segments = ["es", "cs", "ss", "ds", "fs", "gs"]
+    .mapIndexed { |name, i| "${name}=${hex(peek(m, Slot.SELECTOR + i))}" }
+  let rest = ["fl=${hex(eflags(m))}", "cr0=${hex(peek(m, Slot.CR0))}", "cpl=${peek(m, Slot.CPL)}"]
+  [...general, ...segments, ...rest].join(" ")
+end
+
+let hex(value: Integer) -> String = BEAM.erlang.integer_to_binary(value, 16)
