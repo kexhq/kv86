@@ -1,10 +1,5 @@
-# Machine words, and the array the whole computer lives in.
-#
-# The emulated machine is one Erlang +:atomics+ array: registers, device
-# registers, the TLB, video memory and RAM are all slots of it (+KV86.Slot+
-# is the map). A slot is read or written in a few nanoseconds with nothing to
-# collect, and any process can read it, which is how the window draws the
-# screen while the processor runs.
+# Arithmetic on machine words. An Integer never overflows; these cut it to
+# size, and take it apart.
 #
 # An early +return+ is a throw on the BEAM, so nothing on the hot path uses one.
 module KV86.Word
@@ -30,43 +25,5 @@ let signed(a, 8)  = Bits.and(a, 0xFF) - Bits.shiftLeft(Bits.and(a, 0x80), 1)
 let signed(a, 16) = Bits.and(a, 0xFFFF) - Bits.shiftLeft(Bits.and(a, 0x8000), 1)
 let signed(a, _)  = Bits.and(a, 0xFFFFFFFF) - Bits.shiftLeft(Bits.and(a, 0x80000000), 1)
 
-# The machine: its slots, in an Erlang +:atomics+ array. The functions of most
-# modules take it first, as +this+. A copy of the record is the same machine.
-record Machine do
-  cells : Any
-end
-
-make Machine do
-  foul peek(cell: Integer) -> Integer = BEAM.atomics.get(@cells, cell)
-
-  foul poke(cell: Integer, value: Integer) -> Void do
-    BEAM.atomics.put(@cells, cell, value)
-  end
-end
-
-# Leaves the instruction with a processor exception. +code+ is the error
-# code, or -1 for the exceptions that push none. The run loop catches it.
-foul fault(vector: Integer, code: Integer) -> Integer = BEAM.erlang.throw((:fault, vector, code))
-
-# Calls +act+ with 0 up to but not including +count+.
-foul repeat(count: Integer, act: Integer -> Void) -> Void do
-  var i = 0
-  while i < count do
-    act(i)
-    i += 1
-  end
-end
-
-# Calls +act+ with each value and its position.
-foul numbered(
-  values: [Integer], act: Integer -> Integer -> Void
-) -> Void = numberedFrom(values, 0, act)
-
-private do
-  numberedFrom : [Integer] -> Integer -> (Integer -> Integer -> Void) -> Void
-  foul numberedFrom([], _, _) = ()
-  foul numberedFrom([value | rest], position, act) do
-    act(value, position)
-    numberedFrom(rest, position + 1, act)
-  end
-end
+# The position of the lowest bit that is set in +a+, or -1 if none is.
+let lowest(a: Integer) -> Integer = Bits.width(Bits.and(a, 0 - a)) - 1

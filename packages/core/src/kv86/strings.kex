@@ -5,6 +5,7 @@
 # runs it leaves EIP where it is, so that interrupts get their turn.
 module KV86.Strings
 
+using KV86.Cells
 using KV86.Word
 using KV86.Slot
 using KV86.Alu

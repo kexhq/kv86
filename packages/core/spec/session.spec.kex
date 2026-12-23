@@ -4,6 +4,7 @@ using KV86.Disk
 using KV86.Machine
 using KV86.Session
 using KV86.Slot, as: Slot
+using KV86.Cells
 using KV86.Word
 
 let SOME_DAY -> DateTime.DateTime = DateTime.fromEpochSeconds(757382400)

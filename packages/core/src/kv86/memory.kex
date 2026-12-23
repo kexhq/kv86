@@ -8,7 +8,9 @@
 # the caller's half of the TLB.
 module KV86.Memory
 
+using KV86.Cells
 using KV86.Word
+using KV86.Local
 using KV86.Slot
 using KV86.Video
 
@@ -214,8 +216,8 @@ make Machine do
     this.poke(Slot.CODE_MAP + page, Bits.or(map, chunks(from, stop)))
     BEAM.erlang.put(key, block)
     eachChunk(from, stop) do |chunk|
-      BEAM.erlang.put(-1 - chunk, [(key, from, stop) | codeIn(chunk)])
-      ()
+      let listed = blocksIn(chunk)
+      listed.keep([(key, from, stop) | listed.value.or([])])
     end
   end
 
@@ -356,7 +358,8 @@ make Machine do
     foul dropCode(map: Integer, at: Integer, size: Integer) -> Void do
       if any?(map, chunks(at, at + size))
         eachChunk(at, at + size) do |chunk|
-          let gone = codeIn(chunk).filter { |_, from, stop| from < at + size && stop > at }
+          let listed = blocksIn(chunk).value.or([])
+          let gone = listed.filter { |_, from, stop| from < at + size && stop > at }
           gone.each { |key, from, stop| this.forget(key, from, stop) }
         end
       end
@@ -366,8 +369,8 @@ make Machine do
     foul forget(key: Integer, from: Integer, stop: Integer) -> Void do
       BEAM.erlang.erase(key)
       eachChunk(from, stop) do |chunk|
-        let kept = codeIn(chunk).reject { |other, _, _| other == key }
-        BEAM.erlang.put(-1 - chunk, kept)
+        let kept = blocksIn(chunk).value.or([]).reject { |other, _, _| other == key }
+        blocksIn(chunk).keep(kept)
         if kept.empty?
           let cell = Slot.CODE_MAP + Bits.shiftRight(chunk, 5)
           let place = Bits.shiftLeft(1, Bits.and(chunk, 31))
@@ -386,11 +389,9 @@ private do
     )
   end
 
-  foul codeIn(chunk: Integer) -> [(Integer, Integer, Integer)] do
-    match BEAM.erlang.get(-1 - chunk) do
-      :undefined => []
-      kept       => kept
-    end
+  # The blocks decoded from a chunk: the key, and the bytes from and up to.
+  let blocksIn(chunk: Integer) -> Local<[(Integer, Integer, Integer)]> do
+    Local { key: -1 - chunk }
   end
 
   # Calls +act+ with the number of each chunk that +from+ up to +stop+ touches.

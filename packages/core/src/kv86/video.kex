@@ -4,6 +4,7 @@
 # of the planar modes is one read and one write of a slot.
 module KV86.Video
 
+using KV86.Cells
 using KV86.Word
 using KV86.Slot
 

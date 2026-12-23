@@ -2,6 +2,7 @@
 # process of its own.
 module KV86.Painter
 
+using KV86.Cells
 using KV86.Word
 using KV86.Slot
 using KV86.Screen

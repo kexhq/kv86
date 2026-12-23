@@ -2,7 +2,9 @@
 # too long to be written inside a table.
 module KV86.Extended
 
+using KV86.Cells
 using KV86.Word
+using KV86.Loops
 using KV86.Slot
 using KV86.Alu
 using KV86.Memory
@@ -215,7 +217,7 @@ make Machine do
 
   foul popAll(w: Integer) -> Void do
     let values = (0..7).map { |i| this.stackAt(w, i * w / 8) }
-    values.eachIndexed { |value, i| this.setReg(w, 7 - i, value) if i != 3 }
+    numbered(values) { |value, i| this.setReg(w, 7 - i, value) if i != 3 }
     let image = values.at(3).or(0)
     this.release(w)
     if w == 32 && !this.bigStack?

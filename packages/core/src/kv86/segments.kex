@@ -7,12 +7,18 @@
 # processor back as the instruction found it.
 module KV86.Segments
 
+using KV86.Cells
 using KV86.Word
+using KV86.Local
+using KV86.Loops
 using KV86.Slot
 using KV86.Memory
 using KV86.Registers
 
 private do
+  # The registers before the instruction that is running.
+  let BEFORE -> Local<[Integer]> = Local { key: :before }
+
   let ES = 0
   let CS = 1
   let SS = 2
@@ -50,23 +56,23 @@ let errorCode(selector: Integer) -> Integer = Bits.and(selector, 0xFFFC)
 make Machine do
   # Remembers the processor's registers until +finish+.
   foul begin -> Void do
-    BEAM.erlang.put(:before, (1..68).map { |cell| this.peek(cell) }) if this.protected?
+    BEFORE.keep((1..68).map { |cell| this.peek(cell) }) if this.protected?
     this.poke(Slot.SAVED_ESP, this.peek(Slot.ESP))
   end
 
   foul finish -> Void do
-    BEAM.erlang.erase(:before) if this.protected?
+    BEFORE.taken if this.protected?
     this.poke(Slot.SAVED_ESP, -1)
   end
 
   # Puts back what +begin+ remembered, if an instruction died in between.
   foul restore -> Void do
-    match BEAM.erlang.erase(:before) do
-      :undefined => do
+    match BEFORE.taken do
+      None       => do
         let esp = this.peek(Slot.SAVED_ESP)
         this.poke(Slot.ESP, esp) if esp >= 0
       end
-      kept => this.putBack(kept, 1)
+      Just(kept) => this.putBack(kept, 1)
     end
     this.poke(Slot.SAVED_ESP, -1)
   end
@@ -636,7 +642,7 @@ make Machine do
       let width = wide? then 32 else 16
       let start = base + (wide? then 32 else 14)
       let general = (0..7).map { |i| this.peek(Slot.REG + i) }
-      [following, flags, ...general].eachIndexed do |value, i|
+      numbered([following, flags, ...general]) do |value, i|
         this.wr(0, width, low32(start + i * width / 8), Bits.and(value, ones(width)))
       end
       let count = wide? then 6 else 4
@@ -674,7 +680,7 @@ make Machine do
       let code = selectors.at(1).or(0)
       if this.virtual?
         this.poke(Slot.CPL, 3)
-        selectors.eachIndexed { |value, i| this.setReal(i, value) }
+        numbered(selectors) { |value, i| this.setReal(i, value) }
         this.poke(Slot.EIP, words.at(0).or(0))
       else
         let ring = Bits.and(code, 3)
@@ -684,7 +690,7 @@ make Machine do
         fault(11, errorCode(code)) if !present?(segment.access)
         this.enter(code, segment, ring, words.at(0).or(0))
         this.loadStack(selectors.at(2).or(0), ring, 10)
-        selectors.eachIndexed { |value, i| this.load(i, value) if i != 1 && i != 2 }
+        numbered(selectors) { |value, i| this.load(i, value) if i != 1 && i != 2 }
         # Nor FS and GS.
         [4, 5].each { |i| this.load(i, 0) } if !wide?
       end

@@ -2,7 +2,9 @@
 # text and the graphics modes.
 module KV86.Display
 
+using KV86.Cells
 using KV86.Word
+using KV86.Loops
 using KV86.Slot
 using KV86.Memory
 using KV86.Registers
@@ -20,34 +22,44 @@ record Mode do
   glyph      : Integer                         # height of a character
   page       : Integer                         # bytes of a page
   misc       : Integer
-  sequencer  : [Integer]
-  crtc       : [Integer]
-  attributes : [Integer]
-  graphics   : [Integer]
+  sequencer  : [Byte]
+  crtc       : [Byte]
+  attributes : [Byte]
+  graphics   : [Byte]
 end
 
 private do
-  let bytes(text: String) -> [Integer] do
-    text.split(" ").map { |word| Integer.parse(word, 16).or(0) }
-  end
+  let EGA_COLOURS -> [Byte] = [
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x14, 0x07, 0x38, 0x39, 0x3A, 0x3B,
+    0x3C, 0x3D, 0x3E, 0x3F
+  ]
 
-  let egaColours -> String = "00 01 02 03 04 05 14 07 38 39 3A 3B 3C 3D 3E 3F"
+  let CGA_COLOURS -> [Byte] = [
+    0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x10, 0x11, 0x12, 0x13,
+    0x14, 0x15, 0x16, 0x17
+  ]
 
-  let cgaColours -> String = "00 01 02 03 04 05 06 07 10 11 12 13 14 15 16 17"
+  # The CRTC in 80 and in 40 columns.
+  let WIDE_TEXT -> [Byte] = [
+    0x5F, 0x4F, 0x50, 0x82, 0x55, 0x81, 0xBF, 0x1F, 0x00, 0x4F, 0x0D, 0x0E, 0x00,
+    0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x28, 0x1F, 0x96, 0xB9, 0xA3, 0xFF
+  ]
+  let NARROW_TEXT -> [Byte] = [
+    0x2D, 0x27, 0x28, 0x90, 0x2B, 0xA0, 0xBF, 0x1F, 0x00, 0x4F, 0x0D, 0x0E, 0x00,
+    0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x14, 0x1F, 0x96, 0xB9, 0xA3, 0xFF
+  ]
 
   let textMode(columns: Integer) -> Mode do
     let wide? = columns == 80
     Mode {
       text?: true, columns: columns, rows: 25, glyph: 16,
       page: (wide? then 4096 else 2048), misc: 0x67,
-      sequencer: bytes(wide? then "03 00 03 00 02" else "03 08 03 00 02"),
-      crtc: bytes(if wide?
-        "5F 4F 50 82 55 81 BF 1F 00 4F 0D 0E 00 00 00 00 9C 8E 8F 28 1F 96 B9 A3 FF"
-      else
-        "2D 27 28 90 2B A0 BF 1F 00 4F 0D 0E 00 00 00 00 9C 8E 8F 14 1F 96 B9 A3 FF"
-      end),
-      attributes: bytes("${egaColours} 0C 00 0F 08 00"),
-      graphics: bytes("00 00 00 00 00 10 0E 00 FF")
+      sequencer: (wide?
+        then [0x03, 0x00, 0x03, 0x00, 0x02]
+        else [0x03, 0x08, 0x03, 0x00, 0x02]),
+      crtc: (wide? then WIDE_TEXT else NARROW_TEXT),
+      attributes: [...EGA_COLOURS, 0x0C, 0x00, 0x0F, 0x08, 0x00],
+      graphics: [0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x0E, 0x00, 0xFF]
     }
   end
 
@@ -57,15 +69,17 @@ private do
     glyph: Integer,
     page: Integer,
     misc: Integer,
-    crtc: String,
-    colours: String
+    crtc: [Byte],
+    colours: [Byte]
   ) -> Mode do
     Mode {
       text?: false, columns: columns, rows: rows, glyph: glyph, page: page, misc: misc,
-      sequencer: bytes(columns == 40 then "03 09 0F 00 06" else "03 01 0F 00 06"),
-      crtc: bytes(crtc),
-      attributes: bytes("${colours} 01 00 0F 00 00"),
-      graphics: bytes("00 00 00 00 00 00 05 0F FF")
+      sequencer: (columns == 40
+        then [0x03, 0x09, 0x0F, 0x00, 0x06]
+        else [0x03, 0x01, 0x0F, 0x00, 0x06]),
+      crtc: crtc,
+      attributes: [...colours, 0x01, 0x00, 0x0F, 0x00, 0x00],
+      graphics: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x05, 0x0F, 0xFF]
     }
   end
 
@@ -76,19 +90,31 @@ private do
       4, 5 => do
         Just(Mode {
           text?: false, columns: 40, rows: 25, glyph: 8, page: 16384, misc: 0x63,
-          sequencer: bytes("03 09 03 00 02"),
-          crtc: bytes("2D 27 28 90 2B 80 BF 1F 00 C1 00 00 00 00 00 00 9C 8E 8F 14 00 96 B9 A2 FF"),
-          attributes: bytes("00 13 15 17 02 04 06 07 10 11 12 13 14 15 16 17 01 00 03 00 00"),
-          graphics: bytes("00 00 00 00 00 30 0F 0F FF")
+          sequencer: [0x03, 0x09, 0x03, 0x00, 0x02],
+          crtc: [
+            0x2D, 0x27, 0x28, 0x90, 0x2B, 0x80, 0xBF, 0x1F, 0x00, 0xC1, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x14, 0x00, 0x96, 0xB9, 0xA2, 0xFF
+          ],
+          attributes: [
+            0x00, 0x13, 0x15, 0x17, 0x02, 0x04, 0x06, 0x07, 0x10, 0x11, 0x12, 0x13,
+            0x14, 0x15, 0x16, 0x17, 0x01, 0x00, 0x03, 0x00, 0x00
+          ],
+          graphics: [0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x0F, 0x0F, 0xFF]
         })
       end
       6 => do
         Just(Mode {
           text?: false, columns: 80, rows: 25, glyph: 8, page: 16384, misc: 0x63,
-          sequencer: bytes("03 01 01 00 06"),
-          crtc: bytes("5F 4F 50 82 54 80 BF 1F 00 C1 00 00 00 00 00 00 9C 8E 8F 28 00 96 B9 C2 FF"),
-          attributes: bytes("00 17 17 17 17 17 17 17 17 17 17 17 17 17 17 17 01 00 01 00 00"),
-          graphics: bytes("00 00 00 00 00 00 0D 00 FF")
+          sequencer: [0x03, 0x01, 0x01, 0x00, 0x06],
+          crtc: [
+            0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0xC1, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x28, 0x00, 0x96, 0xB9, 0xC2, 0xFF
+          ],
+          attributes: [
+            0x00, 0x17, 0x17, 0x17, 0x17, 0x17, 0x17, 0x17, 0x17, 0x17, 0x17, 0x17,
+            0x17, 0x17, 0x17, 0x17, 0x01, 0x00, 0x01, 0x00, 0x00
+          ],
+          graphics: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0D, 0x00, 0xFF]
         })
       end
       0x0D => Just(planarMode(
@@ -97,8 +123,11 @@ private do
         8,
         8192,
         0x63,
-        "2D 27 28 90 2B 80 BF 1F 00 C0 00 00 00 00 00 00 9C 8E 8F 14 00 96 B9 E3 FF",
-        cgaColours
+        [
+          0x2D, 0x27, 0x28, 0x90, 0x2B, 0x80, 0xBF, 0x1F, 0x00, 0xC0, 0x00, 0x00, 0x00,
+          0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x14, 0x00, 0x96, 0xB9, 0xE3, 0xFF
+        ],
+        CGA_COLOURS
       ))
       0x0E => Just(planarMode(
         80,
@@ -106,8 +135,11 @@ private do
         8,
         16384,
         0x63,
-        "5F 4F 50 82 54 80 BF 1F 00 C0 00 00 00 00 00 00 9C 8E 8F 28 00 96 B9 E3 FF",
-        cgaColours
+        [
+          0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0xC0, 0x00, 0x00, 0x00,
+          0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x28, 0x00, 0x96, 0xB9, 0xE3, 0xFF
+        ],
+        CGA_COLOURS
       ))
       0x10 => Just(planarMode(
         80,
@@ -115,8 +147,11 @@ private do
         14,
         32768,
         0xA3,
-        "5F 4F 50 82 54 80 BF 1F 00 40 00 00 00 00 00 00 83 85 5D 28 0F 63 BA E3 FF",
-        egaColours
+        [
+          0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0x40, 0x00, 0x00, 0x00,
+          0x00, 0x00, 0x00, 0x83, 0x85, 0x5D, 0x28, 0x0F, 0x63, 0xBA, 0xE3, 0xFF
+        ],
+        EGA_COLOURS
       ))
       0x11, 0x12 => Just(planarMode(
         80,
@@ -124,16 +159,25 @@ private do
         16,
         40960,
         0xE3,
-        "5F 4F 50 82 54 80 0B 3E 00 40 00 00 00 00 00 00 EA 8C DF 28 00 E7 04 E3 FF",
-        egaColours
+        [
+          0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0x0B, 0x3E, 0x00, 0x40, 0x00, 0x00, 0x00,
+          0x00, 0x00, 0x00, 0xEA, 0x8C, 0xDF, 0x28, 0x00, 0xE7, 0x04, 0xE3, 0xFF
+        ],
+        EGA_COLOURS
       ))
       0x13 => do
         Just(Mode {
           text?: false, columns: 40, rows: 25, glyph: 8, page: 64000, misc: 0x63,
-          sequencer: bytes("03 01 0F 00 0E"),
-          crtc: bytes("5F 4F 50 82 54 80 BF 1F 00 41 00 00 00 00 00 00 9C 8E 8F 28 40 96 B9 A3 FF"),
-          attributes: bytes("00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F 41 00 0F 00 00"),
-          graphics: bytes("00 00 00 00 00 40 05 0F FF")
+          sequencer: [0x03, 0x01, 0x0F, 0x00, 0x0E],
+          crtc: [
+            0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0x41, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x28, 0x40, 0x96, 0xB9, 0xA3, 0xFF
+          ],
+          attributes: [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B,
+            0x0C, 0x0D, 0x0E, 0x0F, 0x41, 0x00, 0x0F, 0x00, 0x00
+          ],
+          graphics: [0x00, 0x00, 0x00, 0x00, 0x00, 0x40, 0x05, 0x0F, 0xFF]
         })
       end
       # 800 by 600, as the first Super VGA cards numbered it.
@@ -143,8 +187,11 @@ private do
         16,
         60000,
         0xE3,
-        "7F 63 63 83 6B 1B 72 F0 00 60 00 00 00 00 00 00 59 8D 57 32 00 57 73 E3 FF",
-        egaColours
+        [
+          0x7F, 0x63, 0x63, 0x83, 0x6B, 0x1B, 0x72, 0xF0, 0x00, 0x60, 0x00, 0x00, 0x00,
+          0x00, 0x00, 0x00, 0x59, 0x8D, 0x57, 0x32, 0x00, 0x57, 0x73, 0xE3, 0xFF
+        ],
+        EGA_COLOURS
       ))
       _ => None
     end
@@ -239,7 +286,7 @@ make Machine do
   end
 
   foul pokeFont(height: Integer) -> Void do
-    numbered(fontRows) do |row, i|
+    numbered(GLYPHS) do |row, i|
       let glyph = i / 8 * 32
       if height == 16
         this.setGlyphRow(glyph + i % 8 * 2, row)
@@ -460,7 +507,7 @@ make Machine do
       page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer
     ) -> Void do
       let height = this.data(8, 0x85)
-      let glyph = fontRows.drop(character * 8).take(8)
+      let glyph = GLYPHS.drop(character * 8).take(8)
       let number = this.data(8, 0x49)
       repeat(height) do |line|
         let bits = glyph.at(height == 8 then line else line * 8 / height).or(0)
@@ -766,5 +813,3 @@ make Machine do
     end
   end
 end
-
-let fontRows -> [Byte] = Binary.fromHex(GLYPHS).or(Binary.empty).bytes

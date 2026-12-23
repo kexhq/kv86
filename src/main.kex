@@ -7,7 +7,7 @@ using KV86.Session, except: [open]
 using KV86.Slot
 using KV86.Speaker
 using KV86.Window, except: [open]
-using KV86.Word, only: [peek]
+using KV86.Cells, only: [peek]
 using OptionParser
 
 let CLI = OptionParser.define("kv86", "A 386 PC, with your disk images in it")

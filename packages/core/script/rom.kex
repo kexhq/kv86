@@ -2,7 +2,9 @@
 # reports where it halts and the last code it sent to port 80h.
 #
 #   tey rom -- test386.bin [--limit SLICES]
+using KV86.Cells
 using KV86.Word
+using KV86.Loops
 using KV86.Slot
 using KV86.Cpu
 using KV86.Memory, only: [store]

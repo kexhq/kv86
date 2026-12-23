@@ -1,10 +1,12 @@
 # The state of the processor as a record.
 using KV86.Cpu
 using KV86.Inspect
+using KV86.Loops
 using KV86.Machine, only: [create]
 using KV86.Memory, only: [store]
 using KV86.Segments, only: [setReal]
 using KV86.Slot, as: Slot
+using KV86.Cells
 using KV86.Word
 
 # The processor after running +code+ from 0000:7C00.

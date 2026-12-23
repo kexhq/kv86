@@ -4,6 +4,7 @@
 # encoding is settled once here, and the closure only does the work.
 module KV86.Operands
 
+using KV86.Cells
 using KV86.Word
 using KV86.Slot
 using KV86.Memory

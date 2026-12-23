@@ -2,6 +2,7 @@
 # gives the processor its time and the devices theirs.
 module KV86.Machine
 
+using KV86.Cells
 using KV86.Word
 using KV86.Slot
 using KV86.Cpu

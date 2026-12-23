@@ -9,6 +9,7 @@
 # +machine+ from any process, without a message.
 module KV86.Session
 
+using KV86.Cells
 using KV86.Word
 using KV86.Slot
 using KV86.Disk

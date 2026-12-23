@@ -5,7 +5,9 @@
 # worked out are kept in the process dictionary of the one that draws.
 module KV86.Screen
 
+using KV86.Cells
 using KV86.Word
+using KV86.Local
 using KV86.Slot
 
 # Rows of red, green and blue bytes, from the top.
@@ -205,26 +207,27 @@ private do
 
   # What +work+ makes of +key+, worked out once.
   foul known(key: Any, work: Any -> Binary) -> Binary do
-    match BEAM.erlang.get(key) do
-      # Inside a tuple, which keeps Erlang from getting the bare bytes.
-      (:kept, run) => run
-      _            => do
+    let kept: Local<Binary> = Local { key: key }
+    match kept.value do
+      Just(run) => run
+      None      => do
         let run = work(key)
-        BEAM.erlang.put(key, (:kept, run))
+        kept.keep(run)
         run
       end
     end
   end
 
+  let COLOURS -> Local<[Integer]> = Local { key: :colours }
+
   # Forgets every run of pixels when the colours are not the ones they were
   # made with, or when there are very many.
   foul useColours(colours: [Integer]) -> Void do
     let kept: Integer = BEAM.erlang.length(BEAM.erlang.get_keys())
-    if BEAM.erlang.get(:colours) != colours || kept > 200000
+    if COLOURS.value != Just(colours) || kept > 200000
       let keys: [Any] = BEAM.erlang.get_keys()
       keys.each { |key| forget(key) }
-      BEAM.erlang.put(:colours, colours)
-      ()
+      COLOURS.keep(colours)
     end
   end
 

@@ -8,6 +8,7 @@
 # Command on a Mac or Right Control anywhere, takes it back.
 module KV86.Window
 
+using KV86.Cells
 using KV86.Word
 using KV86.Slot
 using KV86.Screen

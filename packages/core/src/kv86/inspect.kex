@@ -6,6 +6,7 @@ module KV86.Inspect
 
 using KV86.Registers, only: [eflags, protected?, virtual?]
 using KV86.Slot
+using KV86.Cells
 using KV86.Word
 
 type CpuMode = RealMode

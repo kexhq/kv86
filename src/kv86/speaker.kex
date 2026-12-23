@@ -8,6 +8,7 @@
 # when a sound starts is how late that sound will be.
 module KV86.Speaker
 
+using KV86.Cells
 using KV86.Word
 using KV86.Slot
 

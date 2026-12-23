@@ -7,7 +7,9 @@
 # with instructions that can be intercepted.
 module KV86.Adapter
 
+using KV86.Cells
 using KV86.Word
+using KV86.Local
 using KV86.Slot
 using KV86.Registers, only: [virtual?, setReg]
 using KV86.Segments, only: [setReal]
@@ -22,17 +24,7 @@ type Step = Write(Integer, Integer)
 
 private do
   # The steps left, in order.
-  foul pending -> [Step] do
-    match BEAM.erlang.get(:adapter) do
-      (:steps, left) => left
-      _              => []
-    end
-  end
-
-  foul keep(steps: [Step]) -> Void do
-    BEAM.erlang.put(:adapter, (:steps, steps))
-    ()
-  end
+  let PENDING -> Local<[Step]> = Local { key: :adapter }
 
   # What it takes to put +value+ in the register at +cell+.
   let writesFor(cell: Integer, value: Integer) -> [Step] do
@@ -59,7 +51,7 @@ make Machine do
   # Puts +value+ in the adapter's register at +cell+, now or through the ROM.
   foul program(cell: Integer, value: Integer) -> Void do
     if this.virtual?
-      keep([...pending, ...writesFor(cell, value)])
+      PENDING.keep([...PENDING.value.or([]), ...writesFor(cell, value)])
     else
       this.poke(cell, value)
       this.poke(Slot.VGA_FLIP, 0) if cell == Slot.VGA_INDEX + 3
@@ -69,10 +61,10 @@ make Machine do
   # Gives the ROM its next step: its operands in registers, and what to do in
   # the flags. Carry ends, zero reads, sign copies, parity fills, none writes.
   foul nextStep -> Void do
-    match pending do
+    match PENDING.value.or([]) do
       [] => this.poke(Slot.FLAGS, 1)
       [step | rest] => do
-        keep(rest)
+        PENDING.keep(rest)
         this.poke(Slot.FLAGS, this.ready(step))
       end
     end
@@ -107,7 +99,7 @@ make Machine do
   end
 end
 
-foul waiting? -> Bool = !pending.empty?
+foul waiting? -> Bool = !PENDING.value.or([]).empty?
 
 # Leaves +steps+ to the ROM.
-foul leave(steps: [Step]) -> Void = keep([...pending, ...steps])
+foul leave(steps: [Step]) -> Void = PENDING.keep([...PENDING.value.or([]), ...steps])

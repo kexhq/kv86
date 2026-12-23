@@ -1,5 +1,7 @@
 # The whole computer, running small programs of its own from memory.
+using KV86.Cells
 using KV86.Word
+using KV86.Loops
 using KV86.Slot, as: Slot
 using KV86.Cpu
 using KV86.Memory, only: [store, physRead]

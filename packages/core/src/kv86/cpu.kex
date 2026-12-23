@@ -2,6 +2,7 @@
 # interrupts.
 module KV86.Cpu
 
+using KV86.Cells
 using KV86.Word
 using KV86.Slot
 using KV86.Memory
@@ -126,6 +127,8 @@ make Machine do
       let page = this.peek(Bits.shiftRight(at, 12) + user + Slot.TLB_READ)
       if page != 0
         let key = Bits.shiftLeft(Bits.shiftLeft(page, 2) + Bits.and(at, 4095), 3) + mode
+        # Not a +KV86.Local+: this is done for every block, and the two tuples
+        # that makes take 10% of the speed.
         match BEAM.erlang.get(key) do
           :undefined => this.decoded(key, at, mode, limit - eip)
           kept       => kept

@@ -3,7 +3,9 @@
 # with its CMOS memory, and enough of the rest for software to find it.
 module KV86.Devices
 
+using KV86.Cells
 using KV86.Word
+using KV86.Local
 using KV86.Slot
 using KV86.Registers, only: [attend]
 using KV86.Memory, only: [flushTlb]
@@ -52,25 +54,19 @@ private do
   let MOVED_Y = 6
   let CHANGED = 7
 
+  let CONSOLE -> Local<String> = Local { key: :console }
+
   # Port E9h is a console, as in Bochs: whole lines go to standard output.
   foul console(value: Integer) -> Void do
-    let line = match BEAM.erlang.get(:console) do
-      :undefined => ""
-      text: String => text
-      _ => ""
-    end
+    let line = CONSOLE.value.or("")
     if value == 10
       IO.printLine(line)
-      BEAM.erlang.put(:console, "")
+      CONSOLE.keep("")
       ()
     elif value != 13
-      BEAM.erlang.put(:console, line + String.fromCodepoint(value).or("?"))
+      CONSOLE.keep(line + String.fromCodepoint(value).or("?"))
       ()
     end
-  end
-
-  let lowest(bits: Integer) -> Integer do
-    bits == 0 then -1 else BEAM.erlang.trunc(BEAM.math.log2(Bits.and(bits, 0 - bits)))
   end
 
   let nanoseconds(ticks: Integer) -> Integer = ticks * 1000000000 / 1193182

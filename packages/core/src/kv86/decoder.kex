@@ -4,6 +4,7 @@
 # straight run of them a block, which the processor keeps by its address.
 module KV86.Decoder
 
+using KV86.Cells
 using KV86.Word
 using KV86.Slot
 using KV86.Alu

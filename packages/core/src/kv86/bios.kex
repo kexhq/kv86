@@ -7,7 +7,9 @@
 # real instructions.
 module KV86.Bios
 
+using KV86.Cells
 using KV86.Word
+using KV86.Loops
 using KV86.Slot
 using KV86.Memory
 using KV86.Registers
@@ -15,6 +17,7 @@ using KV86.Segments
 using KV86.Devices
 using KV86.Adapter
 using KV86.Display
+using KV86.Font
 using KV86.Disk
 using KV86.Keys
 
@@ -42,14 +45,14 @@ make Machine do
     this.burn(REPLAY, replay)
     # Model FCh, an AT, with two interrupt controllers, a clock and an EBDA.
     this.burn(TABLE, [8, 0, 0xFC, 1, 0, 0x74, 0, 0, 0, 0])
-    numbered(fontRows) do |row, i|
+    numbered(GLYPHS) do |row, i|
       this.store(8, 0xFB000 + i * 2, row)
       this.store(8, 0xFB000 + i * 2 + 1, row)
     end
-    this.burn(0xFA6E, fontRows.take(1024))
+    this.burn(0xFA6E, GLYPHS.take(1024))
     # The upper glyphs are at A800, where interrupt 1Fh points; the date and
     # the model are where programs look for them.
-    repeat(1024) { |i| this.store(8, 0xFA800 + i, fontRows.at(1024 + i).or(0)) }
+    repeat(1024) { |i| this.store(8, 0xFA800 + i, GLYPHS.at(1024 + i).or(0)) }
     this.burn(0xE05B, [0x0F, 0x3F, 0xFF])
     this.burn(0xFFF0, [0xEA, 0x5B, 0xE0, 0x00, 0xF0])
     this.burn(0xFFF5, "12/22/26".bytes)

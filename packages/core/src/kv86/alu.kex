@@ -5,6 +5,7 @@
 # CF 1, PF 4, AF 10h, ZF 40h, SF 80h, OF 800h.
 module KV86.Alu
 
+using KV86.Cells
 using KV86.Word
 using KV86.Slot
 
