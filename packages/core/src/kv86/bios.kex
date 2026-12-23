@@ -21,7 +21,9 @@ using KV86.Font
 using KV86.Disk
 using KV86.Keys
 using KV86.Rom
+using KV86.Post
 
+let POST_CODE  = 0                              # the start screen, up to 8000h
 let STUBS      = 0x8000                         # 16 bytes for each vector
 # Where things are in the segment F000; each must end before the next.
 let KEYWAIT    = 0x9000
@@ -41,6 +43,7 @@ make Machine do
   # Writes the ROM into memory.
   foul installBios -> Void do
     repeat(256) { |vector| this.burn(STUBS + vector * 16, stub(vector)) }
+    this.burn(POST_CODE, post)
     this.burn(KEYWAIT, keyWait)
     this.burn(MOUSE_CODE, mouse)
     this.burn(REPLAY, replay)
@@ -87,6 +90,7 @@ make Machine do
       0x74 => this.mouseArrived(this.reg(8, 0))
       0x75 => this.callMouseHandler(following)
       0x76 => this.nextStep
+      0x77 => this.greet
       _    => this.start
     end
   end
@@ -142,9 +146,19 @@ make Machine do
       this.poke(Slot.CMOS + 0x14, Bits.and(this.data(16, 0x10), 0xFF))
       this.controllers
       this.setData(32, 0x6C, this.today.time.secondsSinceMidnight * 182065 / 10000)
+      if this.peek(Slot.POST) == 1
+        # Comes back with service 77h.
+        this.poke(Slot.EIP, POST_CODE)
+      else
+        this.greet
+      end
+    end
+
+    foul greet -> Void do
       this.setMode(3)
       let megabytes = this.peek(Slot.RAM_TOP) / 1048576
-      this.say("kv86: ${megabytes} MB, ${floppies} floppy, ${disks} hard disk\r\n\n")
+      let floppies = [0, 1].filter { |number| inserted(number).set? }.count
+      this.say("kv86: ${megabytes} MB, ${floppies} floppy, ${this.data(8, 0x75)} hard disk\r\n\n")
       this.boot
     end
 

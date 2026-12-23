@@ -1,0 +1,375 @@
+# The start screen: what a PC of the nineties showed while it tested itself.
+#
+# It is a program for the 386, at F000:0000 in the ROM. It finds out what it
+# says through the BIOS, as any program would: the memory by interrupt 15h
+# and the drives by interrupt 13h. A key skips the waiting. At the end it asks
+# KV86.Bios.serve to go on, with service 77h.
+module KV86.Post
+
+using Assembler, except: [cld, hlt, movsb, ret, sti]
+using KV86.Art
+
+private do
+  # These are called, for the reason in KV86.Rom.
+  let cld -> Entry = Assembler.cld
+  let hlt -> Entry = Assembler.hlt
+  let movsb -> Entry = Assembler.movsb
+  let ret -> Entry = Assembler.ret
+  let sti -> Entry = Assembler.sti
+
+  # ---------------------------------------------------------------------------
+  # Colours
+  # ---------------------------------------------------------------------------
+  let GREY  = 7
+  let GREEN = 11
+  let HONEY = 14
+  let WHITE = 15
+
+  # The colours that differ from the usual ones, as kex.run has them. 1 to 6
+  # and 12 are the biscuit's, from its darkest to its lightest.
+  let COLOURS = [
+    (1, 0x2B1406), (2, 0x6B3A10), (3, 0x9A5A1C), (4, 0xC07F30), (5, 0xDEA04C), (6, 0xEFBE6C), (12, 0xFBDC98),
+    (GREY, 0xB6B9AD), (9, 0x3F7A4A), (10, 0x6FAE66), (GREEN, 0xB4E29A), (HONEY, 0xFFBB48), (WHITE, 0xF2F1E9)
+  ]
+
+  # ---------------------------------------------------------------------------
+  # Pieces of the program
+  # ---------------------------------------------------------------------------
+
+  # A colour for interrupt 10h: its number, then blue, green and red, of six
+  # bits: BL, CL, CH and DH.
+  let ink(number: Integer, colour: Integer) -> [Integer] do
+    let (red, green, blue) = (colour / 65536, colour / 256 % 256, colour % 256)
+    [number, blue / 4, green / 4, red / 4]
+  end
+
+  # A line of text for "say": where it goes, its colour, and its letters.
+  let line(row: Integer, column: Integer, colour: Integer, text: String) -> Entry
+    = db([row, column, colour, ...text.bytes, 0])
+
+  let text(letters: String) -> Entry = db([...letters.bytes, 0])
+
+  let END = db([0xFF])
+
+  # Draws a picture with its top left corner at byte +start+ of the screen.
+  let draw(picture: String, start: Integer, shape: Picture) -> [Entry] do
+    [
+      lea(SI, at(picture)),
+      mov(DI, start),
+      mov(BX, shape.down * 256 + shape.across),
+      call("draw")
+    ]
+  end
+
+  let say(lines: String) -> [Entry] = [lea(SI, at(lines)), call("say")]
+
+  # Waits for +ticks+ of 55 milliseconds, or not at all after a key.
+  let wait(ticks: Integer) -> [Entry] = [mov(CX, ticks), call("wait")]
+
+  # Finds drive +number+ and says what it is.
+  let floppy(number: Integer, lines: String) -> [Entry]
+    = [...wait(6), ...say(lines), mov(DL, number), call("floppy")]
+
+  let disk(number: Integer, lines: String) -> [Entry]
+    = [...wait(6), ...say(lines), mov(DL, number), call("disk")]
+end
+
+compiled do
+  let POST = assemble do
+    cld
+    xor(AX, AX)
+    mov(SS, AX)
+    mov(SP, 0x7C00)
+    push(CS)
+    pop(DS)
+    mov(AX, 0x12)                              # 640 by 480, in 16 colours
+    int(0x10)
+
+    lea(SI, at("colours"))
+    mov(DI, COLOURS.count)
+  label("colour")
+    # Which entry of the palette a colour has, then what is in that.
+    mov(BL, at(SI))
+    mov(AX, 0x1007)
+    int(0x10)
+    mov(BL, BH)
+    xor(BH, BH)
+    mov(CX, at(SI, 1))
+    mov(DH, at(SI, 3))
+    mov(AX, 0x1010)
+    int(0x10)
+    add(SI, 4)
+    dec(DI)
+    jnz("colour")
+
+    ...draw("biscuit", 80 * 8 + 1, Art.biscuit)
+    ...draw("badge", 80 * 8 + 61, Art.badge)
+    ...say("title")
+    ...wait(8)
+
+    # Count the memory: what is above the first megabyte, and that.
+    ...say("memory")
+    mov(AH, 0x88)
+    int(0x15)
+    movzx(EBP, AX)
+    add(EBP, 1024)
+    xor(EDI, EDI)
+  label("count")
+    mov(EAX, EBP)
+    shr(EAX, 5)
+    add(EDI, EAX)
+    mov(DX, 10 * 256 + 20)
+    mov(AH, 2)
+    xor(BH, BH)
+    int(0x10)
+    mov(EAX, EDI)
+    mov(BL, WHITE)
+    call("number")
+    lea(SI, at("kilobytes"))
+    call("letters")
+    ...wait(1)
+    cmp(EDI, EBP)
+    jb("count")
+    lea(SI, at("fine"))
+    mov(BL, GREEN)
+    call("letters")
+    call("beep")
+
+    ...wait(5)
+    ...say("types")
+    ...wait(5)
+    ...say("nil")
+    ...wait(5)
+    ...say("effects")
+    ...floppy(0, "drive a")
+    ...floppy(1, "drive b")
+    ...disk(0x80, "drive c")
+    ...disk(0x81, "drive d")
+    ...wait(10)
+    ...say("ready")
+    ...wait(16)
+
+    # The keys that skipped it are not for the system.
+  label("drain")
+    mov(AH, 1)
+    int(0x16)
+    jz("over")
+    mov(AH, 0)
+    int(0x16)
+    jmp("drain")
+  label("over")
+    db([0x0F, 0x3F, 0x77])
+
+    # Draw BL bytes by BH rows from SI at DI: a plane, then the next.
+  label("draw")
+    mov(AX, 0xA000)
+    mov(ES, AX)
+    mov(AH, 1)
+  label("plane")
+    mov(DX, 0x3C4)
+    mov(AL, 2)
+    out(DX, AL)
+    inc(DX)
+    mov(AL, AH)
+    out(DX, AL)
+    push(DI)
+    mov(DH, BH)
+    xor(CX, CX)
+  label("row")
+    mov(CL, BL)
+    push(DI)
+    rep(movsb)
+    pop(DI)
+    add(DI, 80)
+    dec(DH)
+    jnz("row")
+    pop(DI)
+    shl(AH, 1)
+    cmp(AH, 16)
+    jne("plane")
+    mov(DX, 0x3C5)
+    mov(AL, 15)
+    out(DX, AL)
+    ret
+
+    # Write the lines at SI, up to the byte FFh.
+  label("say")
+    mov(DX, at(SI))
+    cmp(DL, 0xFF)
+    je("said")
+    xchg(DH, DL)
+    mov(BL, at(SI, 2))
+    add(SI, 3)
+    xor(BH, BH)
+    mov(AH, 2)
+    int(0x10)
+    call("letters")
+    jmp("say")
+  label("said")
+    ret
+
+    # Write the letters at SI, up to a zero, in colour BL.
+  label("letters")
+    mov(AL, at(SI))
+    inc(SI)
+    or(AL, AL)
+    jz("written")
+    mov(AH, 0x0E)
+    int(0x10)
+    jmp("letters")
+  label("written")
+    ret
+
+    # Write EAX in decimal: the digits before the last, then that.
+  label("number")
+    xor(EDX, EDX)
+    mov(ECX, 10)
+    div(ECX)
+    push(DX)
+    or(EAX, EAX)
+    jz("digit")
+    call("number")
+  label("digit")
+    pop(AX)
+    add(AL, 0x30)
+    mov(AH, 0x0E)
+    int(0x10)
+    ret
+
+    # Wait for CX ticks, unless a key was pressed.
+  label("wait")
+    mov(AH, 1)
+    int(0x16)
+    jnz("waited")
+    sti
+    hlt
+    dec(CX)
+    jnz("wait")
+  label("waited")
+    ret
+
+    # A thousand hertz, for two ticks.
+  label("beep")
+    mov(AL, 0xB6)
+    out(0x43, AL)
+    mov(AX, 1193)
+    out(0x42, AL)
+    mov(AL, AH)
+    out(0x42, AL)
+    in(AL, 0x61)
+    or(AL, 3)
+    out(0x61, AL)
+    ...wait(2)
+    in(AL, 0x61)
+    and(AL, 0xFC)
+    out(0x61, AL)
+    ret
+
+    # What floppy drive DL is; its kind goes from 1 to 6.
+  label("floppy")
+    push(BX)
+    mov(AH, 8)
+    int(0x13)
+    mov(CL, BL)
+    pop(BX)
+    jc("none")
+    xor(CH, CH)
+    shl(CX, 4)
+    lea(SI, at("kinds"))
+    add(SI, CX)
+    call("letters")
+    ret
+  label("none")
+    lea(SI, at("nothing"))
+    mov(BL, GREY)
+    call("letters")
+    ret
+
+    # How large hard disk DL is: CX and DX get its sectors.
+  label("disk")
+    mov(AH, 0x15)
+    int(0x13)
+    or(AH, AH)
+    jz("none")
+    mov(AX, CX)
+    shl(EAX, 16)
+    mov(AX, DX)
+    shr(EAX, 11)
+    call("number")
+    lea(SI, at("megabytes"))
+    call("letters")
+    ret
+
+  label("colours")
+    db(COLOURS.into { |number, colour| ink(number, colour) })
+
+  label("title")
+    line(1, 25, HONEY, "kv86 BIOS v0.1, freshly baked")
+    line(2, 25, GREY, "(C) 2026 Immutable Megatrends Inc.")
+    line(4, 25, WHITE, "Pragmatically functional.")
+    line(5, 25, GREY, "https://kex.run")
+    line(8, 2, GREY, "Main Processor  : ")
+    line(8, 20, WHITE, "GenuineKex 80386DX, made of closures")
+    line(9, 2, GREY, "Coprocessor     : ")
+    line(9, 20, WHITE, "None")
+    line(27, 2, GREY, "Press any key to skip the tests")
+    line(28, 2, GREY, "12/22/2026-i386-BISCUIT-2A5KEX86C-00")
+    END
+  label("memory")
+    line(10, 2, GREY, "Memory Testing  : ")
+    END
+  label("types")
+    line(12, 2, GREY, "Checking types  : ")
+    line(12, 20, GREEN, "OK")
+    END
+  label("nil")
+    line(13, 2, GREY, "Looking for nil : ")
+    line(13, 20, GREEN, "None, only None")
+    END
+  label("effects")
+    line(14, 2, GREY, "Side effects    : ")
+    line(14, 20, HONEY, "foul, as declared")
+    END
+  label("drive a")
+    line(16, 2, GREY, "Floppy Drive A  : ")
+    line(16, 20, WHITE, "")
+    END
+  label("drive b")
+    line(17, 2, GREY, "Floppy Drive B  : ")
+    line(17, 20, WHITE, "")
+    END
+  label("drive c")
+    line(18, 2, GREY, "Hard Disk C     : ")
+    line(18, 20, WHITE, "")
+    END
+  label("drive d")
+    line(19, 2, GREY, "Hard Disk D     : ")
+    line(19, 20, WHITE, "")
+    END
+  label("ready")
+    line(21, 2, HONEY, "Starting, one crumb at a time...")
+    END
+  label("kilobytes")
+    text("K")
+  label("megabytes")
+    text(" MB")
+  label("fine")
+    text(" OK")
+  label("nothing")
+    text("None")
+  label("kinds")                               # 16 bytes for each
+    db([..."None".bytes, ...(1..12).map { |_| 0 }])
+    db([..."360K, 5.25 inch".bytes, 0])
+    db([..."1.2M, 5.25 inch".bytes, 0])
+    db([..."720K, 3.5 inch ".bytes, 0])
+    db([..."1.44M, 3.5 inch".bytes, 0])
+    db([..."2.88M, 3.5 inch".bytes, 0])
+    db([..."2.88M, 3.5 inch".bytes, 0])
+  label("biscuit")
+    db(Art.biscuit.planes)
+  label("badge")
+    db(Art.badge.planes)
+  end.try
+end
+
+let post -> [Integer] = POST
