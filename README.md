@@ -31,7 +31,7 @@ starts from the floppy if there is one with a system on it. Writes go to the
 image; `--scratch` leaves it as it was. `--memory` sets the megabytes, 16 if
 not given.
 
-![The start screen: a biscuit, and a badge that says typed](screenshots/post.png)
+![The start screen: a biscuit, a memory count and the drives](screenshots/post.png)
 
 The start screen is a program for the 386 in the machine's ROM, written with
 `packages/assembler`; its pictures are drawn with letters in

@@ -68,10 +68,10 @@ private do
 
   # Finds drive +number+ and says what it is.
   let floppy(number: Integer, lines: String) -> [Entry]
-    = [...wait(6), ...say(lines), mov(DL, number), call("floppy")]
+    = [...wait(12), ...say(lines), mov(DL, number), call("floppy")]
 
   let disk(number: Integer, lines: String) -> [Entry]
-    = [...wait(6), ...say(lines), mov(DL, number), call("disk")]
+    = [...wait(12), ...say(lines), mov(DL, number), call("disk")]
 end
 
 compiled do
@@ -103,9 +103,9 @@ compiled do
     jnz("colour")
 
     ...draw("biscuit", 80 * 8 + 1, Art.biscuit)
-    ...draw("badge", 80 * 8 + 61, Art.badge)
+    ...draw("badge", 80 * 8 + 60, Art.badge)
     ...say("title")
-    ...wait(8)
+    ...wait(18)
 
     # Count the memory: what is above the first megabyte, and that.
     ...say("memory")
@@ -116,7 +116,7 @@ compiled do
     xor(EDI, EDI)
   label("count")
     mov(EAX, EBP)
-    shr(EAX, 5)
+    shr(EAX, 6)
     add(EDI, EAX)
     mov(DX, 10 * 256 + 20)
     mov(AH, 2)
@@ -135,19 +135,13 @@ compiled do
     call("letters")
     call("beep")
 
-    ...wait(5)
-    ...say("types")
-    ...wait(5)
-    ...say("nil")
-    ...wait(5)
-    ...say("effects")
     ...floppy(0, "drive a")
     ...floppy(1, "drive b")
     ...disk(0x80, "drive c")
     ...disk(0x81, "drive d")
-    ...wait(10)
+    ...wait(12)
     ...say("ready")
-    ...wait(16)
+    ...wait(45)
 
     # The keys that skipped it are not for the system.
   label("drain")
@@ -304,50 +298,38 @@ compiled do
     db(COLOURS.into { |number, colour| ink(number, colour) })
 
   label("title")
-    line(1, 25, HONEY, "kv86 BIOS v0.1, freshly baked")
-    line(2, 25, GREY, "(C) 2026 Immutable Megatrends Inc.")
+    line(1, 25, HONEY, "kv86 BIOS v0.1")
+    line(2, 25, GREY, "Copyright (C) 2026 kexhq")
     line(4, 25, WHITE, "Pragmatically functional.")
     line(5, 25, GREY, "https://kex.run")
     line(8, 2, GREY, "Main Processor  : ")
-    line(8, 20, WHITE, "GenuineKex 80386DX, made of closures")
+    line(8, 20, WHITE, "GenuineKex 80386DX")
     line(9, 2, GREY, "Coprocessor     : ")
     line(9, 20, WHITE, "None")
     line(27, 2, GREY, "Press any key to skip the tests")
-    line(28, 2, GREY, "12/22/2026-i386-BISCUIT-2A5KEX86C-00")
+    line(28, 2, GREY, "12/22/2026-i386-KV86-2A5KEX86C-00")
     END
   label("memory")
     line(10, 2, GREY, "Memory Testing  : ")
     END
-  label("types")
-    line(12, 2, GREY, "Checking types  : ")
-    line(12, 20, GREEN, "OK")
-    END
-  label("nil")
-    line(13, 2, GREY, "Looking for nil : ")
-    line(13, 20, GREEN, "None, only None")
-    END
-  label("effects")
-    line(14, 2, GREY, "Side effects    : ")
-    line(14, 20, HONEY, "foul, as declared")
-    END
   label("drive a")
-    line(16, 2, GREY, "Floppy Drive A  : ")
-    line(16, 20, WHITE, "")
+    line(12, 2, GREY, "Floppy Drive A  : ")
+    line(12, 20, WHITE, "")
     END
   label("drive b")
-    line(17, 2, GREY, "Floppy Drive B  : ")
-    line(17, 20, WHITE, "")
+    line(13, 2, GREY, "Floppy Drive B  : ")
+    line(13, 20, WHITE, "")
     END
   label("drive c")
-    line(18, 2, GREY, "Hard Disk C     : ")
-    line(18, 20, WHITE, "")
+    line(14, 2, GREY, "Hard Disk C     : ")
+    line(14, 20, WHITE, "")
     END
   label("drive d")
-    line(19, 2, GREY, "Hard Disk D     : ")
-    line(19, 20, WHITE, "")
+    line(15, 2, GREY, "Hard Disk D     : ")
+    line(15, 20, WHITE, "")
     END
   label("ready")
-    line(21, 2, HONEY, "Starting, one crumb at a time...")
+    line(17, 2, HONEY, "Starting the system...")
     END
   label("kilobytes")
     text("K")
