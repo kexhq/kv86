@@ -11,6 +11,8 @@ mouse. It starts from your own disk images, in a window or without one.
 | Windows 3.11, in 386 enhanced mode | OpenGEM, on FreeDOS |
 | ![The title of Prince of Persia](screenshots/title.png) | ![The first level of Prince of Persia](screenshots/prince.png) |
 | Prince of Persia 1.4 | Its first level |
+| ![The language menu of Grand Theft Auto](screenshots/gta-setup.png) | ![Liberty City from above, with the first job on the pager](screenshots/gta.png) |
+| The demo of Grand Theft Auto | Liberty City |
 
 There is no Microsoft software in here, and no games. To run Windows 3.11 you
 need an image of a disk with DOS and Windows on it. On MS-DOS it runs in 386
@@ -147,6 +149,9 @@ Tried, and working:
 - OpenGEM: a desktop in 640 by 480 and 800 by 600 with 16 colours, used with
   the mouse.
 - Prince of Persia 1.4: its setup, the title and the start of level 1.
+- The DOS demo of Grand Theft Auto, 8 bit version: its setup, the title and the
+  start of the first chapter. It asks for a 486, and runs at about 5 frames per
+  second.
 - MS-DOS 6.22, from a hard disk.
 - Windows 3.11 on MS-DOS 6.22, in 386 enhanced mode: Program Manager, and a DOS
   prompt both full screen and in a window.
