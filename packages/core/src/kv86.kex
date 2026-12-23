@@ -1,0 +1,14 @@
+# A 386 PC as a library. +KV86.Machine.create+ makes a machine, and
+# +KV86.Session.open+ gives it a process of its own, which runs it on request:
+#
+#   using KV86.Screen, only: [text]
+#
+#   let machine = KV86.Machine.create(16)
+#   let session = KV86.Session.open(machine)
+#   session.insert(0x80, "dos.img", true)
+#   session.waitFor("C:\\>", 60.second)
+#   session.type("dir\n")
+#   IO.printLine(machine.text)
+module KV86
+
+using KV86.Session

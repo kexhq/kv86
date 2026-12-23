@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "workspace": {"members": {"kv86": ".", "kv86-core": "packages/core"}, "manifest_fingerprint": "480194e517123898c388b8ae927dac8ed212f8e8ddf88693d98be0b3805c341f"},
+  "toolchain": {"kex": "0.4.0", "kex_requirement": ">= 0.4.0-rc.6", "otp": 29, "otp_requirement": ""},
+  "packages": {
+    "kv86": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": ".", "sha256": "", "groups": [], "dependencies": ["kv86-core"], "plugins": {}, "workspace": true},
+    "kv86-core": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": "packages/core", "sha256": "", "groups": [], "dependencies": [], "plugins": {}, "workspace": true}
+  },
+  "plugins": {"approvals": {}}
+}

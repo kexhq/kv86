@@ -52,7 +52,32 @@ tey run -- headless --hda dos.img --scratch --seconds 5 \
 
 runs for five seconds of the machine's own time, types, moves the mouse, runs
 five seconds after each, prints the text on the screen and saves a picture.
-Time is counted in instructions here, so a run is the same every time.
+Time is counted in instructions here and starts on 1 January 1994, so a run is
+the same every time.
+
+### From a program
+
+The machine itself is a library, `kv86-core` in `packages/core`, with nothing
+in it about windows or sound. A session runs a machine in a process of its own:
+
+```kex
+using KV86.Screen, only: [text]
+
+main do
+  let machine = KV86.Machine.create(16)
+  let session = KV86.Session.open(machine).within(10.minute)
+  session.insert(0x80, "dos.img", true)
+  session.waitFor("C:\\>", 60.second)      # on the machine's clock
+  session.type("dir\n")
+  session.pass(1.second)
+  IO.printLine(machine.text)
+  session.close
+end
+```
+
+The machine stands still between requests, so the time a program takes to
+think changes nothing. Give `create` a date too, and every run is the same.
+`resume` and `pause` let it run freely.
 
 ## What is in the machine
 
@@ -90,15 +115,16 @@ Tried, and working:
 ## How it works
 
 The whole computer is one Erlang `atomics` array: registers, devices, TLB,
-video memory and RAM. `src/kv86/slot.kex` is its map. Instructions are decoded
-once, a block at a time, into closures, and kept until something writes over
-them. The window, the picture in it, the speaker and each disk image are
-servers of their own, beside the process that runs the processor.
+video memory and RAM. `packages/core/src/kv86/slot.kex` is its map.
+Instructions are decoded once, a block at a time, into closures, and kept until
+something writes over them. The window, the picture in it, the speaker and each
+disk image are servers of their own, beside the session, the process that runs
+the processor.
 
 ## Test it
 
 ```sh
-tey test
+tey test --workspace
 ```
 
 runs the specs. Two larger suites are not part of the package:
