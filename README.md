@@ -3,9 +3,19 @@
 A 386 PC written in Kex: processor, chipset, VGA, BIOS, disks, keyboard and
 mouse. It starts from your own disk images, in a window or without one.
 
-There is no Microsoft software in here. To run Windows 3.11 you need an image
-of a disk with DOS and Windows on it. On MS-DOS it runs in 386 enhanced mode,
-on FreeDOS only in standard mode, with `win /s`. See [What works](#what-works).
+![An MS-DOS 6.22 prompt in a window on Windows 3.11](screenshots/windows.png)
+
+| | |
+|---|---|
+| ![About Program Manager: 386 Enhanced Mode](screenshots/about.png) | ![OpenGEM's desktop](screenshots/opengem.png) |
+| Windows 3.11, in 386 enhanced mode | OpenGEM, on FreeDOS |
+| ![The title of Prince of Persia](screenshots/title.png) | ![The first level of Prince of Persia](screenshots/prince.png) |
+| Prince of Persia 1.4 | Its first level |
+
+There is no Microsoft software in here, and no games. To run Windows 3.11 you
+need an image of a disk with DOS and Windows on it. On MS-DOS it runs in 386
+enhanced mode, on FreeDOS only in standard mode, with `win /s`. See
+[What works](#what-works).
 
 ## Run it
 
@@ -98,3 +108,9 @@ runs the specs. Two larger suites are not part of the package:
 - [test386.asm](https://github.com/barotto/test386.asm), for protected mode.
   Build it with `POST_PORT` 80h and `OUT_PORT` E9h; `tey rom -- test386.bin`
   ends with code FF, and prints what its reference file holds.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The font is Daniel Hepper's
+[font8x8](https://github.com/dhepper/font8x8), in the public domain. What the
+screenshots show belongs to its owners.
