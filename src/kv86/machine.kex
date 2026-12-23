@@ -16,7 +16,7 @@ type Pace = Real | Counted
 # Why +run+ came back.
 type Ending = Closed | Enough
 
-compiled do
+private do
   let SLICE = 4000                             # instructions between looks at the devices
   let INSTRUCTION = 100                        # nanoseconds, when counting
 end

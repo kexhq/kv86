@@ -6,7 +6,7 @@ using KV86.Word
 using KV86.Slot
 using KV86.Screen
 
-compiled do
+private do
   let FRAME = 16                               # milliseconds from one picture to the next
   let IDLE  = 33                               # the same, on a screen that stays as it is
   let BLINK = 250                              # that the cursor is on, and off

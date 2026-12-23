@@ -11,7 +11,7 @@ module KV86.Speaker
 using KV86.Word
 using KV86.Slot
 
-compiled do
+private do
   let RATE   = 44100
   let PERIOD = 10                              # milliseconds between looks at the notes
   let LOUD   = 16000                           # of 32767

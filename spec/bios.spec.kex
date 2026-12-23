@@ -9,7 +9,7 @@ describe("the ROM") do
     m.installBios
     m.serve(0xFF, 0)
     let at = { |place| m.physRead(8, 0xF0000 + place) }
-    assert((at(KV86.Bios.MOUSE), at(KV86.Bios.MOUSE + 23)) == (0x60, 0xCF))
+    assert((at(KV86.Bios.MOUSE_CODE), at(KV86.Bios.MOUSE_CODE + 23)) == (0x60, 0xCF))
     assert((at(KV86.Bios.REPLAY), at(KV86.Bios.REPLAY + 32)) == (0x60, 0xCF))
     assert((at(KV86.Bios.TABLE), at(KV86.Bios.TABLE + 2)) == (8, 0xFC))
     assert((at(KV86.Bios.FLOPPY), at(KV86.Bios.FLOPPY + 10)) == (0xAF, 8))

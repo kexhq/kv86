@@ -18,18 +18,16 @@ using KV86.Display
 using KV86.Disk
 using KV86.Keys
 
-compiled do
-  let STUBS   = 0x8000                         # 16 bytes for each vector
-  # Where things are in the segment F000; each must end before the next.
-  let KEYWAIT = 0x9000
-  let MOUSE   = 0x9010
-  let TABLE   = 0x9040                         # the system configuration
-  let FLOPPY  = 0x9060                         # the parameters of the drives
-  let DISK_0  = 0x9070
-  let DISK_1  = 0x9080
-  let REPLAY  = 0x90A0
-  let HALTED  = 0x90F0
-end
+let STUBS      = 0x8000                         # 16 bytes for each vector
+# Where things are in the segment F000; each must end before the next.
+let KEYWAIT    = 0x9000
+let MOUSE_CODE = 0x9010
+let TABLE      = 0x9040                         # the system configuration
+let FLOPPY     = 0x9060                         # the parameters of the drives
+let DISK_0     = 0x9070
+let DISK_1     = 0x9080
+let REPLAY     = 0x90A0
+let HALTED     = 0x90F0
 
 # ---------------------------------------------------------------------------
 # The ROM
@@ -90,7 +88,7 @@ make Machine do
   foul installBios -> Void do
     repeat(256) { |vector| this.burn(STUBS + vector * 16, stub(vector)) }
     this.burn(KEYWAIT, keyWait)
-    this.burn(MOUSE, mouseCode)
+    this.burn(MOUSE_CODE, mouseCode)
     this.burn(REPLAY, replay)
     # Model FCh, an AT, with two interrupt controllers, a clock and an EBDA.
     this.burn(TABLE, [8, 0, 0xFC, 1, 0, 0x74, 0, 0, 0, 0])
@@ -160,7 +158,7 @@ make Machine do
       repeat(256) do |vector|
         let at = match vector do
           0x16 => KEYWAIT
-          0x74 => MOUSE
+          0x74 => MOUSE_CODE
           0x1F, 0x43 => 0xA800
           _    => STUBS + vector * 16
         end

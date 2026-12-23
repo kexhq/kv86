@@ -20,7 +20,7 @@ type Outcome = Ran | Reset
 type Steps = [(Machine -> Void, Integer)]
 type Decoded = (Integer, Steps)
 
-compiled do
+private do
   let LONGEST = 40                             # instructions in a block
 end
 

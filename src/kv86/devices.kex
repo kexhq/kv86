@@ -9,7 +9,13 @@ using KV86.Registers, only: [attend]
 using KV86.Memory, only: [flushTlb]
 using KV86.Video
 
-compiled do
+let NEXT    = 7                              # when channel 0 interrupts next
+let COMMAND = 0                              # the command byte
+let REPORTING = 0
+let RATE    = 2
+let RESOLUTION = 3
+
+private do
   # Fields of an interrupt controller.
   let MASK    = 0
   let REQUEST = 1
@@ -27,11 +33,9 @@ compiled do
   let HALF    = 4                              # the next read is the high byte
   let HALF_WRITE = 5
   let WAY     = 6                              # the counting mode
-  let NEXT    = 7                              # when channel 0 interrupts next
 
   # Fields of the keyboard controller. Its output queue is QUEUE to
   # QUEUE + 31, each entry a byte, plus 100h when it is from the mouse.
-  let COMMAND = 0                              # the command byte
   let PENDING = 1                              # a command waiting for its data
   let HEAD    = 2
   let TAIL    = 3
@@ -42,10 +46,7 @@ compiled do
   let QUEUE   = 8
 
   # Fields of the mouse.
-  let REPORTING = 0
   let MOUSE_PENDING = 1
-  let RATE    = 2
-  let RESOLUTION = 3
   let BUTTONS = 4
   let MOVED_X = 5
   let MOVED_Y = 6

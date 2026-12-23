@@ -19,7 +19,7 @@ end
 type DiskError = CannotOpen(String)
                | NotAnImage(String)
 
-compiled do
+private do
   let CHUNK = 65536
 end
 

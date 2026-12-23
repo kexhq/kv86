@@ -12,7 +12,7 @@ using KV86.Slot
 using KV86.Memory
 using KV86.Registers
 
-compiled do
+private do
   let ES = 0
   let CS = 1
   let SS = 2

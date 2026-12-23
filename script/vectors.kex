@@ -144,7 +144,7 @@ foul differences(
   end
   let names = ["eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi"]
   let inGeneral = generalRows.map { |(from, index)| check(
-    names.at(index).or(""), from, m.peek(Slot.REG + index), 0xFFFFFFFF
+    names.at(index).or(""), from, m.reg(32, index), 0xFFFFFFFF
   ) }.flatten
   let inSegments = segments.map { |(from, index)| check(
     "segment ${index}", from, m.peek(Slot.SELECTOR + index), 0xFFFF
