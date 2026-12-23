@@ -1,0 +1,78 @@
+# Builds the emulator and runs its specs.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Build and specs
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      # The package needs 0.4.0-rc.7, which is not released yet, so Kex and Tey
+      # are built from `main`, and kept until `main` moves. Once there is a
+      # release, `kexhq/setup-tey@v1` can take the place of these steps.
+      - name: Find the newest Kex
+        id: kex
+        run: echo "sha=$(git ls-remote https://github.com/kexhq/kex refs/heads/main | cut -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: "28"
+
+      - name: Install what Kex needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libgmp-dev libpcre2-dev libreadline-dev \
+            libssl-dev libboost-context-dev
+
+      - name: Keep the Kex build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: kex-src
+          key: kex-${{ runner.os }}-otp28-${{ steps.kex.outputs.sha }}
+
+      - name: Check out Kex
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: kexhq/kex
+          ref: ${{ steps.kex.outputs.sha }}
+          path: kex-src
+
+      - name: Build Kex and Tey
+        if: steps.cache.outputs.cache-hit != 'true'
+        working-directory: kex-src
+        run: |
+          cmake -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release -DKEX_BOOST_STATIC=ON
+          cmake --build build --parallel 4
+          make build-tey
+          make tey-run
+
+      - name: Put `tey` on the path
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          cat > "$HOME/.local/bin/tey" <<WRAP
+          #!/bin/sh
+          export TEY_ERL="$(command -v erl)"
+          exec "$GITHUB_WORKSPACE/kex-src/tey-run" "\$@"
+          WRAP
+          chmod +x "$HOME/.local/bin/tey"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - run: tey install
+      - run: tey build
+      - run: tey test
