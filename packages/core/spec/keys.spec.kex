@@ -25,6 +25,21 @@ describe("scansFor") do
   end
 end
 
+describe("strokesFor") do
+  it("holds the keys of a chord together") do
+    let strokes = strokesFor("Ctrl + Up", 500, 30).or([])
+    assert(strokes.map(&.scan) == [0x1D, 0xE0, 0x48, 0xE0, 0xC8, 0x9D])
+    assert(strokes.map(&.wait) == [30, 0, 500, 0, 30, 30])
+  end
+
+  it("knows characters and names") do
+    assert(strokesFor("a", 1, 1).map { |strokes| strokes.map(&.scan) } == Ok([0x1E, 0x9E]))
+    assert(strokesFor("f1", 1, 1).map { |strokes| strokes.map(&.scan) } == Ok([0x3B, 0xBB]))
+    assert(strokesFor("ctrl+hyper", 1, 1).map(&.count) == Error("hyper"))
+    assert(strokesFor("", 1, 1).map(&.count) == Error(""))
+  end
+end
+
 describe("scansOf") do
   it("puts E0 before the grey keys") do
     assert(scansOf(314, true) == [0xE0, 0x4B])

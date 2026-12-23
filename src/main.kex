@@ -2,6 +2,7 @@
 using KV86.Cpu, only: [registersText]
 using KV86.Disk
 using KV86.Machine
+using KV86.Mcp, only: [talk]
 using KV86.Screen
 using KV86.Server, only: [site]
 using KV86.Session, except: [open]
@@ -25,8 +26,9 @@ let CLI = OptionParser.define("kv86", "A 386 PC, with your disk images in it")
   .command("start", "Start the computer in a window", ~inWindow)
   .command("headless", "Start it without a window, for tests", ~headless)
   .command("serve", "Answer requests over HTTP, for programs to drive machines", ~serve)
+  .command("mcp", "Give language models tools to use machines, over standard input", ~mcp)
   .integer("port", None, "serve: the port to listen on, on this computer only", Just("8086"), false)
-  .string("images", None, "serve: the folder with the disk images", Just("."), false)
+  .string("images", None, "serve, mcp: the folder with the disk images", Just("."), false)
   .integer(
     "seconds",
     Just('n'),
@@ -141,6 +143,11 @@ foul serve(options: ParsedOptions) -> Integer do
       1
     end
   end
+end
+
+foul mcp(options: ParsedOptions) -> Integer do
+  talk(options.value("images", "."))
+  0
 end
 
 # Types +text+, or for "@dx,dy,buttons" moves the mouse with those buttons down.

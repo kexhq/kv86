@@ -72,6 +72,8 @@ make Machine do
   # How many pixels wide the screen is now.
   foul width -> Integer = this.layout.columns * (this.graphics? && this.many? then 4 else 8)
 
+  foul graphics? -> Bool = any?(this.peek(Slot.VGA_GC + 6), 1)
+
   # The lines of a text mode, or a note of the size of a graphics mode.
   foul text -> String do
     let shape = this.layout
@@ -119,8 +121,6 @@ make Machine do
         folded?: !any?(way, 1)
       }
     end
-
-    foul graphics? -> Bool = any?(this.peek(Slot.VGA_GC + 6), 1)
 
     foul many? -> Bool = any?(this.peek(Slot.VGA_GC + 5), 0x40)
 

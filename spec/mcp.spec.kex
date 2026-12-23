@@ -1,0 +1,79 @@
+# Tools for language models. With no disk, the BIOS says so and waits for a key.
+using KV86.Machines
+using KV86.Mcp, only: [reply]
+
+foul machines -> Server<Machines> = Process.spawn(Machines { images: "spec" })
+
+foul ask(to: Server<Machines>, method: String, params: String) -> String do
+  let line = $`{"jsonrpc": "2.0", "id": 7, "method": "${method}", "params": ${params}}`
+  reply(to, line).or("no answer")
+end
+
+foul use(to: Server<Machines>, tool: String, arguments: String) -> String do
+  ask(to, "tools/call", $`{"name": "${tool}", "arguments": ${arguments}}`)
+end
+
+describe("the protocol") do
+  it("begins with a handshake for the clients that want one") do
+    let known = ask(machines, "initialize", `{"protocolVersion": "2025-06-18"}`)
+    assert(known.contains?(`"protocolVersion":"2025-06-18"`))
+    assert(known.contains?(`"id":7`))
+    let unknown = ask(machines, "initialize", `{"protocolVersion": "1999-01-01"}`)
+    assert(unknown.contains?(`"protocolVersion":"2025-11-25"`))
+  end
+
+  it("tells the others what it speaks") do
+    assert(ask(machines, "server/discover", "{}").contains?(`"supportedVersions":["2026-07-28"]`))
+    let meta = `{"_meta": {"io.modelcontextprotocol/protocolVersion": "2099-01-01"}}`
+    assert(ask(machines, "tools/list", meta).contains?("-32022"))
+  end
+
+  it("says nothing to a notification") do
+    assert(reply(machines, `{"jsonrpc": "2.0", "method": "notifications/initialized"}`) == None)
+  end
+
+  it("says what is wrong") do
+    assert(reply(machines, "{").or("").contains?("-32700"))
+    assert(reply(machines, "[]").or("").contains?("-32600"))
+    assert(ask(machines, "no/such", "{}").contains?("-32601"))
+    assert(use(machines, "nothing", "{}").contains?("-32602"))
+  end
+
+  it("lists the tools with their fields") do
+    let list = ask(machines, "tools/list", "{}")
+    assert(list.contains?(`"name":"press"`))
+    assert(list.contains?(`"required":["seconds"]`))
+  end
+end
+
+describe("the tools") do
+  it("run a machine and show its screen") do
+    let to = machines
+    assert(use(to, "start", `{"memory": 2}`).contains?("machine 1 is on"))
+    let screen = use(to, "wait", `{"text": "No bootable", "seconds": 10}`)
+    assert(screen.contains?("found the text"))
+    assert(screen.contains?("No bootable disk."))
+    assert(use(to, "type", `{"text": "a", "enter": true}`).contains?("stands still"))
+    assert(use(to, "press", `{"keys": "ctrl+c up", "hold": 0.1}`).contains?("stands still"))
+    assert(use(to, "mouse", `{"across": 5, "buttons": 1, "click": true}`).contains?("stands still"))
+    assert(use(to, "memory", `{"at": 1048560, "count": 5}`).contains?("1048560: ea 5b e0 00 f0"))
+    assert(use(to, "cpu", "{}").contains?("RealMode"))
+    assert(use(to, "stop", "{}").contains?("machine 1 is off"))
+    assert(use(to, "screen", "{}").contains?("no machine is on"))
+  end
+
+  it("explain a mistake to the model") do
+    let to = machines
+    use(to, "start", `{"memory": 2}`)
+    let told = [
+      use(to, "press", `{"keys": "hyper"}`),
+      use(to, "run", `{"duration": 1}`),
+      use(to, "run", `{"seconds": 61}`),
+      use(to, "run", `{"seconds": 1, "machine": 9}`),
+      use(to, "start", `{"hda": "../server.spec.kex"}`)
+    ]
+    assert(told.all? { |answer| answer.contains?(`"isError":true`) })
+    assert(told.at(0).or("").contains?("hyper"))
+    assert(told.at(1).or("").contains?("only: seconds, machine"))
+  end
+end

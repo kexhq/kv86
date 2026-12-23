@@ -1,8 +1,8 @@
 # A machine in a process of its own, for software to drive.
 #
-# It stands still until told otherwise. +pass+, +waitFor+ and +type+ let it go
-# on for as long as they need, and answer when that is done; +resume+ lets it
-# run until +pause+. With the clock +Counted+, the same
+# It stands still until told otherwise. +pass+, +waitFor+, +type+ and +strike+
+# let it go on for as long as they need, and answer when that is done;
+# +resume+ lets it run until +pause+. With the clock +Counted+, the same
 # requests to the same machine give the same run every time.
 #
 # Whatever only looks, such as +text+ or +render+, can be called on the
@@ -14,7 +14,7 @@ using KV86.Word
 using KV86.Slot
 using KV86.Disk
 using KV86.Inspect
-using KV86.Keys, only: [scansFor]
+using KV86.Keys, only: [Stroke, scansFor]
 using KV86.Machine
 using KV86.Screen, only: [text]
 
@@ -26,8 +26,7 @@ type Stop = Reached                            # what it asked for has happened
 
 private do
   let SLICES = 5                               # between looks at the messages
-  let KEY_TIME = 30000000                      # nanoseconds from one scan code to the next
-  let LOOK_TIME = 50000000                     # and from one look at the screen to the next
+  let LOOK_TIME = 50000000                     # nanoseconds from one look at the screen to the next
 
   # What a request waits for.
   type Goal = Clock(Integer)                   # a time on the machine's clock
@@ -41,13 +40,16 @@ private do
   end
 end
 
+# Nanoseconds from one scan code to the next when typing.
+let KEY_TIME = 30000000
+
 record Session do
   machine  : Machine
   pace     : Pace = Counted
   resumed? : Bool = false
   turning? : Bool = false                      # a +turn+ is on its way
   waiting  : [Waiter] = []
-  scans    : [Integer] = []                    # still to be typed
+  strokes  : [Stroke] = []                     # still to be typed
   keyDue   : Integer = 0                       # when the next one goes in
   lookDue  : Integer = 0                       # when to look at the screen again
 end
@@ -71,7 +73,7 @@ make Session do
       let now = this.clock
       match goal do
         Clock(due)            => now >= due then Just(Reached) else None
-        Typed                 => @scans.empty? && now >= @keyDue then Just(Reached) else None
+        Typed                 => @strokes.empty? && now >= @keyDue then Just(Reached) else None
         TurnedOff             => None
         Shown(wanted, latest) => do
           if now >= @lookDue && @machine.text.contains?(wanted)
@@ -85,12 +87,12 @@ make Session do
 
     # Sends the machine the next scan code there is to type.
     foul typed(now: Integer) -> This do
-      match @scans do
-        [scan | rest] => do
-          @machine.sendScan(scan)
-          New { scans: rest, keyDue: now + KEY_TIME }
+      match @strokes do
+        [stroke | rest] => do
+          @machine.sendScan(stroke.scan)
+          New { strokes: rest, keyDue: now + stroke.wait }
         end
-        []            => this
+        []              => this
       end
     end
 
@@ -136,7 +138,16 @@ serving Session do
 
   # Types +text+ at the speed of a quick typist: the BIOS keeps only 15 keys.
   foul slot type(text: String) -> Reply<Stop> do
-    new.scans = [...@scans, ...scansFor(text)]
+    let typed = scansFor(text).map { |scan| Stroke { scan: scan, wait: KEY_TIME } }
+    new.strokes = [...@strokes, ...typed]
+    new.waiting = [Waiter { sender: sender, goal: Typed } | @waiting]
+    self.start
+    Deferred
+  end
+
+  # Sends these scan codes, each at its own time.
+  foul slot strike(strokes: [Stroke]) -> Reply<Stop> do
+    new.strokes = [...@strokes, ...strokes]
     new.waiting = [Waiter { sender: sender, goal: Typed } | @waiting]
     self.start
     Deferred

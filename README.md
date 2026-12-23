@@ -120,6 +120,29 @@ Images are names of files in the `--images` folder. They stay as they are
 unless `scratch` is `false`. `seconds` are on the machine's clock, and
 `realTime` makes that clock keep up with the one on the wall.
 
+## Let a model use it
+
+`kv86 mcp` is an MCP server: it gives a language model tools to switch machines
+on, type, press and hold keys, move the mouse and look at the screen. For
+Claude Code, after `tey build`:
+
+```sh
+claude mcp add kv86 -- "$PWD/ebin/kv86" mcp --images "$PWD/images"
+```
+
+Then ask for something like "start dos.img in kv86 and find out what is on it".
+
+| Tool | |
+| --- | --- |
+| `images`, `start`, `stop` | The images there are; switch a machine on and off |
+| `run`, `wait` | Run for some seconds, or until a text is on the screen |
+| `type`, `press`, `mouse` | Text; keys such as `ctrl+c`, or `up+right` held for 2 seconds; the mouse |
+| `screen`, `cpu`, `memory` | Look, without running |
+
+Whatever runs the machine answers with its screen, as text or as a picture.
+Between calls the machine stands still, so a slow answer never costs a life in
+a game. Images stay as they are unless `scratch` is `false`.
+
 ## What is in the machine
 
 - An 80386: real, protected and virtual 8086 mode, paging, task switching,
