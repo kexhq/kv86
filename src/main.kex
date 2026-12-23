@@ -90,6 +90,9 @@ foul inWindow(options: ParsedOptions) -> Integer do
       let patient = session.within(FOREVER)
       patient.turnedOff
       patient.close
+      # At once: the usual way out cleans up after wx while its thread still
+      # runs, and now and then that crashes.
+      BEAM.erlang.halt(0, [(:flush, false)])
       0
     end
   end
