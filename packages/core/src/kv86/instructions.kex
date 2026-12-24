@@ -15,7 +15,7 @@ using KV86.Strings
 using KV86.Devices, only: [portIn, portOut]
 using KV86.Bios
 using KV86.Extended
-using KV86.Opcodes
+using X86
 
 # An operand that has been read.
 type Found = Placed(Integer, Operand)          # so many bits, in a register or memory
@@ -297,7 +297,7 @@ foul work(form, Iret, _) do
   let w = form.width
   form.crossing({ |m, r| r.returnFromInterruptReal(m, w) }) { |m, _| m.returnFromInterrupt(w) }
 end
-foul work(form, Int, [Number(vector)]) do
+foul work(form, Interrupt, [Number(vector)]) do
   let past = form.past
   form.crossing({ |m, r| r.interruptReal(m, vector, r.eip + past) }) { |m, _| m.softwareInterrupt(vector, past) }
 end

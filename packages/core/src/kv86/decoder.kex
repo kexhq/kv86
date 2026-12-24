@@ -1,8 +1,8 @@
 # Decoding: from bytes to closures.
 #
-# KV86.Opcodes says which instruction an opcode is and where its operands
-# are. Here they are read, and KV86.Instructions makes the closure. A
-# straight run of them is a block, which the processor keeps by its address.
+# X86 says which instruction an opcode is and where its operands are. Here
+# they are read, and KV86.Instructions makes the closure. A straight run of
+# them is a block, which the processor keeps by its address.
 module KV86.Decoder
 
 using KV86.Cells
@@ -10,7 +10,7 @@ using KV86.Word
 using KV86.Slot
 using KV86.Operands
 using KV86.Extended
-using KV86.Opcodes
+using X86
 using KV86.Instructions
 
 # Decodes the instruction at the start of +code+.
@@ -73,7 +73,8 @@ private do
 
   modrm? : Place -> Bool
   let modrm?(Sized(_, place)) = modrm?(place)
-  let modrm?(place)           = [Field, Either, Loose, Opcodes.Memory, SegmentField].contains?(place)
+  # All in full: next to a full name, Kex takes a bare +Either+ for the prelude's type.
+  let modrm?(place)           = [X86.Field, X86.Either, X86.Loose, X86.Memory, X86.SegmentField].contains?(place)
 
   # The operands read so far, the last one first, and where the next byte is.
   record Reading do
@@ -98,7 +99,7 @@ make Reading do
     foul read(SegmentField, _)        = this.adding(this.field > 5 then Missing else Selector(this.field))
     foul read(Either, w)              = this.named { |where| Placed(w, where) }
     foul read(Loose, w)               = this.named { |where| Placed(memory?(where) then 16 else w, where) }
-    foul read(Opcodes.Memory, w)      = this.named { |where| memory?(where) then Placed(w, where) else Missing }
+    foul read(X86.Memory, w)          = this.named { |where| memory?(where) then Placed(w, where) else Missing }
     foul read(Immediate, w)           = this.taking(w) { |value| Number(value) }
     foul read(SignedByte, w)          = this.taking(8) { |value| Number(Bits.and(signed(value, 8), ones(w))) }
     foul read(Relative, w)            = this.taking(w) { |value| Distance(signed(value, w)) }

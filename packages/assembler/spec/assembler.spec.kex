@@ -1,4 +1,5 @@
 using Assembler
+using X86, except: [Instruction, Memory, Register, Segment]
 
 # An instruction, and its bytes in 16-bit and in 32-bit code. They are those
 # that Yasm 1.3.0 makes.
@@ -58,6 +59,15 @@ let CASES = [
   ("lodsd", lodsd, "66ad", "ad"),
   ("repe(cmpsb)", repe(cmpsb), "f3a6", "f3a6"),
   ("repne(scasb)", repne(scasb), "f2ae", "f2ae"),
+  ("mov(AX, at(0x7000))", mov(AX, at(0x7000)), "a10070", "66a100700000"),
+  ("mov(AX, DS)", mov(AX, DS), "8cd8", "668cd8"),
+  ("cmp(AX, 5)", cmp(AX, 5), "83f805", "6683f805"),
+  ("adc(DX, CX)", adc(DX, CX), "11ca", "6611ca"),
+  ("sar(EBX, 3)", sar(EBX, 3), "66c1fb03", "c1fb03"),
+  ("neg(word(at(BX)))", neg(word(at(BX))), "f71f", "6766f71f"),
+  ("movsx(EAX, BL)", movsx(EAX, BL), "660fbec3", "0fbec3"),
+  ("call(BX)", call(BX), "ffd3", "66ffd3"),
+  ("push(0x1234)", push(0x1234), "683412", "6834120000"),
   ("lgdt(at(0x7C16))", lgdt(at(0x7C16)), "0f0116167c", "0f0115167c0000"),
 ]
 
@@ -95,7 +105,7 @@ describe("a label") do
     label("data")
       dd("data")
     end
-    assert(code.map { |bytes| Binary.fromBytes(bytes).hex }.or("") == "8b06047c047c0000")
+    assert(code.map { |bytes| Binary.fromBytes(bytes).hex }.or("") == "a1037c037c0000")
   end
 
   it("must exist, once, and near enough for a short jump") do
@@ -122,5 +132,63 @@ describe("operands that do not go together") do
     assert(assemble { inc(at(BX)) }.error?)
     assert(assemble { pop(CS) }.error?)
     assert(assemble { rep(label("a")) }.error?)
+  end
+end
+
+# An operand that can be where the table has +place+, in an instruction on +w+
+# bits.
+example : Place -> Integer -> Integer -> Operand
+let example(Sized(size, place), _, opcode) = example(place, size, opcode)
+let example(X86.Register, w, opcode)       = General(w, opcode % 8)
+let example(Condition, _, opcode)          = Value(opcode % 16)
+let example(Field, w, _)                   = General(w, 3)
+let example(Either, w, _)                  = General(w, 3)
+let example(Loose, w, _)                   = General(w, 3)
+let example(X86.Memory, _, _)              = Stored(at(BX))
+let example(SegmentField, _, _)            = Segmental(3)
+let example(X86.Segment(index), _, _)      = Segmental(index)
+let example(Fixed(index), w, _)            = General(w, index)
+let example(Constant(value), _, _)         = Value(value)
+let example(Immediate, w, _)               = Value(w == 8 then 100 else 1000)
+let example(SignedByte, _, _)              = Value(5)
+let example(Direct, w, _)                  = Stored(Memory { distance: 0x7000, size: w })
+let example(Pointer, _, _)                 = Beyond(8, "here")
+let example(Relative, _, _)                = Aim("here")
+
+# The operation that +bytes+ begin with, by the table.
+foul operationOf(bytes: [Integer]) -> Operation? do
+  let code = bytes.first == Just(0x0F) then bytes.drop(1) else bytes
+  let opcode = code.first.or(0)
+  let found = bytes.first == Just(0x0F) then extendedMeaning(opcode) else meaning(opcode)
+  match found do
+    Just(One(instruction)) => Just(instruction.operation)
+    Just(Eight(all))       => all.at(code.at(1).or(0) / 8 % 8).map(&.operation)
+    None                   => None
+  end
+end
+
+let rowsOf(found: Meaning?) -> [X86.Instruction] do
+  match found do
+    Just(One(instruction)) => [instruction]
+    Just(Eight(all))       => all
+    None                   => []
+  end
+end
+
+describe("every row of the table") do
+  [("one byte", ~meaning), ("0F", ~extendedMeaning)].each do |name, looked|
+    it("with ${name} assembles to an opcode of the same operation") do
+      (0x00..0xFF).each do |opcode|
+        rowsOf(looked(opcode)).filter { |row| row.operation != Undefined }.each do |row|
+          let w = row.bytes? then 8 else 16
+          let operands = row.operands.map { |place| example(place, w, opcode) }
+          let bytes = assemble do
+            code(row.operation, operands)
+            label("here")
+          end
+          assert(bytes.map { |all| operationOf(all.map { |b| b.to(Integer).or(0) }) } == Ok(Just(row.operation)))
+        end
+      end
+    end
   end
 end

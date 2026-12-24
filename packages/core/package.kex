@@ -5,4 +5,5 @@ package "kv86-core" do
   kex(">= 0.4.0-rc.6")
 
   tey("x86-assembler", workspace: true)
+  tey("x86", workspace: true)
 end

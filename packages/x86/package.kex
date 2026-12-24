@@ -1,0 +1,6 @@
+package "x86" do
+  version("0.1.0")
+  description("The instruction set of the 386 as data: every opcode, its instruction and its operands")
+  license("MIT")
+  kex(">= 0.4.0-rc.6")
+end

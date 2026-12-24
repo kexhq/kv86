@@ -1,7 +1,8 @@
-# The opcode map: which instruction each opcode is, and where its operands
-# are. It is only data, made while Kex compiles. KV86.Decoder reads the bytes
-# that it says are there, and KV86.Instructions knows what each one does.
-module KV86.Opcodes
+# The instruction set of the 386: which instruction each opcode is, and where
+# its operands are. It is only data, made while Kex compiles, and says nothing
+# of how it is used. KV86.Decoder goes from an opcode to its instruction, and
+# Assembler from an instruction to the opcodes that mean it.
+module X86
 
 # Where an operand is. It is as wide as the instruction's operands, unless it
 # is +Sized+.
@@ -24,7 +25,7 @@ type Place = Register                          # the opcode's low three bits
 
 type Operation = Add | Or | Adc | Sbb | And | Sub | Xor | Cmp | Rol | Ror | Rcl | Rcr | Shl
                | Shr | Sal | Sar | Inc | Dec | Not | Neg | Mul | Imul | Div | Idiv | Push | Pop
-               | Call | CallFar | Jmp | JmpFar | Int | Aam | Aad | Escape | Sldt | Str | Lldt
+               | Call | CallFar | Jmp | JmpFar | Interrupt | Aam | Aad | Escape | Sldt | Str | Lldt
                | Ltr | Verr | Verw | Sgdt | Sidt | Lgdt | Lidt | Smsw | Lmsw | Service | Test
                | Xchg | Mov | Lea | Bound | Arpl | Enter | In | Out | JumpIf | LoopIf | SetIf
                | Lar | Lsl | Bt | Bts | Btr | Btc | Movzx | Movsx | Bsf | Bsr | LoadPointer
@@ -41,6 +42,13 @@ end
 
 # An opcode is an instruction, or eight, by the middle bits of ModRM.
 type Meaning = One(Instruction) | Eight([Instruction])
+
+# One way to write an instruction.
+record Encoding do
+  opcode      : [Integer]
+  extension   : Integer?                       # the middle bits of ModRM, if they belong to the opcode
+  instruction : Instruction
+end
 
 private do
   type Row = | Row(Integer, Meaning)
@@ -94,7 +102,7 @@ private do
   let callFar(aim: Place) -> Instruction = of(CallFar, [aim])
   let jmp(aim: Place) -> Instruction = of(Jmp, [aim])
   let jmpFar(aim: Place) -> Instruction = of(JmpFar, [aim])
-  let int(vector: Place) -> Instruction = of(Int, [vector])
+  let int(vector: Place) -> Instruction = of(Interrupt, [vector])
   let aam(base: Place) -> Instruction = of(Aam, [base])
   let aad(base: Place) -> Instruction = of(Aad, [base])
   let escape(operand: Place) -> Instruction = of(Escape, [operand])
@@ -228,6 +236,19 @@ private do
     let Row(number, meaning) = row
     (number, meaning)
   end
+
+  # ---------------------------------------------------------------------------
+  # From an instruction to its opcodes
+  # ---------------------------------------------------------------------------
+  let written(before: [Integer], opcodes: Map<Integer, Meaning>) -> [Encoding]
+    = (0x00..0xFF).map { |number| ways([...before, number], opcodes.get(number)) }.flatten
+
+  ways : [Integer] -> Meaning? -> [Encoding]
+  let ways(opcode, Just(One(instruction))) = [Encoding { opcode: opcode, extension: None, instruction: instruction }]
+  let ways(opcode, Just(Eight(instructions))) do
+    instructions.mapIndexed { |each, i| Encoding { opcode: opcode, extension: Just(i), instruction: each } }
+  end
+  let ways(_, None) = []
 end
 
 compiled do
@@ -431,3 +452,12 @@ end
 
 let meaning(opcode: Integer) -> Meaning? = OPCODES.get(opcode)
 let extendedMeaning(opcode: Integer) -> Meaning? = EXTENDED.get(opcode)
+
+compiled do
+  let ENCODINGS = [...written([], OPCODES), ...written([0x0F], EXTENDED)]
+    .filter { |encoding| encoding.instruction.operation != Undefined }
+    .groupBy { |encoding| encoding.instruction.operation }
+end
+
+# All the ways to write an operation, in the order of their opcodes.
+let encodings(operation: Operation) -> [Encoding] = ENCODINGS.get(operation).or([])
