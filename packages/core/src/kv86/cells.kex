@@ -19,8 +19,13 @@ make Machine do
   foul poke(cell: Integer, value: Integer) -> Void do
     BEAM.atomics.put(@cells, cell, value)
   end
+
+  # Adds to a cell in one go.
+  foul raise(cell: Integer, by: Integer) -> Void do
+    BEAM.atomics.add(@cells, cell, by)
+  end
 end
 
 # Leaves the instruction with a processor exception. +code+ is the error
 # code, or -1 for the exceptions that push none. The run loop catches it.
-foul fault(vector: Integer, code: Integer) -> Integer = BEAM.erlang.throw((:fault, vector, code))
+foul fault(vector: Integer, code: Integer) -> Never = BEAM.erlang.throw((:fault, vector, code))

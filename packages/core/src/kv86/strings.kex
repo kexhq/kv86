@@ -165,7 +165,7 @@ make Machine do
       let a = this.rd(work.user, width, from)
       let b = this.rd(work.user, width, dest)
       if left == 1 || (a == b) != (work.repeat == 0xF3)
-        this.subtract(width, a, b, 0)
+        this.compared(width, a, b)
         done
       else
         this.compare(work, from + width / 8, dest + width / 8, left - 1, done + 1)
@@ -175,11 +175,17 @@ make Machine do
     foul scan(work: Work, dest: Integer, a: Integer, left: Integer, done: Integer) -> Integer do
       let b = this.rd(work.user, work.width, dest)
       if left == 1 || (a == b) != (work.repeat == 0xF3)
-        this.subtract(work.width, a, b, 0)
+        this.compared(work.width, a, b)
         done
       else
         this.scan(work, dest + work.width / 8, a, left - 1, done + 1)
       end
+    end
+
+    # Sets the flags as CMP does.
+    foul compared(width: Integer, a: Integer, b: Integer) -> Void do
+      let (_, flags) = subtract(width, a, b, 0)
+      this.poke(Slot.FLAGS, flags)
     end
 
     # One element, with every check, moving the indexes only at the end.
@@ -197,7 +203,7 @@ make Machine do
         0xA6 => do
           let a = this.rd(work.user, width, this.sourceAt(work, span))
           let b = this.rd(work.user, width, this.targetAt(span, Slot.READ, size))
-          this.subtract(width, a, b, 0)
+          this.compared(width, a, b)
           this.move(span, 6, step)
           this.move(span, 7, step)
         end
@@ -210,12 +216,8 @@ make Machine do
           this.move(span, 6, step)
         end
         0xAE => do
-          this.subtract(
-            width,
-            this.reg(width, 0),
-            this.rd(work.user, width, this.targetAt(span, Slot.READ, size)),
-            0
-          )
+          let value = this.rd(work.user, width, this.targetAt(span, Slot.READ, size))
+          this.compared(width, this.reg(width, 0), value)
           this.move(span, 7, step)
         end
         0x6C => do

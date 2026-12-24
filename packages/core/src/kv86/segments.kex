@@ -14,6 +14,7 @@ using KV86.Loops
 using KV86.Slot
 using KV86.Memory
 using KV86.Registers
+using KV86.State
 
 private do
   # The registers before the instruction that is running.
@@ -168,7 +169,52 @@ make Machine do
     let at = low32(base + index)
     parts(this.rd32(0, at), this.rd32(0, low32(at + 4)), at)
   end
+end
 
+# ---------------------------------------------------------------------------
+# Far jumps, calls, returns and interrupts in real mode
+# ---------------------------------------------------------------------------
+make Registers do
+  foul jumpReal(m: Machine, selector: Integer, offset: Integer) -> This do
+    fault(13, 0) if offset > m.peek(Slot.LIMIT + CS)
+    m.setReal(CS, selector)
+    this.going(offset)
+  end
+
+  foul callReal(m: Machine, width: Integer, selector: Integer, offset: Integer, following: Integer) -> This do
+    this
+      .push(m, width, m.peek(Slot.SELECTOR + CS))
+      .push(m, width, Bits.and(following, ones(width)))
+      .jumpReal(m, selector, offset)
+  end
+
+  foul returnReal(m: Machine, width: Integer, extra: Integer) -> This do
+    let size = width / 8
+    let selector = Bits.and(m.stackFrom(@esp, width, size), 0xFFFF)
+    this.dropped(m, 2 * size + extra).jumpReal(m, selector, this.top(m, width))
+  end
+
+  foul interruptReal(m: Machine, vector: Integer, following: Integer) -> This do
+    let at = vector * 4
+    fault(8, -1) if at + 3 > m.peek(Slot.IDT_LIMIT)
+    let target = m.rd32(0, low32(m.peek(Slot.IDT_BASE) + at))
+    let pushed = this
+      .push(m, 16, Bits.and(this.eflags(m), 0xFFFF))
+      .push(m, 16, m.peek(Slot.SELECTOR + CS))
+      .push(m, 16, Bits.and(following, 0xFFFF))
+    m.setSystem(Bits.and(m.peek(Slot.SYSTEM), 0x37400))
+    pushed.jumpReal(m, Bits.shiftRight(target, 16), Bits.and(target, 0xFFFF))
+  end
+
+  foul returnFromInterruptReal(m: Machine, width: Integer) -> This do
+    let flags = m.stackFrom(@esp, width, width / 4)
+    this
+      .returnReal(m, width, width / 8)
+      .withEflags(m, flags, width == 32 then 0x17FD5 else 0x7FD5)
+  end
+end
+
+make Machine do
   # ---------------------------------------------------------------------------
   # Far jumps, calls and returns
   # ---------------------------------------------------------------------------
@@ -176,7 +222,7 @@ make Machine do
   foul jumpFar(width: Integer, selector: Integer, offset: Integer, following: Integer) -> Void do
     this.begin
     if !this.protected? || this.virtual?
-      this.enterReal(selector, offset)
+      this.hold(this.registers.jumpReal(this, selector, offset))
     else
       fault(13, 0) if Bits.and(selector, 0xFFFC) == 0
       let found = this.descriptor(selector, 13)
@@ -193,9 +239,7 @@ make Machine do
   foul callFar(width: Integer, selector: Integer, offset: Integer, following: Integer) -> Void do
     this.begin
     if !this.protected? || this.virtual?
-      this.push(width, this.peek(Slot.SELECTOR + CS))
-      this.push(width, Bits.and(following, ones(width)))
-      this.enterReal(selector, offset)
+      this.hold(this.registers.callReal(this, width, selector, offset, following))
     else
       fault(13, 0) if Bits.and(selector, 0xFFFC) == 0
       let found = this.descriptor(selector, 13)
@@ -214,13 +258,12 @@ make Machine do
   # RETF, dropping +extra+ bytes of parameters.
   foul returnFar(width: Integer, extra: Integer) -> Void do
     this.begin
-    let size = width / 8
-    let offset = this.stackAt(width, 0)
-    let selector = Bits.and(this.stackAt(width, size), 0xFFFF)
     if !this.protected? || this.virtual?
-      this.release(2 * size + extra)
-      this.enterReal(selector, offset)
+      this.hold(this.registers.returnReal(this, width, extra))
     else
+      let size = width / 8
+      let offset = this.stackAt(width, 0)
+      let selector = Bits.and(this.stackAt(width, size), 0xFFFF)
       this.returnTo(width, selector, offset, 2 * size, extra)
     end
     this.finish
@@ -238,14 +281,7 @@ make Machine do
     if this.protected?
       this.protectedInterrupt(vector, code, software?, following)
     else
-      let at = vector * 4
-      fault(8, -1) if at + 3 > this.peek(Slot.IDT_LIMIT)
-      let target = this.rd32(0, low32(this.peek(Slot.IDT_BASE) + at))
-      this.push(16, Bits.and(this.eflags, 0xFFFF))
-      this.push(16, this.peek(Slot.SELECTOR + CS))
-      this.push(16, Bits.and(following, 0xFFFF))
-      this.setSystem(Bits.and(this.peek(Slot.SYSTEM), 0x37400))
-      this.enterReal(Bits.shiftRight(target, 16), Bits.and(target, 0xFFFF))
+      this.hold(this.registers.interruptReal(this, vector, following))
     end
     this.finish
   end
@@ -253,21 +289,18 @@ make Machine do
   foul returnFromInterrupt(width: Integer) -> Void do
     this.begin
     let size = width / 8
-    if this.protected? && !this.virtual? && any?(this.peek(Slot.SYSTEM), 0x4000)
+    if !this.protected?
+      this.hold(this.registers.returnFromInterruptReal(this, width))
+    elif !this.virtual? && any?(this.peek(Slot.SYSTEM), 0x4000)
       let back = this.rd16(0, this.peek(Slot.TASK_BASE))
       this.switchTask(back, this.taskFor(back, 10), 2, this.peek(Slot.EIP) + 1)
     else
       let offset = this.stackAt(width, 0)
       let selector = Bits.and(this.stackAt(width, size), 0xFFFF)
       let flags = this.stackAt(width, 2 * size)
-      if !this.protected?
-        this.release(3 * size)
-        this.enterReal(selector, offset)
-        this.setEflags(flags, width == 32 then 0x17FD5 else 0x7FD5)
-      elif this.virtual?
+      if this.virtual?
         fault(13, 0) if this.ioLevel < 3
-        this.release(3 * size)
-        this.enterReal(selector, offset)
+        this.hold(this.registers.returnReal(this, width, size))
         this.setEflags(flags, width == 32 then 0x14FD5 else 0x4FD5)
       elif width == 32 && any?(flags, 0x20000) && this.peek(Slot.CPL) == 0
         this.returnToVirtual(selector, offset, flags)
@@ -353,12 +386,6 @@ make Machine do
       fault(13, 0) if offset > found.limit
       this.poke(Slot.CPL, ring)
       this.install(CS, Bits.or(Bits.and(selector, 0xFFFC), ring), found)
-      this.poke(Slot.EIP, offset)
-    end
-
-    foul enterReal(selector: Integer, offset: Integer) -> Void do
-      fault(13, 0) if offset > this.peek(Slot.LIMIT + CS)
-      this.setReal(CS, selector)
       this.poke(Slot.EIP, offset)
     end
 

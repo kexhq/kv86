@@ -7,6 +7,7 @@ using KV86.Word
 using KV86.Slot
 using KV86.Memory
 using KV86.Registers
+using KV86.State
 using KV86.Operands
 using KV86.Segments
 using KV86.Extended
@@ -16,10 +17,14 @@ using KV86.Devices, only: [acknowledge]
 # Why +run+ came back.
 type Outcome = Ran | Reset
 
-# A decoded block: how many instructions, and the closure and length of each.
-# The length is 0 for one that sets EIP itself, which is always the last.
-type Steps = [(Machine -> Void, Integer)]
-type Decoded = (Integer, Steps)
+# A decoded block: some instructions, each with how many bytes of the block
+# come before it.
+record Decoded do
+  count   : Integer
+  ways    : [(Way, Integer)]
+  length  : Integer                            # in bytes
+  leaves? : Bool                               # the last instruction sets EIP
+end
 
 private do
   let LONGEST = 40                             # instructions in a block
@@ -41,7 +46,7 @@ make Machine do
 
   # Runs about +count+ instructions, fewer if one faults or the processor halts.
   foul execute(count: Integer) -> Outcome do
-    this.blocks(count)
+    this.hold(this.blocks(count, this.registers))
     Ran
   rescue |error|
     this.recover(error)
@@ -66,129 +71,155 @@ make Machine do
   end
 
   private do
-    foul blocks(left: Integer) -> Void do
-      if left > 0
-        if this.peek(Slot.ATTN) == 0
-          let (count, steps) = this.block
-          this.poke(Slot.STEPS, this.peek(Slot.STEPS) + count)
-          this.perform(steps, this.peek(Slot.EIP))
-          this.blocks(left - count)
-        else
-          this.attended(left)
-        end
+    # Runs blocks until about +left+ instructions are done.
+    foul blocks(left: Integer, r: Registers) -> Registers do
+      if left <= 0
+        r
+      elif this.peek(Slot.ATTN) == 0
+        let block = this.block(r)
+        this.blocks(left - block.count, this.after(block, r))
+      else
+        this.hold(r)
+        this.attended(left)
       end
     end
 
     # The way round when there is a reason to look first.
-    foul attended(left: Integer) -> Void do
+    foul attended(left: Integer) -> Registers do
       let why = this.peek(Slot.ATTN)
       if any?(why, 1) && any?(this.peek(Slot.SYSTEM), 0x200)
         this.attend(4, false)
         let vector = this.acknowledge
         this.interrupt(vector, -1, false, this.peek(Slot.EIP)) if vector >= 0
-        this.blocks(left - 1)
+        this.blocks(left - 1, this.registers)
       elif any?(why, 2)
         this.single
         this.poke(Slot.DEBUG + 6, Bits.or(this.peek(Slot.DEBUG + 6), 0x4000))
         this.interrupt(1, -1, false, this.peek(Slot.EIP))
-        this.blocks(left - 1)
-      elif !any?(why, 4)
-        let (count, steps) = this.block
-        this.poke(Slot.STEPS, this.peek(Slot.STEPS) + count)
-        this.perform(steps, this.peek(Slot.EIP))
-        this.blocks(left - count)
+        this.blocks(left - 1, this.registers)
+      elif any?(why, 4)
+        this.registers
+      else
+        let r = this.registers
+        let block = this.block(r)
+        this.blocks(left - block.count, this.after(block, r))
       end
     end
 
-    foul perform(steps: Steps, eip: Integer) -> Void do
-      this.poke(Slot.EIP, eip)
-      match steps do
-        [(act, length) | rest] => do
-          act(this)
-          this.perform(rest, eip + length) if length != 0
+    # The registers after a block that starts with these.
+    foul after(block: Decoded, r: Registers) -> Registers do
+      this.raise(Slot.STEPS, block.count)
+      let last = this.perform(block.ways, r)
+      block.leaves? then last else last.going(last.eip + block.length)
+    end
+
+    foul perform(ways: [(Way, Integer)], r: Registers) -> Registers do
+      match ways do
+        [(Quick(run), before) | rest]   => this.perform(rest, this.quick(run, r, before))
+        [(Outside(run), before) | rest] => do
+          this.hold(r.going(r.eip + before))
+          run(this)
+          this.perform(rest, this.registers.going(r.eip))
         end
-        [] => ()
+        [(Away(run), before) | _]       => this.away(run, r.going(r.eip + before))
+        [(Crossing(real, run), before) | _]  => do
+          let here = r.going(r.eip + before)
+          this.protected? then this.away(run, here) else this.quick(real, here, 0)
+        end
+        []                              => r
       end
+    end
+
+    foul away(run: Leaving, here: Registers) -> Registers do
+      this.hold(here)
+      run(this, here)
+      this.registers
+    end
+
+    # An instruction that faults has changed nothing: the machine then holds
+    # the registers from before it.
+    foul quick(run: Action, r: Registers, before: Integer) -> Registers do
+      run(this, r)
+    rescue |error|
+      this.hold(r.going(r.eip + before))
+      BEAM.erlang.throw(error)
     end
 
     # The block at CS:EIP, decoded now if it is not kept.
-    foul block -> Decoded do
-      let eip = this.peek(Slot.EIP)
+    foul block(r: Registers) -> Decoded do
       let mode = this.peek(Slot.MODE)
       let exec = this.peek(Slot.EXEC)
       let limit = Bits.shiftRight(exec, 32)
-      fault(13, 0) if eip >= limit && limit != 0x7FFFFFF
-      let at = low32(eip + exec)
-      let user = Bits.shiftLeft(Bits.and(mode, 4), 19)
-      let page = this.peek(Bits.shiftRight(at, 12) + user + Slot.TLB_READ)
-      if page != 0
+      let at = low32(r.eip + exec)
+      let page = this.peek(Bits.shiftRight(at, 12) + userOf(mode) + Slot.TLB_READ)
+      if page == 0 || (r.eip >= limit && limit != 0x7FFFFFF)
+        this.hold(r)
+        fault(13, 0) if r.eip >= limit && limit != 0x7FFFFFF
+        this.fetched(at, mode, limit - r.eip)
+      else
         let key = Bits.shiftLeft(Bits.shiftLeft(page, 2) + Bits.and(at, 4095), 3) + mode
-        # Not a +KV86.Local+: this is done for every block, and the two tuples
-        # that makes take 10% of the speed.
+        # Not a +KV86.Local+: this is done for every block.
         match BEAM.erlang.get(key) do
-          :undefined => this.decoded(key, at, mode, limit - eip)
+          :undefined => do
+            this.hold(r)
+            this.decoded(key, at, mode, limit - r.eip)
+          end
           kept       => kept
         end
+      end
+    end
+
+    # The same, from a page that the TLB does not know.
+    foul fetched(at: Integer, mode: Integer, room: Integer) -> Decoded do
+      this.translate(this.user, at, 0)
+      # Known to the TLB from here on, unless it is not plain memory.
+      if this.peek(Bits.shiftRight(at, 12) + this.user + Slot.TLB_READ) != 0
+        this.block(this.registers)
       else
-        this.translate(user, at, 0)
-        # Known to the TLB from here on, unless it is not plain memory.
-        if this.peek(Bits.shiftRight(at, 12) + user + Slot.TLB_READ) != 0
-          this.block
-        else
-          let (steps, _, _) = this.gathered(at, mode, limit - eip, 0, 1)
-          (1, steps)
-        end
+        this.gathered(at, mode, room, 0, 1)
       end
     end
 
     foul decoded(key: Integer, at: Integer, mode: Integer, room: Integer) -> Decoded do
-      let (steps, count, length) = this.gathered(at, mode, room, 0, LONGEST)
+      let block = this.gathered(at, mode, room, 0, LONGEST)
       let physical = Bits.shiftRight(key, 3) - Bits.shiftLeft(Slot.RAM, 2)
       # An instruction across two pages is decoded afresh each time.
-      if Bits.and(at, 4095) + length <= 4096
-        this.keepCode(key, physical, physical + length, (count, steps))
-      end
-      (count, steps)
+      this.keepCode(key, physical, physical + block.length, block) if Bits.and(at, 4095) + block.length <= 4096
+      block
     end
 
-    # Decodes up to +most+ instructions from +offset+ bytes after +at+.
-    foul gathered(at: Integer, mode: Integer, room: Integer, offset: Integer, most: Integer) -> (Steps, Integer, Integer) do
+    # Decodes up to +most+ instructions from +before+ bytes after +at+.
+    foul gathered(at: Integer, mode: Integer, room: Integer, before: Integer, most: Integer) -> Decoded do
       let edge = 4096 - Bits.and(at, 4095)
       # Only a block's first instruction may turn out not to be all there.
-      if most == 0 || (offset > 0 && (offset + 15 > edge || (offset + 15 > room && room > 0)))
-        ([], 0, offset)
+      if most == 0 || (before > 0 && (before + 15 > edge || (before + 15 > room && room > 0)))
+        Decoded { count: 0, ways: [], length: before, leaves?: false }
       else
         let wide? = any?(mode, 1)
-        let left = room < 0 then 15 else room - offset
-        let code = Code {
-          m: this, user: Bits.shiftLeft(Bits.and(mode, 4), 19),
-          start: low32(at + offset), room: left,
+        let left = room < 0 then 15 else room - before
+        let step = instruction(Code {
+          m: this, user: this.user,
+          start: low32(at + before), before: before, room: left,
           wide?: wide?, far?: wide?
-        }
-        let found = instruction(code)
-        match found.kind do
-          Final    => ([(found.run, 0)], 1, offset + found.length)
-          Stopping => ([(found.run, found.length)], 1, offset + found.length)
-          Plain    => do
-            let (rest, count, size) = this.gathered(at, mode, room, offset + found.length, most - 1)
-            ([(found.run, found.length) | rest], count + 1, size)
-          end
-          Masking  => do
-            let (rest, count, size) = this.gathered(at, mode, room, offset + found.length, 1)
-            ([(found.run, found.length) | rest], count + 1, size)
-          end
+        })
+        let past = before + step.length
+        let rest = match step.kind do
+          Final    => Decoded { count: 0, ways: [], length: past, leaves?: true }
+          Stopping => Decoded { count: 0, ways: [], length: past, leaves?: false }
+          Plain    => this.gathered(at, mode, room, past, most - 1)
+          Masking  => this.gathered(at, mode, room, past, 1)
         end
+        Decoded { ...rest, count: rest.count + 1, ways: [(step.way, before) | rest.ways] }
       end
     end
 
     foul single -> Void do
-      let eip = this.peek(Slot.EIP)
+      let r = this.registers
       let exec = this.peek(Slot.EXEC)
       let limit = Bits.shiftRight(exec, 32)
-      fault(13, 0) if eip >= limit && limit != 0x7FFFFFF
-      let (steps, _, _) = this.gathered(low32(eip + exec), this.peek(Slot.MODE), limit - eip, 0, 1)
-      this.poke(Slot.STEPS, this.peek(Slot.STEPS) + 1)
-      this.perform(steps, eip)
+      fault(13, 0) if r.eip >= limit && limit != 0x7FFFFFF
+      let block = this.gathered(low32(r.eip + exec), this.peek(Slot.MODE), limit - r.eip, 0, 1)
+      this.hold(this.after(block, r))
     end
 
     # ---------------------------------------------------------------------------

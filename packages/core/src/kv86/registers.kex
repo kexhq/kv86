@@ -1,4 +1,5 @@
-# General registers, EFLAGS, and the stack.
+# General registers, EFLAGS, and the stack, in the machine's cells. While a
+# block runs they are not there, but in a +KV86.State.Registers+.
 module KV86.Registers
 
 using KV86.Cells
@@ -10,14 +11,15 @@ make Machine do
   reg :> Integer -> Integer -> Integer
   foul reg(32, index) = this.peek(Slot.REG + index)
   foul reg(16, index) = Bits.and(this.peek(Slot.REG + index), 0xFFFF)
-  foul reg(_, index)  = this.reg8(index)
+  foul reg(_, index)  = byteOf(index, this.peek(Slot.REG + Bits.and(index, 3)))
 
   setReg :> Integer -> Integer -> Integer -> Void
   foul setReg(32, index, value) = this.poke(Slot.REG + index, value)
-  foul setReg(16, index, value) do
-    this.poke(Slot.REG + index, Bits.or(Bits.and(this.peek(Slot.REG + index), 0xFFFF0000), value))
+  foul setReg(16, index, value) = this.poke(Slot.REG + index, withLow(this.peek(Slot.REG + index), value))
+  foul setReg(_, index, value) do
+    let cell = Slot.REG + Bits.and(index, 3)
+    this.poke(cell, withByte(index, this.peek(cell), value))
   end
-  foul setReg(_, index, value)  = this.setReg8(index, value)
 
   # ---------------------------------------------------------------------------
   # EFLAGS
@@ -55,19 +57,37 @@ make Machine do
   # ---------------------------------------------------------------------------
 
   # +Slot.USER+ in ring 3, else 0: whose half of the TLB to use.
-  foul user -> Integer = Bits.shiftLeft(Bits.and(this.peek(Slot.MODE), 4), 19)
+  foul user -> Integer = userOf(this.peek(Slot.MODE))
 
   foul bigStack? -> Bool = any?(this.peek(Slot.MODE), 2)
 
-  foul push(width: Integer, value: Integer) -> Void do
+  # Pushes a value on the stack that ESP is the top of. Answers the new ESP.
+  foul pushOn(esp: Integer, width: Integer, value: Integer) -> Integer do
     let mode = this.peek(Slot.MODE)
-    let old = this.peek(Slot.ESP)
     let size = width / 8
-    let mask = any?(mode, 2) then 0xFFFFFFFF else 0xFFFF
-    let top = Bits.and(old - size, mask)
-    this.wr(Bits.shiftLeft(Bits.and(mode, 4), 19), width, this.linear(Slot.WRITE + 2, top, size), value)
-    this.poke(Slot.ESP, Bits.or(Bits.and(old, Bits.xor(mask, 0xFFFFFFFF)), top))
+    let mask = stackReach(mode)
+    let top = Bits.and(esp - size, mask)
+    this.wr(userOf(mode), width, this.linear(Slot.WRITE + 2, top, size), value)
+    Bits.or(Bits.and(esp, Bits.xor(mask, 0xFFFFFFFF)), top)
   end
+
+  # Reads that stack +offset+ bytes above its top.
+  foul stackFrom(esp: Integer, width: Integer, offset: Integer) -> Integer do
+    let mode = this.peek(Slot.MODE)
+    this.rd(userOf(mode), width, this.linear(Slot.READ + 2, Bits.and(esp + offset, stackReach(mode)), width / 8))
+  end
+
+  # ESP with +bytes+ dropped from that stack.
+  foul stackPast(esp: Integer, bytes: Integer) -> Integer do
+    let mask = this.stackMask
+    Bits.or(Bits.and(esp, Bits.xor(mask, 0xFFFFFFFF)), Bits.and(esp + bytes, mask))
+  end
+
+  # What a stack pointer can reach.
+  foul stackMask -> Integer = stackReach(this.peek(Slot.MODE))
+
+  foul push(width: Integer, value: Integer) -> Void
+    = this.poke(Slot.ESP, this.pushOn(this.peek(Slot.ESP), width, value))
 
   foul pop(width: Integer) -> Integer do
     let value = this.stackAt(width, 0)
@@ -75,41 +95,13 @@ make Machine do
     value
   end
 
-  # Reads the stack +offset+ bytes above its top.
-  foul stackAt(width: Integer, offset: Integer) -> Integer do
-    let mode = this.peek(Slot.MODE)
-    let at = this.peek(Slot.ESP) + offset
-    let from = any?(mode, 2) then low32(at) else Bits.and(at, 0xFFFF)
-    this.rd(Bits.shiftLeft(Bits.and(mode, 4), 19), width, this.linear(Slot.READ + 2, from, width / 8))
-  end
+  foul stackAt(width: Integer, offset: Integer) -> Integer = this.stackFrom(this.peek(Slot.ESP), width, offset)
 
-  # Drops +bytes+ from the stack.
-  foul release(bytes: Integer) -> Void do
-    let old = this.peek(Slot.ESP)
-    if this.bigStack?
-      this.poke(Slot.ESP, low32(old + bytes))
-    else
-      this.poke(Slot.ESP, Bits.or(Bits.and(old, 0xFFFF0000), Bits.and(old + bytes, 0xFFFF)))
-    end
-  end
-
-  private do
-    # AL, CL, DL, BL, then AH, CH, DH, BH.
-    foul reg8(index: Integer) -> Integer do
-      if index < 4
-        Bits.and(this.peek(Slot.REG + index), 0xFF)
-      else
-        Bits.and(Bits.shiftRight(this.peek(Slot.REG + index - 4), 8), 0xFF)
-      end
-    end
-
-    foul setReg8(index: Integer, value: Integer) -> Void do
-      if index < 4
-        this.poke(Slot.REG + index, Bits.or(Bits.and(this.peek(Slot.REG + index), 0xFFFFFF00), value))
-      else
-        let cell = Slot.REG + index - 4
-        this.poke(cell, Bits.or(Bits.and(this.peek(cell), 0xFFFF00FF), Bits.shiftLeft(value, 8)))
-      end
-    end
-  end
+  foul release(bytes: Integer) -> Void = this.poke(Slot.ESP, this.stackPast(this.peek(Slot.ESP), bytes))
 end
+
+# +Slot.USER+ if a mode is that of ring 3, else 0.
+let userOf(mode: Integer) -> Integer = Bits.shiftLeft(Bits.and(mode, 4), 19)
+
+# What a stack pointer can reach in a mode.
+let stackReach(mode: Integer) -> Integer = any?(mode, 2) then 0xFFFFFFFF else 0xFFFF

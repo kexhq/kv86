@@ -9,12 +9,19 @@ using KV86.Word
 using KV86.Slot
 using KV86.Memory
 using KV86.Registers
+using KV86.State
+using KV86.Alu, only: [Worked]
+
+# What an instruction does: from the registers before it to those after it.
+# What it does to memory and to devices, it does to the machine.
+type Action = Machine -> Registers -> Registers
 
 # One instruction being decoded: where it is and what its prefixes said.
 record Code do
   m       : Machine
   user    : Integer                            # as in KV86.Memory
   start   : Integer                            # linear address of the first byte
+  before  : Integer                            # bytes of its block that come first
   room    : Integer                            # bytes left in the code segment
   wide?   : Bool                               # 32-bit operands
   far?    : Bool                               # 32-bit addresses
@@ -51,9 +58,9 @@ end
 record Operand do
   field   : Integer                            # the middle three bits
   index   : Integer                            # the register, or -1 for memory
-  offset  : Machine -> Integer                     # the address within the segment
+  offset  : Registers -> Integer               # the address within the segment
   segment : Integer
-  past   : Integer                            # where the next byte is
+  past    : Integer                            # where the next byte is
 end
 
 # Register number +index+ as an operand.
@@ -87,11 +94,82 @@ foul reaching(code: Code, where: Operand, index: Integer) -> Operand do
   let span = code.far? then 32 else 16
   Operand {
     ...where,
-    offset: do |m|
-      let words = Bits.shiftRight(signed(m.reg(w, index), w), (w == 32 then 5 else 4))
-      Bits.and(offset(m) + words * (w / 8), ones(span))
+    offset: do |r|
+      let words = Bits.shiftRight(signed(r.reg(w, index), w), (w == 32 then 5 else 4))
+      Bits.and(offset(r) + words * (w / 8), ones(span))
     end
   }
+end
+
+# ---------------------------------------------------------------------------
+# Reading and writing what an operand names
+# ---------------------------------------------------------------------------
+
+# A number an instruction needs: an operand's value, or where it is.
+type Reader = Machine -> Registers -> Integer
+
+# Puts a number in an operand. A register is another one after it; memory
+# leaves the registers as they are.
+type Writer = Machine -> Registers -> Integer -> Registers
+
+# The linear address of a memory operand of +width+ bits, for reading.
+foul source(operand: Operand, width: Integer) -> Reader = located(operand, Slot.READ, width / 8)
+
+# The same for writing.
+foul target(operand: Operand, width: Integer) -> Reader = located(operand, Slot.WRITE, width / 8)
+
+foul reader(code: Code, operand: Operand, width: Integer) -> Reader do
+  if memory?(operand)
+    let from = source(operand, width)
+    let user = code.user
+    match width do
+      8  => { |m, r| m.rd8(user, from(m, r)) }
+      16 => { |m, r| m.rd16(user, from(m, r)) }
+      _  => { |m, r| m.rd32(user, from(m, r)) }
+    end
+  else
+    let index = operand.index
+    { |_, r| r.reg(width, index) }
+  end
+end
+
+# Writes a value the instruction worked out before touching the operand.
+foul writer(code: Code, operand: Operand, width: Integer) -> Writer do
+  if memory?(operand)
+    let place = target(operand, width)
+    let user = code.user
+    do |m, r, value|
+      m.wr(user, width, place(m, r), value)
+      r
+    end
+  else
+    let index = operand.index
+    { |_, r, value| r.with(width, index, value) }
+  end
+end
+
+# What an instruction makes of the value of its operand, with the flags.
+type Change = Machine -> Registers -> Integer -> Worked
+
+# An instruction that replaces its operand by +change+ of it. Memory is known
+# to be writable before +change+ is worked out.
+foul changing(code: Code, operand: Operand, width: Integer, change: Change) -> Action do
+  if memory?(operand)
+    let place = target(operand, width)
+    let user = code.user
+    do |m, r|
+      let at = place(m, r)
+      let (value, flags) = change(m, r, m.rdForWrite(user, width, at))
+      m.wr(user, width, at, value)
+      r.flagged(flags)
+    end
+  else
+    let index = operand.index
+    do |m, r|
+      let (value, flags) = change(m, r, r.reg(width, index))
+      r.put(width, index, value, flags)
+    end
+  end
 end
 
 private do
@@ -137,109 +215,39 @@ private do
     inMemory(code, field, offset, segment, rest + size / 8)
   end
 
-  foul inMemory(code: Code, field: Integer, offset: Machine -> Integer, segment: Integer, past: Integer) -> Operand do
+  let inMemory(code: Code, field: Integer, offset: Registers -> Integer, segment: Integer, past: Integer) -> Operand do
     let chosen = code.segment < 0 then segment else code.segment
     Operand { field: field, index: -1, offset: offset, segment: chosen, past: past }
   end
 
-  let fixed(at: Integer) -> (Machine -> Integer) = { |_| at }
+  let fixed(at: Integer) -> (Registers -> Integer) = { |_| at }
 
-  foul based(base: Integer, displacement: Integer, mask: Integer) -> (Machine -> Integer) do
-    let cell = Slot.REG + base
-    { |m| Bits.and(m.peek(cell) + displacement, mask) }
+  let based(base: Integer, displacement: Integer, mask: Integer) -> (Registers -> Integer) do
+    { |r| Bits.and(r.reg(32, base) + displacement, mask) }
   end
 
-  foul sum(first: Integer, second: Integer, displacement: Integer, mask: Integer) -> (Machine -> Integer) do
-    let a = Slot.REG + first
-    let b = Slot.REG + second
-    { |m| Bits.and(m.peek(a) + m.peek(b) + displacement, mask) }
+  let sum(first: Integer, second: Integer, displacement: Integer, mask: Integer) -> (Registers -> Integer) do
+    { |r| Bits.and(r.reg(32, first) + r.reg(32, second) + displacement, mask) }
   end
 
-  foul scaled(base: Integer, index: Integer, scale: Integer, displacement: Integer) -> (Machine -> Integer) do
-    let a = Slot.REG + base
-    let b = Slot.REG + index
+  let scaled(base: Integer, index: Integer, scale: Integer, displacement: Integer) -> (Registers -> Integer) do
     if index == 4
       # No index: a 386 scales the base instead, which Intel leaves out.
       if base < 0
-        { |_| low32(displacement) }
+        fixed(low32(displacement))
       else
-        { |m| low32(Bits.shiftLeft(m.peek(a), scale) + displacement) }
+        { |r| low32(Bits.shiftLeft(r.reg(32, base), scale) + displacement) }
       end
     elif base < 0
-      { |m| low32(Bits.shiftLeft(m.peek(b), scale) + displacement) }
+      { |r| low32(Bits.shiftLeft(r.reg(32, index), scale) + displacement) }
     else
-      { |m| low32(m.peek(a) + Bits.shiftLeft(m.peek(b), scale) + displacement) }
+      { |r| low32(r.reg(32, base) + Bits.shiftLeft(r.reg(32, index), scale) + displacement) }
     end
   end
 
-  foul located(offset: Machine -> Integer, cell: Integer, size: Integer) -> (Machine -> Integer) do
-    { |m| m.linear(cell, offset(m), size) }
-  end
-end
-
-# ---------------------------------------------------------------------------
-# Reading and writing what an operand names
-# ---------------------------------------------------------------------------
-
-# The linear address of a memory operand of +width+ bits, for reading.
-foul source(operand: Operand, width: Integer) -> (Machine -> Integer) do
-  located(operand.offset, Slot.READ + operand.segment, width / 8)
-end
-
-# The same for writing.
-foul target(operand: Operand, width: Integer) -> (Machine -> Integer) do
-  located(operand.offset, Slot.WRITE + operand.segment, width / 8)
-end
-
-foul reader(code: Code, operand: Operand, width: Integer) -> (Machine -> Integer) do
-  if memory?(operand)
-    let from = source(operand, width)
-    let user = code.user
-    match width do
-      8  => { |m| m.rd8(user, from(m)) }
-      16 => { |m| m.rd16(user, from(m)) }
-      _  => { |m| m.rd32(user, from(m)) }
-    end
-  else
-    let index = operand.index
-    let cell = Slot.REG + index
-    match width do
-      32 => { |m| m.peek(cell) }
-      16 => { |m| Bits.and(m.peek(cell), 0xFFFF) }
-      _  => { |m| m.reg(8, index) }
-    end
-  end
-end
-
-# Writes a value the instruction worked out before touching the operand.
-foul writer(code: Code, operand: Operand, width: Integer) -> (Machine -> Integer -> Void) do
-  if memory?(operand)
-    let place = target(operand, width)
-    let user = code.user
-    { |m, value| m.wr(user, width, place(m), value) }
-  else
-    let index = operand.index
-    { |m, value| m.setReg(width, index, value) }
-  end
-end
-
-make Machine do
-  private do
-    foul replace(user: Integer, width: Integer, at: Integer, change: Machine -> Integer -> Integer) -> Void do
-      this.wr(user, width, at, change(this, this.rdForWrite(user, width, at)))
-    end
-  end
-end
-
-# An instruction that replaces its operand by +change+ of it. Whatever
-# could fault does so before +change+ sets the flags.
-foul changing(code: Code, operand: Operand, width: Integer, change: Machine -> Integer -> Integer) -> (Machine -> Void) do
-  if memory?(operand)
-    let place = target(operand, width)
-    let user = code.user
-    { |m| m.replace(user, width, place(m), change) }
-  else
-    let index = operand.index
-    { |m| m.setReg(width, index, change(m, m.reg(width, index))) }
+  foul located(operand: Operand, table: Integer, size: Integer) -> Reader do
+    let cell = table + operand.segment
+    let offset = operand.offset
+    { |m, r| m.linear(cell, offset(r), size) }
   end
 end
