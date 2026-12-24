@@ -15,6 +15,7 @@
 # in Intel's order. How they are encoded is looked up in X86.
 module Assembler
 
+using Algebra, only: [traverse]
 using X86, except: [Instruction, Memory, Register, Segment]
 
 # ---------------------------------------------------------------------------
@@ -206,7 +207,7 @@ let pop(to: Argument) -> Entry = code(Pop, [to.operand])
 let in(to: Register, port: Argument) -> Entry = code(In, [to.operand, port.operand])
 let out(port: Argument, from: Register) -> Entry = code(Out, [port.operand, from.operand])
 let lgdt(from: Memory) -> Entry = code(Lgdt, [Stored(from)])
-let int(vector: Integer) -> Entry = code(Interrupt, [Value(vector)])
+let int(vector: Integer) -> Entry = code(Int, [Value(vector)])
 
 # Asks KV86 for a service of its BIOS. No 386 has it.
 let service(number: Integer) -> Entry = code(Service, [Value(number)])
@@ -292,14 +293,8 @@ private do
   let assembled(origin: Integer, entries: [Entry]) -> [Byte] or! AssemblyError do
     let spots = laid(entries, origin)
     let labels = labelled(spots).try
-    # Not +traverse+: Kex cannot run it while compiling.
-    var bytes : [[Integer]] = []
-    spots.each do |spot|
-      match encoded(spot.entry, spot, labels) do
-        Ok(more)   => bytes.push!(more)
-        Error(why) => return Error(why)
-      end
-    end
+    let bytes = traverse(spots) { |spot| encoded(spot.entry, spot, labels) }.try
+
     Ok(bytes.flatten.map { |value| value.to(Byte).or(0) })
   end
 

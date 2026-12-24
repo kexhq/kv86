@@ -25,7 +25,7 @@ type Place = Register                          # the opcode's low three bits
 
 type Operation = Add | Or | Adc | Sbb | And | Sub | Xor | Cmp | Rol | Ror | Rcl | Rcr | Shl
                | Shr | Sal | Sar | Inc | Dec | Not | Neg | Mul | Imul | Div | Idiv | Push | Pop
-               | Call | CallFar | Jmp | JmpFar | Interrupt | Aam | Aad | Escape | Sldt | Str | Lldt
+               | Call | CallFar | Jmp | JmpFar | Int | Aam | Aad | Escape | Sldt | Str | Lldt
                | Ltr | Verr | Verw | Sgdt | Sidt | Lgdt | Lidt | Smsw | Lmsw | Service | Test
                | Xchg | Mov | Lea | Bound | Arpl | Enter | In | Out | JumpIf | LoopIf | SetIf
                | Lar | Lsl | Bt | Bts | Btr | Btc | Movzx | Movsx | Bsf | Bsr | LoadPointer
@@ -102,7 +102,7 @@ private do
   let callFar(aim: Place) -> Instruction = of(CallFar, [aim])
   let jmp(aim: Place) -> Instruction = of(Jmp, [aim])
   let jmpFar(aim: Place) -> Instruction = of(JmpFar, [aim])
-  let int(vector: Place) -> Instruction = of(Interrupt, [vector])
+  let int(vector: Place) -> Instruction = of(Int, [vector])
   let aam(base: Place) -> Instruction = of(Aam, [base])
   let aad(base: Place) -> Instruction = of(Aad, [base])
   let escape(operand: Place) -> Instruction = of(Escape, [operand])

@@ -73,8 +73,7 @@ private do
 
   modrm? : Place -> Bool
   let modrm?(Sized(_, place)) = modrm?(place)
-  # All in full: next to a full name, Kex takes a bare +Either+ for the prelude's type.
-  let modrm?(place)           = [X86.Field, X86.Either, X86.Loose, X86.Memory, X86.SegmentField].contains?(place)
+  let modrm?(place)           = [Field, Either, Loose, X86.Memory, SegmentField].contains?(place)
 
   # The operands read so far, the last one first, and where the next byte is.
   record Reading do
