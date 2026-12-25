@@ -19,10 +19,10 @@ record Tally do
   skipped : Integer = 0
 end
 
-type Registers = Map<Integer, Integer>
+type Values = Map<Integer, Integer>
 
 record State do
-  registers : Registers
+  registers : Values
   ram       : [(Integer, Integer)]
 end
 
@@ -62,7 +62,7 @@ let payload(parts: [(String, Any)], name: String) -> Any do
 end
 
 # A bit mask, then a doubleword for each bit set.
-let registers(data: Any) -> Registers do
+let registers(data: Any) -> Values do
   if size(data) == 0
     Map.from([])
   else
@@ -128,7 +128,7 @@ foul finished(m: Machine, limit: Integer) -> Void do
 end
 
 # What differs from the recording, in words.
-foul differences(m: Machine, first: State, last: State, masks: Registers, flagsAt: Integer) -> [String] do
+foul differences(m: Machine, first: State, last: State, masks: Values, flagsAt: Integer) -> [String] do
   let mask = { |index| masks.get(index).or(0xFFFFFFFF) }
   let wanted = { |index| last.registers.get(index).or(first.registers.get(index).or(0)) }
   let check = do |name, index, got, bits|
@@ -157,7 +157,7 @@ foul differences(m: Machine, first: State, last: State, masks: Registers, flagsA
   [...inGeneral, ...inSegments, ...inFlags, ...inPointer, ...inRam]
 end
 
-foul test(m: Machine, data: Any, fileMasks: Registers, show?: Bool) -> Bool? do
+foul test(m: Machine, data: Any, fileMasks: Values, show?: Bool) -> Bool? do
   let parts = chunks(data, 4)
   let first = state(payload(parts, "INIT"))
   let last = state(payload(parts, "FINA"))

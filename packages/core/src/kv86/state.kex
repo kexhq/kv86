@@ -1,0 +1,117 @@
+# The registers while a block runs.
+#
+# Its instructions pass them along as a value: an instruction is a function
+# from the registers before it to those after it. One that faults has changed
+# none of them, as those before it are still there.
+#
+# Between blocks, and for the work that is too rare to matter (interrupts, the
+# BIOS, another process that looks), they are in the machine's cells. +hold+
+# puts them there and +registers+ takes them out.
+module KV86.State
+
+using KV86.Cells
+using KV86.Word
+using KV86.Slot
+using KV86.Registers
+
+record Registers do
+  eax   : Integer
+  ecx   : Integer
+  edx   : Integer
+  ebx   : Integer
+  esp   : Integer
+  ebp   : Integer
+  esi   : Integer
+  edi   : Integer
+  flags : Integer                              # as in +Slot.FLAGS+
+  eip   : Integer                              # where the block starts
+end
+
+make Registers do
+  # A register by its number in an instruction, and its low +width+ bits.
+  reg :> Integer -> Integer -> Integer
+  let reg(32, index) = this.whole(index)
+  let reg(16, index) = Bits.and(this.whole(index), 0xFFFF)
+  let reg(_, index)  = byteOf(index, this.whole(Bits.and(index, 3)))
+
+  # With another value in one of them.
+  let with(width: Integer, index: Integer, value: Integer) -> This = this.put(width, index, value, @flags)
+
+  # The same, and with these flags.
+  put :> Integer -> Integer -> Integer -> Integer -> This
+  let put(32, index, value, flags) = this.putWhole(index, value, flags)
+  let put(16, index, value, flags) = this.putWhole(index, withLow(this.whole(index), value), flags)
+  let put(_, index, value, flags) do
+    let holder = Bits.and(index, 3)
+    this.putWhole(holder, withByte(index, this.whole(holder), value), flags)
+  end
+
+  # EFLAGS. The bits that only the machine holds are in +Slot.SYSTEM+.
+  foul eflags(m: Machine) -> Integer = Bits.or(Bits.or(@flags, m.peek(Slot.SYSTEM)), 2)
+
+  # Replaces the bits of EFLAGS that +mask+ names.
+  foul withEflags(m: Machine, value: Integer, mask: Integer) -> This do
+    let all = Bits.or(Bits.and(this.eflags(m), Bits.xor(mask, 0xFFFFFFFF)), Bits.and(value, mask))
+    m.setSystem(Bits.and(all, 0x37700))
+    this.flagged(Bits.and(all, 0x8D5))
+  end
+
+  let flagged(flags: Integer) -> This = New { flags: flags }
+  let stacked(esp: Integer) -> This = New { esp: esp }
+  let going(eip: Integer) -> This = New { eip: eip }
+
+  # ---------------------------------------------------------------------------
+  # The stack
+  # ---------------------------------------------------------------------------
+  foul push(m: Machine, width: Integer, value: Integer) -> This = this.stacked(m.pushOn(@esp, width, value))
+
+  # The value on top of the stack. +dropped+ takes it off.
+  foul top(m: Machine, width: Integer) -> Integer = m.stackFrom(@esp, width, 0)
+
+  foul dropped(m: Machine, bytes: Integer) -> This = this.stacked(m.stackPast(@esp, bytes))
+
+  private do
+    whole :> Integer -> Integer
+    let whole(0) = @eax
+    let whole(1) = @ecx
+    let whole(2) = @edx
+    let whole(3) = @ebx
+    let whole(4) = @esp
+    let whole(5) = @ebp
+    let whole(6) = @esi
+    let whole(_) = @edi
+
+    putWhole :> Integer -> Integer -> Integer -> This
+    let putWhole(0, value, flags) = New { eax: value, flags: flags }
+    let putWhole(1, value, flags) = New { ecx: value, flags: flags }
+    let putWhole(2, value, flags) = New { edx: value, flags: flags }
+    let putWhole(3, value, flags) = New { ebx: value, flags: flags }
+    let putWhole(4, value, flags) = New { esp: value, flags: flags }
+    let putWhole(5, value, flags) = New { ebp: value, flags: flags }
+    let putWhole(6, value, flags) = New { esi: value, flags: flags }
+    let putWhole(_, value, flags) = New { edi: value, flags: flags }
+  end
+end
+
+make Machine do
+  foul registers -> Registers do
+    Registers {
+      eax: this.peek(Slot.EAX), ecx: this.peek(Slot.ECX), edx: this.peek(Slot.EDX), ebx: this.peek(Slot.EBX),
+      esp: this.peek(Slot.ESP), ebp: this.peek(Slot.EBP), esi: this.peek(Slot.ESI), edi: this.peek(Slot.EDI),
+      flags: this.peek(Slot.FLAGS), eip: this.peek(Slot.EIP)
+    }
+  end
+
+  foul hold(r: Registers) -> Void do
+    this.poke(Slot.EAX, r.eax)
+    this.poke(Slot.ECX, r.ecx)
+    this.poke(Slot.EDX, r.edx)
+    this.poke(Slot.EBX, r.ebx)
+    this.poke(Slot.ESP, r.esp)
+    this.poke(Slot.EBP, r.ebp)
+    this.poke(Slot.ESI, r.esi)
+    this.poke(Slot.EDI, r.edi)
+    this.poke(Slot.FLAGS, r.flags)
+    this.poke(Slot.EIP, r.eip)
+  end
+end

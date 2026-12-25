@@ -27,3 +27,19 @@ let signed(a, _)  = Bits.and(a, 0xFFFFFFFF) - Bits.shiftLeft(Bits.and(a, 0x80000
 
 # The position of the lowest bit that is set in +a+, or -1 if none is.
 let lowest(a: Integer) -> Integer = Bits.width(Bits.and(a, 0 - a)) - 1
+
+# +old+ with its low half replaced.
+let withLow(old: Integer, value: Integer) -> Integer = Bits.or(Bits.and(old, 0xFFFF0000), value)
+
+# Byte registers: AL, CL, DL, BL, then AH, CH, DH, BH, each in the one of
+# the first four registers that +holder+ is.
+let byteOf(index: Integer, holder: Integer) -> Integer
+  = index < 4 then Bits.and(holder, 0xFF) else Bits.and(Bits.shiftRight(holder, 8), 0xFF)
+
+let withByte(index: Integer, holder: Integer, value: Integer) -> Integer do
+  if index < 4
+    Bits.or(Bits.and(holder, 0xFFFFFF00), value)
+  else
+    Bits.or(Bits.and(holder, 0xFFFF00FF), Bits.shiftLeft(value, 8))
+  end
+end
