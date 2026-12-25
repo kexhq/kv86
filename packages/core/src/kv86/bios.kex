@@ -9,7 +9,6 @@ module KV86.Bios
 
 using KV86.Cells
 using KV86.Word
-using KV86.Loops
 using KV86.Slot
 using KV86.Memory
 using KV86.Registers
@@ -49,7 +48,7 @@ make Machine do
     this.burn(REPLAY, replay)
     # Model FCh, an AT, with two interrupt controllers, a clock and an EBDA.
     this.burn(TABLE, [8, 0, 0xFC, 1, 0, 0x74, 0, 0, 0, 0])
-    numbered(GLYPHS) do |row, i|
+    GLYPHS.eachIndexed do |row, i|
       this.store(8, 0xFB000 + i * 2, row)
       this.store(8, 0xFB000 + i * 2 + 1, row)
     end
@@ -100,7 +99,7 @@ make Machine do
 
   private do
     foul burn(at: Integer, bytes: [Integer]) -> Void do
-      numbered(bytes) { |value, i| this.store(8, 0xF0000 + at + i, value) }
+      bytes.eachIndexed { |value, i| this.store(8, 0xF0000 + at + i, value) }
     end
 
     # The flags a service answers with are the ones its IRET will restore.

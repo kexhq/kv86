@@ -4,7 +4,6 @@
 #   tey rom test386.bin [--limit SLICES]
 using KV86.Cells
 using KV86.Word
-using KV86.Loops
 using KV86.Slot, as: Slot
 using KV86.Cpu
 using KV86.Memory, only: [store]
@@ -33,7 +32,7 @@ foul runRom(options: ParsedOptions) -> Integer do
     end
     Ok(rom)      => do
       let m = create(4)
-      numbered(rom.bytes) { |byte, i| m.store(8, 0x100000 - rom.count + i, byte) }
+      rom.bytes.eachIndexed { |byte, i| m.store(8, 0x100000 - rom.count + i, byte) }
       let why = slices(m, options.integerValue("limit").or(20000))
       let code = m.peek(Slot.DMA + 64)
       IO.printError("${why}, code ${hex(code)}, ${m.peek(Slot.STEPS)} instructions")

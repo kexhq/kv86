@@ -1,7 +1,6 @@
 # The state of the processor as a record.
 using KV86.Cpu
 using KV86.Inspect
-using KV86.Loops
 using KV86.Machine, only: [create]
 using KV86.Memory, only: [store]
 using KV86.Segments, only: [setReal]
@@ -12,7 +11,7 @@ using KV86.Word
 # The processor after running +code+ from 0000:7C00.
 foul ran(code: [Integer]) -> CpuState do
   let m = create(2)
-  numbered(code) { |byte, i| m.store(8, 0x7C00 + i, byte) }
+  code.eachIndexed { |byte, i| m.store(8, 0x7C00 + i, byte) }
   [0, 1, 2, 3].each { |segment| m.setReal(segment, 0) }
   m.poke(Slot.ESP, 0x7000)
   m.poke(Slot.EIP, 0x7C00)

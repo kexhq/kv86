@@ -415,21 +415,15 @@ private do
 
   # Whether an operand is memory of a size that is not said, and whether one
   # says the size of the others.
-  let unsized?(pair: (Place, Operand)) -> Bool do
-    match pair do
-      (Either, Stored(memory)) => memory.size == 0
-      _                        => false
-    end
-  end
+  unsized? : (Place, Operand) -> Bool
+  let unsized?((Either, Stored(memory))) = memory.size == 0
+  let unsized?(_)                        = false
 
-  let telling?(pair: (Place, Operand)) -> Bool do
-    match pair do
-      (Field, General(_, _))        => true
-      (X86.Register, General(_, _)) => true
-      (Fixed(_), General(_, _))     => true
-      _                             => false
-    end
-  end
+  telling? : (Place, Operand) -> Bool
+  let telling?((Field, General(_, _)))        = true
+  let telling?((X86.Register, General(_, _))) = true
+  let telling?((Fixed(_), General(_, _)))     = true
+  let telling?(_)                             = false
 
   # What +operand+ adds where the table has +place+, or +None+ if it does not
   # belong there.
