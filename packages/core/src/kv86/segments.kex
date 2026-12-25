@@ -10,7 +10,6 @@ module KV86.Segments
 using KV86.Cells
 using KV86.Word
 using KV86.Local
-using KV86.Loops
 using KV86.Slot
 using KV86.Memory
 using KV86.Registers
@@ -643,7 +642,7 @@ make Machine do
       let width = wide? then 32 else 16
       let start = base + (wide? then 32 else 14)
       let general = (0..7).map { |i| this.peek(Slot.REG + i) }
-      numbered([following, flags, ...general]) do |value, i|
+      [following, flags, ...general].eachIndexed do |value, i|
         this.wr(0, width, low32(start + i * width / 8), Bits.and(value, ones(width)))
       end
       let count = wide? then 6 else 4
@@ -680,7 +679,7 @@ make Machine do
       let code = selectors.at(1).or(0)
       if this.virtual?
         this.poke(Slot.CPL, 3)
-        numbered(selectors) { |value, i| this.setReal(i, value) }
+        selectors.eachIndexed { |value, i| this.setReal(i, value) }
         this.poke(Slot.EIP, words.at(0).or(0))
       else
         let ring = Bits.and(code, 3)
@@ -690,7 +689,7 @@ make Machine do
         fault(11, errorCode(code)) if !present?(segment.access)
         this.enter(code, segment, ring, words.at(0).or(0))
         this.loadStack(selectors.at(2).or(0), ring, 10)
-        numbered(selectors) { |value, i| this.load(i, value) if i != 1 && i != 2 }
+        selectors.eachIndexed { |value, i| this.load(i, value) if i != 1 && i != 2 }
         # Nor FS and GS.
         [4, 5].each { |i| this.load(i, 0) } if !wide?
       end

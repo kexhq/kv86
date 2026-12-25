@@ -1,12 +1,13 @@
 {
   "version": 1,
-  "workspace": {"members": {"kv86": ".", "kv86-core": "packages/core", "x86-assembler": "packages/assembler"}, "manifest_fingerprint": "54a1fc514850006a8d2e5e22143f8a37510be97fdf7eb14bb4286bb7ba6b516f"},
+  "workspace": {"members": {"kv86": ".", "kv86-core": "packages/core", "x86": "packages/x86", "x86-assembler": "packages/assembler"}, "manifest_fingerprint": "e2e72009abe40e1794e4018924dcf8dc4db5a65c4fe255f7fa4a914c2498a0ca"},
   "toolchain": {"kex": "0.4.0", "kex_requirement": ">= 0.4.0-rc.7", "otp": 29, "otp_requirement": ""},
   "packages": {
     "kv86": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": ".", "sha256": "", "groups": [], "dependencies": ["kv86-core", "rodolfo"], "plugins": {}, "workspace": true},
-    "kv86-core": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": "packages/core", "sha256": "", "groups": [], "dependencies": ["x86-assembler"], "plugins": {}, "workspace": true},
+    "kv86-core": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": "packages/core", "sha256": "", "groups": [], "dependencies": ["x86-assembler", "x86"], "plugins": {}, "workspace": true},
     "rodolfo": {"version": "0.2.0", "source": "git", "git": "https://github.com/kexhq/rodolfo", "resolved": "a236f2a8f618008ad86d97a7baf718ee61c50a25", "commit": "a236f2a8f618008ad86d97a7baf718ee61c50a25", "subdir": ".", "path": "", "sha256": "74d253f344dab0843843f160b57a2c761d7ce98743d4b2be64b948ece418776d", "groups": [], "dependencies": [], "plugins": {}, "workspace": false},
-    "x86-assembler": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": "packages/assembler", "sha256": "", "groups": [], "dependencies": [], "plugins": {}, "workspace": true}
+    "x86": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": "packages/x86", "sha256": "", "groups": [], "dependencies": [], "plugins": {}, "workspace": true},
+    "x86-assembler": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": "packages/assembler", "sha256": "", "groups": [], "dependencies": ["x86"], "plugins": {}, "workspace": true}
   },
   "plugins": {"approvals": {}}
 }

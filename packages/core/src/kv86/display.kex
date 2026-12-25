@@ -4,7 +4,6 @@ module KV86.Display
 
 using KV86.Cells
 using KV86.Word
-using KV86.Loops
 using KV86.Slot
 using KV86.Memory
 using KV86.Registers
@@ -297,7 +296,7 @@ make Machine do
   end
 
   foul pokeFont(height: Integer) -> Void do
-    numbered(GLYPHS) do |row, i|
+    GLYPHS.eachIndexed do |row, i|
       let glyph = i / 8 * 32
       if height == 16
         this.setGlyphRow(glyph + i % 8 * 2, row)
@@ -414,7 +413,7 @@ make Machine do
 
   private do
     foul fillRegisters(cell: Integer, values: [Integer]) -> Void do
-      numbered(values) { |value, i| this.program(cell + i, value) }
+      values.eachIndexed { |value, i| this.program(cell + i, value) }
     end
 
     foul clear(mode: Mode, larger?: Bool) -> Void do
@@ -618,7 +617,7 @@ make Machine do
 
     foul writeWords(at: Integer, words: [Integer]) -> Void do
       let u = this.user
-      numbered(words) { |word, i| this.wr(u, 16, low32(at + i * 2), word) }
+      words.eachIndexed { |word, i| this.wr(u, 16, low32(at + i * 2), word) }
     end
 
     foul describeAdapter(at: Integer) -> Void do
@@ -740,7 +739,7 @@ make Machine do
         0x17 => do
           cx.min(256).times do |i|
             let colour = this.peek(Slot.VGA_DAC + Bits.and(this.reg(16, 3) + i, 0xFF))
-            numbered([16, 8, 0]) do |shift, part|
+            [16, 8, 0].eachIndexed do |shift, part|
               this.wr(u, 8, at + i * 3 + part, Bits.and(Bits.shiftRight(colour, shift), 0xFF))
             end
           end

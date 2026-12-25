@@ -40,6 +40,10 @@ The start screen is a program for the 386 in the machine's ROM, written with
 `packages/core/src/kv86/art.kex`. Any key skips the tests, and `--quick` the
 whole screen. `headless` shows it only with `--post`.
 
+The instruction set is one table, `packages/x86/src/x86.kex`: which instruction
+each opcode is, and where its operands are. The processor decodes with it and
+the assembler encodes with it.
+
 Click in the window to give the mouse to the machine. Right Command on a Mac,
 or Right Control on any computer, takes it back; so does switching to another
 window. The title says which.
@@ -255,7 +259,7 @@ script and start Erlang directly, since `time` does not see the programs that
 `kex` starts:
 
 ```sh
-kex -c --source-root packages/core/src --source-root packages/assembler/src \
+kex -c --source-root packages/core/src --source-root packages/assembler/src --source-root packages/x86/src \
   -o /tmp/bench packages/core/script/bench.kex
 /usr/bin/time -l erl -noshell -pa /tmp/bench \
   -eval 'kex_bench:main([<<"--runs">>, <<"3">>, <<"calls">>]), halt().'

@@ -9,7 +9,6 @@
 # "bench kernel_ns=" and the times shown, added up.
 using Assembler
 using KV86.Cells
-using KV86.Loops
 using KV86.Slot, as: Slot
 using KV86.Word
 using KV86.Display, only: [setMode]
@@ -462,7 +461,7 @@ make Workload do
   # A machine about to run the program at 0000:7C00.
   foul loaded -> Machine do
     let m = create(2, DateTime.fromEpochSeconds(757382400))
-    numbered(@code) { |byte, i| m.store(8, 0x7C00 + i, byte) }
+    @code.eachIndexed { |byte, i| m.store(8, 0x7C00 + i, byte) }
     [0, 1, 2, 3].each { |segment| m.setReal(segment, 0) }
     m.setMode(@mode)
     m.poke(Slot.ESP, 0x7000)

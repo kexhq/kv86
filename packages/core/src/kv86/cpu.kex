@@ -113,22 +113,19 @@ make Machine do
       block.leaves? then last else last.going(last.eip + block.length)
     end
 
-    foul perform(ways: [(Way, Integer)], r: Registers) -> Registers do
-      match ways do
-        [(Quick(run), before) | rest]   => this.perform(rest, this.quick(run, r, before))
-        [(Outside(run), before) | rest] => do
-          this.hold(r.going(r.eip + before))
-          run(this)
-          this.perform(rest, this.registers.going(r.eip))
-        end
-        [(Away(run), before) | _]       => this.away(run, r.going(r.eip + before))
-        [(Crossing(real, run), before) | _]  => do
-          let here = r.going(r.eip + before)
-          this.protected? then this.away(run, here) else this.quick(real, here, 0)
-        end
-        []                              => r
-      end
+    perform :> [(Way, Integer)] -> Registers -> Registers
+    foul perform([(Quick(run), before) | rest], r) = this.perform(rest, this.quick(run, r, before))
+    foul perform([(Outside(run), before) | rest], r) do
+      this.hold(r.going(r.eip + before))
+      run(this)
+      this.perform(rest, this.registers.going(r.eip))
     end
+    foul perform([(Away(run), before) | _], r) = this.away(run, r.going(r.eip + before))
+    foul perform([(Crossing(real, run), before) | _], r) do
+      let here = r.going(r.eip + before)
+      this.protected? then this.away(run, here) else this.quick(real, here, 0)
+    end
+    foul perform([], r) = r
 
     foul away(run: Leaving, here: Registers) -> Registers do
       this.hold(here)

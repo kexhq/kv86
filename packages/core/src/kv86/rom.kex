@@ -3,13 +3,10 @@ module KV86.Rom
 
 using Assembler
 
-# Asks KV86.Bios.serve for a service: 0F 3F n, which no 386 has.
-let ask(service: Integer) -> Entry = db([0x0F, 0x3F, service])
-
 compiled do
   # Count the tick, let programs know, end the interrupt.
   let TICK = assemble do
-    ask(0x08)
+    service(0x08)
     int(0x1C)
     push(AX)
     mov(AL, 0x20)
@@ -22,7 +19,7 @@ compiled do
   let KEY = assemble do
     push(AX)
     in(AL, 0x60)
-    ask(0x09)
+    service(0x09)
     mov(AL, 0x20)
     out(0x20, AL)
     pop(AX)
@@ -49,7 +46,7 @@ compiled do
 
   let SERVICES = (0x10..0x1A).map do |vector|
     assemble do
-      ask(vector)
+      service(vector)
       iret
     end.try
   end
@@ -60,7 +57,7 @@ compiled do
   let KEY_WAIT = assemble do
     sti
   label("again")
-    ask(0x16)
+    service(0x16)
     iret
     hlt
     jmp("again")
@@ -73,7 +70,7 @@ compiled do
     push(ES)
     cld
   label("next")
-    ask(0x76)                                  # answers in the flags
+    service(0x76)                              # answers in the flags
     jc("done")
     jz("read")
     js("copy")
@@ -103,11 +100,11 @@ compiled do
     push(DS)
     push(ES)
     in(AL, 0x60)
-    ask(0x74)
+    service(0x74)
     mov(AL, 0x20)
     out(0xA0, AL)
     out(0x20, AL)
-    ask(0x75)
+    service(0x75)
     add(SP, 8)
     pop(ES)
     pop(DS)

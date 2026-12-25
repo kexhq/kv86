@@ -15,7 +15,7 @@ using KV86.Strings
 using KV86.Devices, only: [portIn, portOut]
 using KV86.Bios
 using KV86.Extended
-using KV86.Opcodes
+using X86
 
 # An operand that has been read.
 type Found = Placed(Integer, Operand)          # so many bits, in a register or memory

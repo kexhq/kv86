@@ -12,8 +12,11 @@
 #
 # In a +compiled+ block the program is assembled while Kex compiles, and only
 # its bytes are left. Instructions have Intel's names and take their operands
-# in Intel's order. It knows those that KV86 needs, not all of them.
+# in Intel's order. How they are encoded is looked up in X86.
 module Assembler
+
+using Algebra, only: [traverse]
+using X86, except: [Instruction, Memory, Register, Segment]
 
 # ---------------------------------------------------------------------------
 # Operands
@@ -38,69 +41,76 @@ record Memory do
   size     : Integer   = 0                     # in bits, or 0 if the other operand says it
 end
 
-# What the encoding of an operand is made of: sizes in bits, and numbers.
-type Place = General(Integer, Integer)
-           | Segmental(Integer)
-           | Controlling(Integer)
-           | Stored(Memory)
-           | Value(Integer)
+# An operand as the encodings see it: sizes in bits, and numbers.
+type Operand = General(Integer, Integer)
+             | Segmental(Integer)
+             | Controlling(Integer)
+             | Stored(Memory)
+             | Value(Integer)
+             | Aim(String)                      # a label to go to
+             | Beyond(Integer, String)          # a label in the segment of this selector
 
 # What an instruction takes.
 trait Argument do
-  place :> Place
+  operand :> Operand
 end
 
 make Register, implement: Argument do
-  place :> Place
-  let place(@AL)  = General(8, 0)
-  let place(@CL)  = General(8, 1)
-  let place(@DL)  = General(8, 2)
-  let place(@BL)  = General(8, 3)
-  let place(@AH)  = General(8, 4)
-  let place(@CH)  = General(8, 5)
-  let place(@DH)  = General(8, 6)
-  let place(@BH)  = General(8, 7)
-  let place(@AX)  = General(16, 0)
-  let place(@CX)  = General(16, 1)
-  let place(@DX)  = General(16, 2)
-  let place(@BX)  = General(16, 3)
-  let place(@SP)  = General(16, 4)
-  let place(@BP)  = General(16, 5)
-  let place(@SI)  = General(16, 6)
-  let place(@DI)  = General(16, 7)
-  let place(@EAX) = General(32, 0)
-  let place(@ECX) = General(32, 1)
-  let place(@EDX) = General(32, 2)
-  let place(@EBX) = General(32, 3)
-  let place(@ESP) = General(32, 4)
-  let place(@EBP) = General(32, 5)
-  let place(@ESI) = General(32, 6)
-  let place(@EDI) = General(32, 7)
+  operand :> Operand
+  let operand(@AL)  = General(8, 0)
+  let operand(@CL)  = General(8, 1)
+  let operand(@DL)  = General(8, 2)
+  let operand(@BL)  = General(8, 3)
+  let operand(@AH)  = General(8, 4)
+  let operand(@CH)  = General(8, 5)
+  let operand(@DH)  = General(8, 6)
+  let operand(@BH)  = General(8, 7)
+  let operand(@AX)  = General(16, 0)
+  let operand(@CX)  = General(16, 1)
+  let operand(@DX)  = General(16, 2)
+  let operand(@BX)  = General(16, 3)
+  let operand(@SP)  = General(16, 4)
+  let operand(@BP)  = General(16, 5)
+  let operand(@SI)  = General(16, 6)
+  let operand(@DI)  = General(16, 7)
+  let operand(@EAX) = General(32, 0)
+  let operand(@ECX) = General(32, 1)
+  let operand(@EDX) = General(32, 2)
+  let operand(@EBX) = General(32, 3)
+  let operand(@ESP) = General(32, 4)
+  let operand(@EBP) = General(32, 5)
+  let operand(@ESI) = General(32, 6)
+  let operand(@EDI) = General(32, 7)
 end
 
 make Segment, implement: Argument do
-  place :> Place
-  let place(@ES) = Segmental(0)
-  let place(@CS) = Segmental(1)
-  let place(@SS) = Segmental(2)
-  let place(@DS) = Segmental(3)
-  let place(@FS) = Segmental(4)
-  let place(@GS) = Segmental(5)
+  operand :> Operand
+  let operand(@ES) = Segmental(0)
+  let operand(@CS) = Segmental(1)
+  let operand(@SS) = Segmental(2)
+  let operand(@DS) = Segmental(3)
+  let operand(@FS) = Segmental(4)
+  let operand(@GS) = Segmental(5)
 end
 
 make Control, implement: Argument do
-  place :> Place
-  let place(@CR0) = Controlling(0)
-  let place(@CR2) = Controlling(2)
-  let place(@CR3) = Controlling(3)
+  operand :> Operand
+  let operand(@CR0) = Controlling(0)
+  let operand(@CR2) = Controlling(2)
+  let operand(@CR3) = Controlling(3)
 end
 
 make Memory, implement: Argument do
-  let place -> Place = Stored(this)
+  let operand -> Operand = Stored(this)
 end
 
 make Integer, implement: Argument do
-  let place -> Place = Value(this)
+  let operand -> Operand = Value(this)
+end
+
+# A label to jump to or to call.
+make String, implement: Argument do
+  let operand -> Operand = Aim(this)
 end
 
 let at(distance: Integer) -> Memory = Memory { distance: distance }
@@ -123,23 +133,21 @@ let dword(memory: Memory) -> Memory = Memory { ...memory, size: 32 }
 # What a program is made of
 # ---------------------------------------------------------------------------
 
-record Instruction do
-  before  : [Integer] = []                     # a prefix to repeat it
-  size    : Integer   = 0                      # of the operands, or 0 if it is always the same
-  opcode  : [Integer]
-  operand : (Integer, Place)? = None           # the register field, and what it goes with
-  value   : (Integer, Integer)? = None         # the size of a number at the end, and the number
-end
-
 type Entry = Coded(Instruction)
            | Label(String)
-           | Short(Integer, String)            # a jump within 127 bytes
-           | Near(Integer, String)             # a call as long as the code's addresses
-           | Far(Integer, Integer, String)     # a jump to a selector, and an address of so many bits
            | Address(Integer, String)          # that of a label, in so many bits
            | Data([Integer])
            | Mode(Integer)                     # the size of the code from here on
            | Wrong(String)
+
+# An instruction as it is written. Which opcode it gets is up to
+# Assembler.Encodings.
+record Instruction do
+  operation : Operation
+  operands  : [Operand]
+  size      : Integer? = None                  # of the operands, where they do not say it
+  repeat    : [Integer] = []                   # a prefix to repeat it
+end
 
 type AssemblyError = NoLabel(String)
                    | TwoLabels(String)
@@ -161,74 +169,108 @@ let dq(value: Integer) -> Entry = Data(littleEndian(64, value))
 # Instructions
 # ---------------------------------------------------------------------------
 
-let add(to: Argument, from: Argument) -> Entry = arithmetic(0, to.place, from.place)
-let or(to: Argument, from: Argument) -> Entry = arithmetic(1, to.place, from.place)
-let and(to: Argument, from: Argument) -> Entry = arithmetic(4, to.place, from.place)
-let sub(to: Argument, from: Argument) -> Entry = arithmetic(5, to.place, from.place)
-let xor(to: Argument, from: Argument) -> Entry = arithmetic(6, to.place, from.place)
-let cmp(to: Argument, from: Argument) -> Entry = arithmetic(7, to.place, from.place)
+let add(to: Argument, from: Argument) -> Entry = code(Add, [to.operand, from.operand])
+let or(to: Argument, from: Argument) -> Entry = code(Or, [to.operand, from.operand])
+let adc(to: Argument, from: Argument) -> Entry = code(Adc, [to.operand, from.operand])
+let sbb(to: Argument, from: Argument) -> Entry = code(Sbb, [to.operand, from.operand])
+let and(to: Argument, from: Argument) -> Entry = code(And, [to.operand, from.operand])
+let sub(to: Argument, from: Argument) -> Entry = code(Sub, [to.operand, from.operand])
+let xor(to: Argument, from: Argument) -> Entry = code(Xor, [to.operand, from.operand])
+let cmp(to: Argument, from: Argument) -> Entry = code(Cmp, [to.operand, from.operand])
 
-let rol(to: Argument, by: Argument) -> Entry = shifting(0, to.place, by.place)
-let shl(to: Argument, by: Argument) -> Entry = shifting(4, to.place, by.place)
-let shr(to: Argument, by: Argument) -> Entry = shifting(5, to.place, by.place)
+let rol(to: Argument, by: Argument) -> Entry = code(Rol, [to.operand, by.operand])
+let ror(to: Argument, by: Argument) -> Entry = code(Ror, [to.operand, by.operand])
+let rcl(to: Argument, by: Argument) -> Entry = code(Rcl, [to.operand, by.operand])
+let rcr(to: Argument, by: Argument) -> Entry = code(Rcr, [to.operand, by.operand])
+let shl(to: Argument, by: Argument) -> Entry = code(Shl, [to.operand, by.operand])
+let shr(to: Argument, by: Argument) -> Entry = code(Shr, [to.operand, by.operand])
+let sar(to: Argument, by: Argument) -> Entry = code(Sar, [to.operand, by.operand])
 
-let not(to: Argument) -> Entry = sized(0xF6, 2, to.place)
-let mul(by: Argument) -> Entry = sized(0xF6, 4, by.place)
-let div(by: Argument) -> Entry = sized(0xF6, 6, by.place)
+let inc(to: Argument) -> Entry = code(Inc, [to.operand])
+let dec(to: Argument) -> Entry = code(Dec, [to.operand])
+let not(to: Argument) -> Entry = code(Not, [to.operand])
+let neg(to: Argument) -> Entry = code(Neg, [to.operand])
+let mul(by: Argument) -> Entry = code(Mul, [by.operand])
+let imul(by: Argument) -> Entry = code(Imul, [by.operand])
+let div(by: Argument) -> Entry = code(Div, [by.operand])
+let idiv(by: Argument) -> Entry = code(Idiv, [by.operand])
+let imul(to: Argument, from: Argument, by: Integer) -> Entry = code(Imul, [to.operand, from.operand, Value(by)])
 
-let mov(to: Argument, from: Argument) -> Entry = moving(to.place, from.place)
-let xchg(to: Argument, from: Argument) -> Entry = swapping(0x86, to.place, from.place)
-let test(to: Argument, from: Argument) -> Entry = swapping(0x84, to.place, from.place)
-let lea(to: Argument, from: Memory) -> Entry = loading([0x8D], to.place, from)
-let movzx(to: Argument, from: Argument) -> Entry = extending(to.place, from.place)
-let imul(to: Argument, from: Argument, by: Integer) -> Entry = multiplying(to.place, from.place, by)
+let mov(to: Argument, from: Argument) -> Entry = moving(to.operand, from.operand)
+let xchg(to: Argument, from: Argument) -> Entry = code(Xchg, [to.operand, from.operand])
+let test(to: Argument, from: Argument) -> Entry = code(Test, [to.operand, from.operand])
+let lea(to: Argument, from: Memory) -> Entry = code(Lea, [to.operand, Stored(from)])
+let movzx(to: Argument, from: Argument) -> Entry = code(Movzx, [to.operand, from.operand])
+let movsx(to: Argument, from: Argument) -> Entry = code(Movsx, [to.operand, from.operand])
+let push(from: Argument) -> Entry = code(Push, [from.operand])
+let pop(to: Argument) -> Entry = code(Pop, [to.operand])
+let in(to: Register, port: Argument) -> Entry = code(In, [to.operand, port.operand])
+let out(port: Argument, from: Register) -> Entry = code(Out, [port.operand, from.operand])
+let lgdt(from: Memory) -> Entry = code(Lgdt, [Stored(from)])
+let int(vector: Integer) -> Entry = code(Int, [Value(vector)])
 
-let inc(to: Argument) -> Entry = stepping(0, to.place)
-let dec(to: Argument) -> Entry = stepping(1, to.place)
-let push(from: Argument) -> Entry = pushing(from.place)
-let pop(to: Argument) -> Entry = popping(to.place)
-let in(to: Register, port: Argument) -> Entry = porting(0xE4, to.place, port.place)
-let out(port: Argument, from: Register) -> Entry = porting(0xE6, from.place, port.place)
-let lgdt(from: Memory) -> Entry = Coded(Instruction { opcode: [0x0F, 0x01], operand: Just((2, Stored(from))) })
-let int(vector: Integer) -> Entry = Data([0xCD, vector])
+# Asks KV86 for a service of its BIOS. No 386 has it.
+let service(number: Integer) -> Entry = code(Service, [Value(number)])
 
-let movsb -> Entry = plain(0, 0xA4)
-let movsw -> Entry = plain(16, 0xA5)
-let movsd -> Entry = plain(32, 0xA5)
-let cmpsb -> Entry = plain(0, 0xA6)
-let stosb -> Entry = plain(0, 0xAA)
-let stosw -> Entry = plain(16, 0xAB)
-let stosd -> Entry = plain(32, 0xAB)
-let lodsd -> Entry = plain(32, 0xAD)
-let scasb -> Entry = plain(0, 0xAE)
+let movsb -> Entry = code(Movs, 8)
+let movsw -> Entry = code(Movs, 16)
+let movsd -> Entry = code(Movs, 32)
+let cmpsb -> Entry = code(Cmps, 8)
+let cmpsw -> Entry = code(Cmps, 16)
+let cmpsd -> Entry = code(Cmps, 32)
+let stosb -> Entry = code(Stos, 8)
+let stosw -> Entry = code(Stos, 16)
+let stosd -> Entry = code(Stos, 32)
+let lodsb -> Entry = code(Lods, 8)
+let lodsw -> Entry = code(Lods, 16)
+let lodsd -> Entry = code(Lods, 32)
+let scasb -> Entry = code(Scas, 8)
+let scasw -> Entry = code(Scas, 16)
+let scasd -> Entry = code(Scas, 32)
 let rep(entry: Entry) -> Entry = repeated(0xF3, entry)
 let repe(entry: Entry) -> Entry = repeated(0xF3, entry)
 let repne(entry: Entry) -> Entry = repeated(0xF2, entry)
 
-let pusha -> Entry = plain(16, 0x60)
-let popa -> Entry = plain(16, 0x61)
-let ret -> Entry = plain(0, 0xC3)
-let iret -> Entry = plain(16, 0xCF)
-let hlt -> Entry = plain(0, 0xF4)
-let cli -> Entry = plain(0, 0xFA)
-let sti -> Entry = plain(0, 0xFB)
-let cld -> Entry = plain(0, 0xFC)
+let pusha -> Entry = code(Pusha, 16)
+let popa -> Entry = code(Popa, 16)
+let iret -> Entry = code(Iret, 16)
+let ret -> Entry = code(Ret, [])
+let hlt -> Entry = code(Hlt, [])
+let cli -> Entry = code(Cli, [])
+let sti -> Entry = code(Sti, [])
+let cld -> Entry = code(Cld, [])
 
-let jb(label: String) -> Entry = Short(0x72, label)
-let jc(label: String) -> Entry = Short(0x72, label)
-let jnc(label: String) -> Entry = Short(0x73, label)
-let je(label: String) -> Entry = Short(0x74, label)
-let jz(label: String) -> Entry = Short(0x74, label)
-let jne(label: String) -> Entry = Short(0x75, label)
-let jnz(label: String) -> Entry = Short(0x75, label)
-let js(label: String) -> Entry = Short(0x78, label)
-let jns(label: String) -> Entry = Short(0x79, label)
-let jp(label: String) -> Entry = Short(0x7A, label)
-let jmp(label: String) -> Entry = Short(0xEB, label)
-let call(label: String) -> Entry = Near(0xE8, label)
+let jb(aim: String) -> Entry = code(JumpIf, [Value(2), Aim(aim)])
+let jc(aim: String) -> Entry = code(JumpIf, [Value(2), Aim(aim)])
+let jnc(aim: String) -> Entry = code(JumpIf, [Value(3), Aim(aim)])
+let jae(aim: String) -> Entry = code(JumpIf, [Value(3), Aim(aim)])
+let je(aim: String) -> Entry = code(JumpIf, [Value(4), Aim(aim)])
+let jz(aim: String) -> Entry = code(JumpIf, [Value(4), Aim(aim)])
+let jne(aim: String) -> Entry = code(JumpIf, [Value(5), Aim(aim)])
+let jnz(aim: String) -> Entry = code(JumpIf, [Value(5), Aim(aim)])
+let jbe(aim: String) -> Entry = code(JumpIf, [Value(6), Aim(aim)])
+let ja(aim: String) -> Entry = code(JumpIf, [Value(7), Aim(aim)])
+let js(aim: String) -> Entry = code(JumpIf, [Value(8), Aim(aim)])
+let jns(aim: String) -> Entry = code(JumpIf, [Value(9), Aim(aim)])
+let jp(aim: String) -> Entry = code(JumpIf, [Value(10), Aim(aim)])
+let jl(aim: String) -> Entry = code(JumpIf, [Value(12), Aim(aim)])
+let jge(aim: String) -> Entry = code(JumpIf, [Value(13), Aim(aim)])
+let jle(aim: String) -> Entry = code(JumpIf, [Value(14), Aim(aim)])
+let jg(aim: String) -> Entry = code(JumpIf, [Value(15), Aim(aim)])
+let jmp(aim: Argument) -> Entry = code(Jmp, [aim.operand])
+let call(aim: Argument) -> Entry = code(Call, [aim.operand])
 
 # A jump to +label+ in another segment, by an address of +size+ bits.
-let jmpFar(size: Integer, selector: Integer, label: String) -> Entry = Far(size, selector, label)
+let jmpFar(size: Integer, selector: Integer, label: String) -> Entry
+  = Coded(Instruction { operation: JmpFar, operands: [Beyond(selector, label)], size: Just(size) })
+
+# Any instruction of X86, also one without a function here.
+let code(operation: Operation, operands: [Operand]) -> Entry
+  = Coded(Instruction { operation: operation, operands: operands })
+
+# One without operands that say its size.
+let code(operation: Operation, size: Integer) -> Entry
+  = Coded(Instruction { operation: operation, operands: [], size: Just(size) })
 
 # ---------------------------------------------------------------------------
 # Assembling
@@ -240,69 +282,72 @@ let assemble(origin: Integer, program: Block<[Entry]>) -> [Byte] or! AssemblyErr
   = assembled(origin, program())
 
 private do
-  # Where an entry is, and the size of the code there.
+  # Where an entry is, the size of the code there, and the encoding it has.
   record Spot do
     at    : Integer
-    mode  : Integer = 16
+    mode  : Integer
     entry : Entry
+    form  : Form? = None
   end
 
   let assembled(origin: Integer, entries: [Entry]) -> [Byte] or! AssemblyError do
-    let spots = laid(entries, origin, 16)
-    let labels = labelled(spots, {}).try
-    let bytes = coded(spots, labels, []).try
-    Ok(bytes.map { |value| value.to(Byte).or(0) })
+    let spots = laid(entries, origin)
+    let labels = labelled(spots).try
+    let bytes = traverse(spots) { |spot| encoded(spot.entry, spot, labels) }.try
+
+    Ok(bytes.flatten.map { |value| value.to(Byte).or(0) })
   end
 
-  laid : [Entry] -> Integer -> Integer -> [Spot]
-  let laid([], _, _) = []
-  let laid([Mode(size) | rest], at, _) = laid(rest, at, size)
-  let laid([entry | rest], at, mode)
-    = [Spot { at: at, mode: mode, entry: entry } | laid(rest, at + length(entry, mode), mode)]
-
-  labelled : [Spot] -> Map<String, Integer> -> Map<String, Integer> or! AssemblyError
-  let labelled([], found) = Ok(found)
-  let labelled([Spot { entry: Label(name), at } | rest], found) do
-    return Error(TwoLabels(name)) if found.has?(name)
-    labelled(rest, found.put(name, at))
-  end
-  let labelled([_ | rest], found) = labelled(rest, found)
-
-  coded : [Spot] -> Map<String, Integer> -> [Integer] -> [Integer] or! AssemblyError
-  let coded([], _, done) = Ok(done)
-  let coded([spot | rest], labels, done) do
-    let bytes = encoded(spot.entry, spot, labels).try
-    coded(rest, labels, [...done, ...bytes])
+  let laid(entries: [Entry], origin: Integer) -> [Spot] do
+    var at = origin
+    var mode = 16
+    entries.map do |entry|
+      mode = modeAfter(entry, mode)
+      let spot = Spot { at: at, mode: mode, entry: entry, form: formOf(entry, mode) }
+      at += length(spot)
+      spot
+    end
   end
 
-  length : Entry -> Integer -> Integer
-  let length(Coded(instruction), mode) = written(instruction, mode, 0).count
-  let length(Short(_, _), _)           = 2
-  let length(Near(_, _), mode)         = 1 + mode / 8
-  let length(Far(size, _, _), mode)    = (size == mode then 3 else 4) + size / 8
-  let length(Address(size, _), _)      = size / 8
-  let length(Data(bytes), _)           = bytes.count
-  let length(_, _)                     = 0
+  modeAfter : Entry -> Integer -> Integer
+  let modeAfter(Mode(size), _) = size
+  let modeAfter(_, mode)       = mode
+
+  formOf : Entry -> Integer -> Form?
+  let formOf(Coded(instruction), mode) = chosen(instruction, mode)
+  let formOf(_, _)                     = None
+
+  let length(spot: Spot) -> Integer do
+    match spot.entry do
+      Coded(_)         => spot.form.map { |form| form.written(spot.mode, 0, 0).count }.or(0)
+      Address(size, _) => size / 8
+      Data(bytes)      => bytes.count
+      _                => 0
+    end
+  end
+
+  let labelled(spots: [Spot]) -> Map<String, Integer> or! AssemblyError do
+    var found : Map<String, Integer> = {}
+    spots.each do |spot|
+      if let Label(name) = spot.entry
+        return Error(TwoLabels(name)) if found.has?(name)
+        found = found.put(name, spot.at)
+      end
+    end
+    Ok(found)
+  end
 
   encoded : Entry -> Spot -> Map<String, Integer> -> [Integer] or! AssemblyError
   let encoded(Coded(instruction), spot, labels) do
-    match instruction.operand.into { |_, place| labelOf(place) } do
-      Just(name) => known(name, labels).map { |address| written(instruction, spot.mode, address) }
-      None       => Ok(written(instruction, spot.mode, 0))
+    let name = instruction.operands.filterMap(~labelOf).first
+    let aim = name.set? then known(name.or(""), labels).try else 0
+    match spot.form do
+      Just(form) => do
+        let bytes = form.written(spot.mode, spot.at, aim)
+        form.reaches?(aim - spot.at - bytes.count) then Ok(bytes) else Error(TooFar(name.or("")))
+      end
+      None       => Error(BadOperands("no ${instruction.operation} takes these operands, or their size is not known"))
     end
-  end
-  let encoded(Short(opcode, name), spot, labels) do
-    let away = known(name, labels).try - spot.at - 2
-    small?(away) then Ok([opcode, Bits.and(away, 0xFF)]) else Error(TooFar(name))
-  end
-  let encoded(Near(opcode, name), spot, labels) do
-    let away = known(name, labels).try - spot.at - 1 - spot.mode / 8
-    Ok([opcode, ...littleEndian(spot.mode, away)])
-  end
-  let encoded(Far(size, selector, name), spot, labels) do
-    let address = known(name, labels).try
-    let prefix = size == spot.mode then [] else [0x66]
-    Ok([...prefix, 0xEA, ...littleEndian(size, address), ...littleEndian(16, selector)])
   end
   let encoded(Address(size, name), _, labels) = known(name, labels).map { |address| littleEndian(size, address) }
   let encoded(Data(bytes), _, _)              = Ok(bytes)
@@ -316,45 +361,119 @@ private do
     end
   end
 
-  labelOf : Place -> String?
-  let labelOf(Stored(memory)) = memory.label
-  let labelOf(_)              = None
+  labelOf : Operand -> String?
+  let labelOf(Stored(memory))  = memory.label
+  let labelOf(Aim(name))       = Just(name)
+  let labelOf(Beyond(_, name)) = Just(name)
+  let labelOf(_)               = None
+
+  # -------------------------------------------------------------------------
+  # Choosing an encoding
+  # -------------------------------------------------------------------------
+
+  # What an operand adds to an instruction.
+  type Part = Middle(Integer)                  # the middle bits of ModRM
+            | Named(Operand)                   # the rest of ModRM, and what follows it
+            | Offset(Memory)                   # an address without ModRM
+            | Literal(Integer, Integer)        # so many bits, and the value
+            | Start(Integer)                   # the address of the label, in so many bits
+            | Distance(Integer)                # how far the label is, in so many bits
+
+  # An instruction in one of its encodings.
+  record Form do
+    encoding : Encoding
+    size     : Integer                         # of its operands, in bits
+    repeat   : [Integer]
+    parts    : [Part]
+  end
+
+  # The shortest encoding, as other assemblers choose: of two as long, the one
+  # with the smaller number, and then the first one in the table.
+  let chosen(instruction: Instruction, mode: Integer) -> Form? do
+    encodings(instruction.operation)
+      .filterMap { |encoding| fitting(encoding, instruction, mode) }
+      .minBy { |form| (form.written(mode, 0, 0).count, form.numberBits) }
+  end
+
+  let fitting(encoding: Encoding, instruction: Instruction, mode: Integer) -> Form? do
+    let places = encoding.instruction.operands
+    let operands = instruction.operands
+    return None if places.count != operands.count
+    let pairs = places.zip(operands)
+    return None if pairs.any?(~unsized?) && !pairs.any?(~telling?)
+    let sizes = instruction.size.map { |size| [size] }.or([8, mode, 48 - mode])
+      .filter { |size| (size == 8) == encoding.instruction.bytes? }
+    sizes.filterMap { |size| sized(encoding, instruction, pairs, size) }.first
+  end
+
+  let sized(encoding: Encoding, instruction: Instruction, pairs: [(Place, Operand)], size: Integer) -> Form? do
+    let opcode = encoding.opcode.last.or(0)
+    let parts = pairs.map { |place, operand| part(place, operand, size, opcode) }
+    return None if parts.any?(&.none?)
+    Just(Form { encoding: encoding, size: size, repeat: instruction.repeat, parts: parts.filterMap { |it| it }.flatten })
+  end
+
+  # Whether an operand is memory of a size that is not said, and whether one
+  # says the size of the others.
+  unsized? : (Place, Operand) -> Bool
+  let unsized?((Either, Stored(memory))) = memory.size == 0
+  let unsized?(_)                        = false
+
+  telling? : (Place, Operand) -> Bool
+  let telling?((Field, General(_, _)))        = true
+  let telling?((X86.Register, General(_, _))) = true
+  let telling?((Fixed(_), General(_, _)))     = true
+  let telling?(_)                             = false
+
+  # What +operand+ adds where the table has +place+, or +None+ if it does not
+  # belong there.
+  part : Place -> Operand -> Integer -> Integer -> [Part]?
+  let part(Sized(_, Either), Stored(Memory { size: 0 }), _, _) = None
+  let part(Sized(size, place), operand, _, opcode) = part(place, operand, size, opcode)
+  let part(X86.Register, General(size, number), w, opcode) = only(size == w && number == opcode % 8, [])
+  let part(Fixed(index), General(size, number), w, _)      = only(size == w && number == index, [])
+  let part(Field, General(size, number), w, _)             = only(size == w, [Middle(number)])
+  let part(Either, General(size, number), w, _)            = only(size == w, [Named(General(size, number))])
+  let part(Either, Stored(memory), w, _)                   = only(memory.fits?(w), [Named(Stored(memory))])
+  let part(Loose, General(size, number), w, _)             = only(size == w, [Named(General(size, number))])
+  let part(Loose, Stored(memory), _, _)                    = only(memory.fits?(16), [Named(Stored(memory))])
+  let part(X86.Memory, Stored(memory), _, _)               = Just([Named(Stored(memory))])
+  let part(Direct, Stored(memory), w, _)                   = only(memory.fits?(w) && memory.bare?, [Offset(memory)])
+  let part(SegmentField, Segmental(number), _, _)          = Just([Middle(number)])
+  let part(X86.Segment(index), Segmental(number), _, _)    = only(number == index, [])
+  let part(Constant(value), Value(number), _, _)           = only(number == value, [])
+  let part(Condition, Value(number), _, opcode)            = only(number == opcode % 16, [])
+  let part(Immediate, Value(value), w, _)                  = only(within?(value, w), [Literal(w, value)])
+  let part(SignedByte, Value(value), w, _)                 = only(short?(value, w), [Literal(8, value)])
+  let part(Relative, Aim(_), w, _)                         = Just([Distance(w)])
+  let part(Pointer, Beyond(selector, _), w, _)             = Just([Start(w), Literal(16, selector)])
+  let part(_, _, _, _)                                     = None
+
+  let only(fits?: Bool, parts: [Part]) -> [Part]? = fits? then Just(parts) else None
 
   # -------------------------------------------------------------------------
   # The bytes of an instruction
   # -------------------------------------------------------------------------
 
-  # +address+ is that of the label in its operand, if it has one.
-  let written(instruction: Instruction, mode: Integer, address: Integer) -> [Integer] do
-    let larger = instruction.size + mode == 48 then [0x66] else []
-    let (prefixes, operand) = match instruction.operand do
-      Just((field, place)) => operandBytes(field, place, mode, address)
-      None                 => ([], [])
-    end
-    let value = instruction.value.map { |size, number| littleEndian(size, number) }.or([])
-    [...prefixes, ...larger, ...instruction.before, ...instruction.opcode, ...operand, ...value]
-  end
-
   # The prefixes that an operand needs, and its ModR/M byte with what follows.
-  operandBytes : Integer -> Place -> Integer -> Integer -> ([Integer], [Integer])
+  operandBytes : Integer -> Operand -> Integer -> Integer -> ([Integer], [Integer])
   let operandBytes(field, Stored(memory), mode, address) do
     let span = spanOf(memory, mode)
     let distance = memory.distance + address
     let bytes = span == 16 then words(field, memory, distance) else doubles(field, memory, distance)
-    let segment = memory.segment.map { |it| [segmentPrefix(it)] }.or([])
-    ([...segment, ...(span == mode then [] else [0x67])], bytes)
+    ([...overriding(memory), ...(span == mode then [] else [0x67])], bytes)
   end
   let operandBytes(field, General(_, number), _, _) = ([], [0xC0 + field * 8 + number])
   let operandBytes(_, _, _, _)                      = ([], [])
 
   # The size of the address: that of its registers.
   spanOf : Memory -> Integer -> Integer
-  let spanOf(Memory { base: Just(register) }, _)  = sizeOf(register.place)
-  let spanOf(Memory { index: Just(register) }, _) = sizeOf(register.place)
+  let spanOf(Memory { base: Just(register) }, _)  = sizeOf(register.operand)
+  let spanOf(Memory { index: Just(register) }, _) = sizeOf(register.operand)
   let spanOf(_, mode)                      = mode
 
   let numberOf(register: Register) -> Integer do
-    match register.place do
+    match register.operand do
       General(_, number) => number
       _                  => 0
     end
@@ -412,6 +531,33 @@ private do
   let segmentPrefix(FS) = 0x64
   let segmentPrefix(GS) = 0x65
 
+  fieldOf : Part -> Integer?
+  let fieldOf(Middle(number)) = Just(number)
+  let fieldOf(_)             = None
+
+  bitsOf : Part -> Integer
+  let bitsOf(Literal(size, _)) = size
+  let bitsOf(_)               = 0
+
+  # The prefixes and the bytes that say where an operand is.
+  addressed : Integer -> Part -> Integer -> Integer -> ([Integer], [Integer])
+  let addressed(field, Named(operand), mode, aim) = operandBytes(field, operand, mode, aim)
+  let addressed(_, Offset(memory), mode, aim)     = (overriding(memory), littleEndian(mode, memory.distance + aim))
+  let addressed(_, _, _, _)                       = ([], [])
+
+  # The bytes after those, of a part that begins at +at+.
+  numbered : Part -> Integer -> Integer -> [Integer]
+  let numbered(Literal(size, value), _, _) = littleEndian(size, value)
+  let numbered(Start(size), _, aim)       = littleEndian(size, aim)
+  let numbered(Distance(size), at, aim)   = littleEndian(size, aim - at - size / 8)
+  let numbered(_, _, _)                   = []
+
+  let overriding(memory: Memory) -> [Integer] = memory.segment.map { |it| [segmentPrefix(it)] }.or([])
+
+  # Whether a number can be written in +size+ bits, with a sign or without.
+  let within?(value: Integer, size: Integer) -> Bool
+    = value >= -Bits.shiftLeft(1, size - 1) && value < Bits.shiftLeft(1, size)
+
   let small?(value: Integer) -> Bool = value >= -128 && value < 128
 
   # Whether an operand of +size+ bits can be written as one byte with a sign.
@@ -423,157 +569,49 @@ private do
   let littleEndian(size: Integer, value: Integer) -> [Integer]
     = (0..size / 8 - 1).map { |i| Bits.and(Bits.shiftRight(value, i * 8), 0xFF) }
 
-  # -------------------------------------------------------------------------
-  # Choosing an encoding
-  # -------------------------------------------------------------------------
-
-  sizeOf : Place -> Integer
+  sizeOf : Operand -> Integer
   let sizeOf(General(size, _)) = size
-  let sizeOf(Stored(memory))   = memory.size
   let sizeOf(_)                = 0
 
-  # Most opcodes are one higher for 16 and 32 bits than for 8.
-  let wide(opcode: Integer, size: Integer) -> Integer = size == 8 then opcode else opcode + 1
-
-  let through(size: Integer, opcode: Integer, field: Integer, place: Place) -> Entry
-    = Coded(Instruction { size: size, opcode: [wide(opcode, size)], operand: Just((field, place)) })
-
-  let withValue(size: Integer, opcode: Integer, field: Integer, place: Place, value: (Integer, Integer)) -> Entry
-    = Coded(Instruction { size: size, opcode: [opcode], operand: Just((field, place)), value: Just(value) })
-
-  let plain(size: Integer, opcode: Integer) -> Entry = Coded(Instruction { size: size, opcode: [opcode] })
-
-  sized : Integer -> Integer -> Place -> Entry
-  let sized(opcode, field, place) do
-    let size = sizeOf(place)
-    size == 0 then Wrong("the size of an operand is not known") else through(size, opcode, field, place)
-  end
-
-  # An operand and a register of the same size.
-  let paired(opcode: Integer, place: Place, size: Integer, number: Integer) -> Entry do
-    let other = sizeOf(place)
-    if other == size || other == 0 && memory?(place)
-      through(size, opcode, number, place)
-    else
-      Wrong("${other} and ${size} bits do not go together")
-    end
-  end
-
-  memory? : Place -> Bool
-  let memory?(Stored(_)) = true
-  let memory?(_)         = false
-
-  arithmetic : Integer -> Place -> Place -> Entry
-  let arithmetic(kind, to, General(size, number))           = paired(kind * 8, to, size, number)
-  let arithmetic(kind, General(size, number), Stored(from)) = paired(kind * 8 + 2, Stored(from), size, number)
-  let arithmetic(kind, General(8, 0), Value(value))
-    = Coded(Instruction { size: 8, opcode: [kind * 8 + 4], value: Just((8, value)) })
-  let arithmetic(kind, to, Value(value)) do
-    let size = sizeOf(to)
-    if size == 0
-      Wrong("the size of an operand is not known")
-    elif size == 8
-      withValue(8, 0x80, kind, to, (8, value))
-    elif short?(value, size)
-      withValue(size, 0x83, kind, to, (8, value))
-    elif to == General(size, 0)
-      Coded(Instruction { size: size, opcode: [kind * 8 + 5], value: Just((size, value)) })
-    else
-      withValue(size, 0x81, kind, to, (size, value))
-    end
-  end
-  let arithmetic(_, _, _) = Wrong("no such arithmetic")
-
-  shifting : Integer -> Place -> Place -> Entry
-  let shifting(kind, to, Value(1))      = sized(0xD0, kind, to)
-  let shifting(kind, to, General(8, 1)) = sized(0xD2, kind, to)
-  let shifting(kind, to, Value(by)) do
-    let size = sizeOf(to)
-    withValue(size, wide(0xC0, size), kind, to, (8, by))
-  end
-  let shifting(_, _, _) = Wrong("shifts go by a number or by CL")
-
-  moving : Place -> Place -> Entry
-  let moving(General(size, number), Value(value)) do
-    let opcode = (size == 8 then 0xB0 else 0xB8) + number
-    Coded(Instruction { size: size, opcode: [opcode], value: Just((size, value)) })
-  end
-  let moving(General(size, number), Stored(from)) = paired(0x8A, Stored(from), size, number)
-  let moving(to, General(size, number))           = movingFrom(to, size, number)
-  let moving(General(_, number), Segmental(from))
-    = Coded(Instruction { opcode: [0x8C], operand: Just((from, General(16, number))) })
-  let moving(General(32, number), Controlling(from))
-    = Coded(Instruction { opcode: [0x0F, 0x20], operand: Just((from, General(32, number))) })
-  let moving(Stored(to), Value(value)) do
-    let size = to.size
-    if size == 0
-      Wrong("the size of an operand is not known")
-    else
-      withValue(size, wide(0xC6, size), 0, Stored(to), (size, value))
-    end
-  end
-  let moving(_, _) = Wrong("no such MOV")
-
-  movingFrom : Place -> Integer -> Integer -> Entry
-  let movingFrom(Segmental(to), 16, number)
-    = Coded(Instruction { opcode: [0x8E], operand: Just((to, General(16, number))) })
-  let movingFrom(Controlling(to), 32, number)
-    = Coded(Instruction { opcode: [0x0F, 0x22], operand: Just((to, General(32, number))) })
-  let movingFrom(to, size, number) = paired(0x88, to, size, number)
-
-  swapping : Integer -> Place -> Place -> Entry
-  let swapping(opcode, to, General(size, number)) = paired(opcode, to, size, number)
-  let swapping(_, _, _)                           = Wrong("the second operand must be a register")
-
-  loading : [Integer] -> Place -> Memory -> Entry
-  let loading(opcode, General(size, number), from)
-    = Coded(Instruction { size: size, opcode: opcode, operand: Just((number, Stored(from))) })
-  let loading(_, _, _) = Wrong("only a register can be loaded")
-
-  extending : Place -> Place -> Entry
-  let extending(General(size, number), from) do
-    let opcode = sizeOf(from) == 8 then 0xB6 else 0xB7
-    return Wrong("MOVZX needs 8 or 16 bits to extend") if sizeOf(from) != 8 && sizeOf(from) != 16
-    Coded(Instruction { size: size, opcode: [0x0F, opcode], operand: Just((number, from)) })
-  end
-  let extending(_, _) = Wrong("only a register can be loaded")
-
-  multiplying : Place -> Place -> Integer -> Entry
-  let multiplying(General(size, number), from, by) do
-    let short = short?(by, size)
-    withValue(size, short then 0x6B else 0x69, number, from, (short then 8 else size, by))
-  end
-  let multiplying(_, _, _) = Wrong("only a register can be multiplied")
-
-  stepping : Integer -> Place -> Entry
-  let stepping(kind, General(8, number))    = through(8, 0xFE, kind, General(8, number))
-  let stepping(kind, General(size, number)) = plain(size, 0x40 + kind * 8 + number)
-  let stepping(kind, place)                 = sized(0xFE, kind, place)
-
-  pushing : Place -> Entry
-  let pushing(General(size, number)) = plain(size, 0x50 + number)
-  let pushing(Segmental(4))          = Data([0x0F, 0xA0])
-  let pushing(Segmental(5))          = Data([0x0F, 0xA8])
-  let pushing(Segmental(number))     = Data([6 + number * 8])
-  let pushing(Value(value)) do
-    small?(value) then Data([0x6A, Bits.and(value, 0xFF)]) else Wrong("PUSH takes one byte here")
-  end
-  let pushing(_) = Wrong("no such PUSH")
-
-  popping : Place -> Entry
-  let popping(General(size, number)) = plain(size, 0x58 + number)
-  let popping(Segmental(4))          = Data([0x0F, 0xA1])
-  let popping(Segmental(5))          = Data([0x0F, 0xA9])
-  let popping(Segmental(1))          = Wrong("CS cannot be popped")
-  let popping(Segmental(number))     = Data([7 + number * 8])
-  let popping(_)                     = Wrong("no such POP")
-
-  porting : Integer -> Place -> Place -> Entry
-  let porting(opcode, General(size, 0), Value(port))    = Coded(Instruction { size: size, opcode: [wide(opcode, size)], value: Just((8, port)) })
-  let porting(opcode, General(size, 0), General(16, 2)) = plain(size, wide(opcode + 8, size))
-  let porting(_, _, _)                                  = Wrong("ports go through AL, AX or EAX")
+  # The table has no operands for a move to or from a control register: the
+  # processor takes that ModRM for one of two registers, whatever it says.
+  moving : Operand -> Operand -> Entry
+  let moving(General(32, number), Controlling(from)) = Data([0x0F, 0x20, 0xC0 + from * 8 + number])
+  let moving(Controlling(to), General(32, number))   = Data([0x0F, 0x22, 0xC0 + to * 8 + number])
+  let moving(to, from)                               = code(Mov, [to, from])
 
   repeated : Integer -> Entry -> Entry
-  let repeated(prefix, Coded(instruction)) = Coded(Instruction { ...instruction, before: [prefix] })
+  let repeated(prefix, Coded(instruction)) = Coded(Instruction { ...instruction, repeat: [prefix] })
   let repeated(_, _)                       = Wrong("only a string instruction can repeat")
+end
+
+make Memory do
+  private do
+    let fits?(size: Integer) -> Bool = @size == 0 || @size == size
+    let bare? -> Bool = @base.none? && @index.none?
+  end
+end
+
+make Form do
+  private do
+    # At address +at+; +aim+ is where the label in its operands is.
+    let written(mode: Integer, at: Integer, aim: Integer) -> [Integer] do
+      let field = @parts.filterMap(~fieldOf).first.or(@encoding.extension.or(0))
+      let addressing = @parts.map { |part| addressed(field, part, mode, aim) }
+      let larger = @size + mode == 48 then [0x66] else []
+      let start = [
+        ...addressing.map { |prefixes, _| prefixes }.flatten,
+        ...larger,
+        ...@repeat,
+        ...@encoding.opcode,
+        ...addressing.map { |_, bytes| bytes }.flatten
+      ]
+      @parts.reduce(start) { |sofar, part| [...sofar, ...numbered(part, at + sofar.count, aim)] }
+    end
+
+    let numberBits -> Integer = @parts.map(~bitsOf).sum
+
+    # Whether a label that is so far away can be written.
+    let reaches?(away: Integer) -> Bool = small?(away) || !@parts.contains?(Distance(8))
+  end
 end

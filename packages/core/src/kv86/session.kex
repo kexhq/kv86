@@ -38,6 +38,16 @@ private do
     sender : Sender<Stop>
     goal   : Goal
   end
+
+  # Words of heap for the process that runs a machine.
+  let HEAP = 8388608
+
+  # Every instruction makes new +Registers+. In a heap of the usual size the
+  # collector would run so often that it takes two fifths of the time, going
+  # over the decoded blocks again and again.
+  foul roomForGarbage -> Void do
+    BEAM.erlang.process_flag(:min_heap_size, HEAP)
+  end
 end
 
 # Nanoseconds from one scan code to the next when typing.
@@ -207,17 +217,5 @@ serving Session do
         self.turn
       end
     end
-  end
-end
-
-private do
-  # Words of heap for the process that runs a machine.
-  let HEAP = 8388608
-
-  # Every instruction makes new +Registers+. In a heap of the usual size the
-  # collector would run so often that it takes two fifths of the time, going
-  # over the decoded blocks again and again.
-  foul roomForGarbage -> Void do
-    BEAM.erlang.process_flag(:min_heap_size, HEAP)
   end
 end
