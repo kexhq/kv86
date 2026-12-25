@@ -8,9 +8,10 @@ using KV86.Slot
 using KV86.Screen
 
 private do
-  let FRAME = 16                               # milliseconds from one picture to the next
-  let IDLE  = 33                               # the same, on a screen that stays as it is
-  let BLINK = 250                              # that the cursor is on, and off
+  let FRAME    = 16                            # milliseconds from one picture to the next
+  let IDLE     = 33                            # the same, on a screen that stays as it is
+  let BLINK    = 250                           # that the cursor is on, and off
+  let READINGS = 4                             # of a picture that is being drawn
 
   # From gl.hrl.
   let TEXTURE    = 3553
@@ -26,6 +27,15 @@ private do
   let ENLARGED = 2
 
   foul now -> Integer = Time.monotonicNanos / 1000000
+
+  # What the screen shows, read until two readings agree: a program may be half
+  # way through drawing it, and the window would show the seam. +last+ is what
+  # was there before. A picture that never rests is taken as it is.
+  foul steady(machine: Machine, cursor?: Bool, last: Image?, readings: Integer) -> Image do
+    let image = machine.render(cursor?)
+    let done? = last == Just(image) || readings <= 1
+    done? then image else steady(machine, cursor?, Just(image), readings - 1)
+  end
 
   # Lays the texture over the viewport, with its first row at +top+: 1 is
   # upwards.
@@ -106,7 +116,7 @@ serving Painter do
   # second in case the window was covered or resized.
   foul async slot paint do
     let begun = now
-    let image = @machine.render(begun.abs / BLINK % 2 == 0)
+    let image = steady(@machine, begun.abs / BLINK % 2 == 0, @shown, READINGS)
     let same? = @shown == Just(image)
     if !same? || begun - @drawn > 1000
       drawImage(this, image)

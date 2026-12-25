@@ -22,11 +22,14 @@ make Machine do
       let planes = this.peek(straightPlace(at, Bits.shiftRight(this.peek(Slot.VGA_BANK), 4)))
       this.poke(Slot.VGA_LATCH, planes)
       Bits.and(Bits.shiftRight(planes, shift), ones(width))
+    elif this.together?(width, at)
+      let planes = this.peek(this.chainedPlace(at, Bits.shiftRight(this.peek(Slot.VGA_BANK), 4)))
+      Bits.and(Bits.shiftRight(planes, shift), ones(width))
     else
       var value = 0
       var i = 0
       while i < width / 8 do
-        let byte = straight? then this.videoRead(8, at + i) else this.readVideo(at + i)
+        let byte = width == 8 then this.readVideo(at) else this.videoRead(8, at + i)
         value = Bits.or(value, Bits.shiftLeft(byte, i * 8))
         i += 1
       end
@@ -42,11 +45,15 @@ make Machine do
       let enabled = planesOf(this.peek(Slot.VGA_SEQ + 2))
       let written = Bits.and(enabled, Bits.shiftLeft(ones(width), shift))
       this.putPlanes(straightPlace(at, this.peek(Slot.VGA_BANK)), planes, written)
+    elif this.together?(width, at)
+      let enabled = planesOf(this.peek(Slot.VGA_SEQ + 2))
+      let written = Bits.and(enabled, Bits.shiftLeft(ones(width), shift))
+      this.putPlanes(this.chainedPlace(at, this.peek(Slot.VGA_BANK)), Bits.shiftLeft(value, shift), written)
     else
       var i = 0
       while i < width / 8 do
         let byte = Bits.and(Bits.shiftRight(value, i * 8), 0xFF)
-        straight? then this.videoWrite(8, at + i, byte) else this.writeVideo(at + i, byte)
+        width == 8 then this.writeVideo(at, byte) else this.videoWrite(8, at + i, byte)
         i += 1
       end
     end
@@ -92,9 +99,6 @@ make Machine do
     let offset = this.window(at)
     if offset < 0
       0xFF
-    elif this.chained?
-      let cell = Slot.VRAM + inBank(Bits.and(offset, 0xFFFC), Bits.shiftRight(this.peek(Slot.VGA_BANK), 4))
-      Bits.and(Bits.shiftRight(this.peek(cell), Bits.and(offset, 3) * 8), 0xFF)
     else
       let mode = this.peek(Slot.VGA_GC + 5)
       let pairs? = any?(mode, 0x10)
@@ -123,16 +127,7 @@ make Machine do
     if offset >= 0
       let enabled = this.peek(Slot.VGA_SEQ + 2)
       let bank = this.peek(Slot.VGA_BANK)
-      if this.chained?
-        let plane = Bits.and(offset, 3)
-        if bit(enabled, plane) == 1
-          this.putPlanes(
-            Slot.VRAM + inBank(Bits.and(offset, 0xFFFC), bank),
-            Bits.shiftLeft(value, plane * 8),
-            Bits.shiftLeft(0xFF, plane * 8)
-          )
-        end
-      elif Bits.and(this.peek(Slot.VGA_SEQ + 4), 4) == 0
+      if Bits.and(this.peek(Slot.VGA_SEQ + 4), 4) == 0
         # Odd and even addresses go to odd and even planes: text modes.
         let sides = Bits.and(offset, 1) == 0 then 5 else 10
         let place = inBank(Bits.and(offset, 0xFFFE), bank)
@@ -213,6 +208,17 @@ make Machine do
     # In the large modes with 256 colours four pixels in a row share a place. A
     # VGA leaves three places empty after each, for the CRTC to step over.
     foul straight? -> Bool = this.chained? && !any?(this.peek(Slot.VGA_CRTC + 20), 0x40)
+
+    # Whether +width+ bits at +at+ are pixels that share a place, as up to four
+    # do in mode 13h, so that they can go there and back at once.
+    foul together?(width: Integer, at: Integer) -> Bool do
+      Bits.and(at, 3) * 8 + width <= 32 && this.chained? && !this.straight? && this.window(at) >= 0
+    end
+
+    # The slot of those pixels.
+    foul chainedPlace(at: Integer, bank: Integer) -> Integer do
+      Slot.VRAM + inBank(Bits.and(this.window(at), 0xFFFC), bank)
+    end
 
     # Whether what the processor writes goes to memory as it is.
     foul plain? -> Bool do
