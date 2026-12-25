@@ -15,6 +15,7 @@ using KV86.Strings
 using KV86.Devices, only: [portIn, portOut]
 using KV86.Bios
 using KV86.Extended
+using KV86.Coprocessor, only: [working]
 using X86
 
 # An operand that has been read.
@@ -353,9 +354,13 @@ end
 foul work(form, Nop, _)  = form.plain { |_, r| r }
 foul work(form, Hlt, _)  = form.effect(Stopping) { |m, _| m.halt }
 foul work(form, Wait, _) = form.effect(Plain) { |m, _| fault(7, -1) if Bits.and(m.peek(Slot.CR0), 10) == 10 }
-# There is no 80387: its instructions do nothing, which is how software finds
-# out, unless CR0 says to trap them.
-foul work(form, Escape, _) = form.effect(Plain) { |m, _| fault(7, -1) if any?(m.peek(Slot.CR0), 12) }
+foul work(form, Escape, [Placed(_, where)]) do
+  let run = working(form.code, form.opcode, byte(form.code, form.at), where)
+  form.plain do |m, r|
+    fault(7, -1) if any?(m.peek(Slot.CR0), 12)
+    run(m, r)
+  end
+end
 foul work(form, Clts, _) = form.effect(Plain) do |m, _|
   m.privileged
   m.poke(Slot.CR0, Bits.and(m.peek(Slot.CR0), 0xFFFFFFF7))

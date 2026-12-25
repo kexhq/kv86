@@ -100,6 +100,9 @@ let TONES     = 1536
 let VGA_PAGES = 2200                         # how many TLB entries lead to video memory
 let VGA_ENTRY = 2201                         # 64: which
 
+# The coprocessor: see KV86.Coprocessor.
+let FPU = 2300                               # 20
+
 let LOG      = 4096                          # TLB entries in use, 4096 of them
 let CODE_MAP = 8192                          # per physical page: which chunks hold code
 let TLB_READ  = 24576                        # one entry per linear page; a user's follow at USER

@@ -1,0 +1,570 @@
+# The 387: eight registers in a ring, used as a stack, and its instructions.
+#
+# X87 says which instruction the bytes are and where its operands are. Here
+# they are read, and what comes of them is rounded and put away. The numbers
+# themselves are the work of KV86.Floating and KV86.Curves.
+#
+# It is part of the processor's own process. The program waits for it at
+# almost every instruction, so there is nothing to gain from another one.
+module KV86.Coprocessor
+
+using KV86.Cells
+using KV86.Curves
+using KV86.Devices, only: [raise]
+using KV86.Floating
+using KV86.Memory
+using KV86.Operands
+using KV86.Slot
+using KV86.State
+using KV86.Word
+using X87, except: [meaning]
+
+private do
+  # Every register takes two cells: its 64 significant bits, and above them its
+  # sign and exponent. After those come:
+  let CONTROL = Slot.FPU + 16
+  let STATUS  = Slot.FPU + 17                  # without the number of the top
+  let TOP     = Slot.FPU + 18                  # which register is ST(0)
+  let EMPTY   = Slot.FPU + 19                  # a bit for every register without a number
+
+  let ERRORS = 0x3F
+  let CONDITIONS = 0x4700                      # C3, C2, C1 and C0
+  let C0 = 0x0100
+  let C1 = 0x0200
+  let C2 = 0x0400
+  let C3 = 0x4000
+  let ERROR = 0x8080                           # an error that is not masked, and busy
+
+  # An action that leaves the registers of the processor alone.
+  foul aside(run: Machine -> Registers -> Void) -> Action do
+    do |m, r|
+      run(m, r)
+      r
+    end
+  end
+
+  foul acting(code: Code, instruction: Instruction, where: Operand) -> Action do
+    let pops = instruction.pops
+    let user = code.user
+    match (instruction.operation, instruction.operands) do
+      (Fld, [Stacked])        => aside { |m, _| m.loadedFrom(where.index) }
+      (Fld, [from])           => do
+        let width = widthOf(from)
+        let place = source(where, width)
+        aside { |m, r| m.loaded(entering(from, m.rdMany(user, width, place(m, r)))) }
+      end
+      (Fst, [Stacked])        => aside { |m, r| m.copied(where.index, pops) }
+      (Fst, [to])             => do
+        let width = widthOf(to)
+        let place = target(where, width)
+        aside { |m, r| m.stored(user, to, width, place(m, r), pops) }
+      end
+      (Fxch, _)               => aside { |m, r| m.exchanged(where.index) }
+      (Fcom, [_, by])         => do
+        let number = reading(code, by, where)
+        aside { |m, r| m.compares(number(m, r), true, pops) }
+      end
+      (Fucom, [_, by])        => do
+        let number = reading(code, by, where)
+        aside { |m, r| m.compares(number(m, r), false, pops) }
+      end
+      (Ffree, _)              => aside { |m, r| m.freed(where.index) }
+      (Fstsw, [Ax])           => { |m, r| r.with(16, 0, m.statusWord) }
+      (Fstsw, _)              => writing(code, where) { |m| m.statusWord }
+      (Fstcw, _)              => writing(code, where) { |m| m.peek(CONTROL) }
+      (Fldcw, _)              => do
+        let place = source(where, 16)
+        aside { |m, r| m.controlled(m.rd16(user, place(m, r))) }
+      end
+      (Fstenv, _)             => do
+        let place = target(where, environment(code.wide?))
+        aside { |m, r| m.keepEnvironment(user, code.wide?, place(m, r)) }
+      end
+      (Fldenv, _)             => do
+        let place = source(where, environment(code.wide?))
+        aside { |m, r| m.takeEnvironment(user, code.wide?, place(m, r)) }
+      end
+      (Fsave, _)              => do
+        let place = target(where, environment(code.wide?) + 640)
+        aside { |m, r| m.keepAll(user, code.wide?, place(m, r)) }
+      end
+      (Frstor, _)             => do
+        let place = source(where, environment(code.wide?) + 640)
+        aside { |m, r| m.takeAll(user, code.wide?, place(m, r)) }
+      end
+      (operation, [to, from]) => do
+        let how = arithmetic(operation)
+        let index = to == Top then 0 else where.index
+        let first = reading(code, to, where)
+        let second = reading(code, from, where)
+        aside { |m, r| m.combined(how, index, first(m, r), second(m, r), pops) }
+      end
+      (operation, _)          => aside { |m, r| m.alone(operation) }
+    end
+  end
+
+  arithmetic : Operation -> Exact
+  let arithmetic(Fadd)  = ~added
+  let arithmetic(Fmul)  = ~product
+  let arithmetic(Fsub)  = ~subtracted
+  let arithmetic(Fsubr) = { |a, b, way| subtracted(b, a, way) }
+  let arithmetic(Fdiv)  = ~quotient
+  let arithmetic(_)     = { |a, b, way| quotient(b, a, way) }
+
+  widthOf : Location -> Integer
+  let widthOf(Real(width))  = width
+  let widthOf(Whole(width)) = width
+  let widthOf(_)            = 80
+
+  # The bits of the environment: seven words, or as many doublewords.
+  let environment(wide?: Bool) -> Integer = wide? then 224 else 112
+
+  # The number an operand has, or +None+ if its register is empty.
+  foul reading(code: Code, place: Location, where: Operand) -> (Machine -> Registers -> RealNumber?) do
+    let index = where.index
+    match place do
+      Top     => { |m, _| m.st(0) }
+      Stacked => { |m, _| m.st(index) }
+      _       => do
+        let width = widthOf(place)
+        let from = source(where, width)
+        let user = code.user
+        { |m, r| Just(meant(place, m.rdMany(user, width, from(m, r)))) }
+      end
+    end
+  end
+
+  meant : Location -> Integer -> RealNumber
+  let meant(Real(32), bits)     = decoded(SINGLE, bits)
+  let meant(Real(64), bits)     = decoded(DOUBLE, bits)
+  let meant(Real(_), bits)      = decoded80(bits)
+  let meant(Whole(width), bits) = ofInteger(bits - Bits.shiftLeft(bit(bits, width - 1), width))
+  let meant(_, bits)            = decodedDecimal(bits)
+
+  # A number to be put on the stack. A register takes any that has 80 bits.
+  entering : Location -> Integer -> Answer
+  let entering(Real(32), bits) = Floating.loaded(SINGLE, bits)
+  let entering(Real(64), bits) = Floating.loaded(DOUBLE, bits)
+  let entering(place, bits)    = (meant(place, bits), 0)
+
+  # A number as an operand in memory has it, and what happened on the way.
+  written : Location -> RealNumber -> Integer -> (Integer, Integer)
+  let written(Real(32), number, way)     = shortened(SINGLE, number, way)
+  let written(Real(64), number, way)     = shortened(DOUBLE, number, way)
+  let written(Real(_), number, _)        = (encoded80(number), 0)
+  let written(Whole(width), number, way) = encodedWhole(number, width, way)
+  let written(_, number, way)            = encodedDecimal(number, way)
+
+  let shortened(precision: Precision, number: RealNumber, way: Integer) -> (Integer, Integer) do
+    let (short, noted) = rounded(precision, way, number)
+    signalling?(number) then (encoded(precision, quiet(short)), INVALID) else (encoded(precision, short), noted)
+  end
+
+  foul writing(code: Code, where: Operand, value: Machine -> Integer) -> Action do
+    let user = code.user
+    let place = target(where, 16)
+    do |m, r|
+      m.wr(user, 16, place(m, r), value(m))
+      r
+    end
+  end
+
+  # x times 2 to the whole part of y.
+  let scaled(x: RealNumber, y: RealNumber) -> Answer do
+    let (by, _) = wholly(y, CHOP)
+    match (x, by) do
+      (Finite(sign, exponent, whole), Finite(_, _, _)) => do
+        let far = integerOf(by).or(signOf(by) == 1 then -40000 else 40000).clamp(-40000, 40000)
+        (Finite(sign, exponent + far, whole), 0)
+      end
+      (Zero(_), Infinite(0))                           => (INDEFINITE, INVALID)
+      (Infinite(_), Infinite(1))                       => (INDEFINITE, INVALID)
+      (_, Infinite(0))                                 => (Infinite(signOf(x)), 0)
+      (_, Infinite(1))                                 => (Zero(signOf(x)), 0)
+      _                                                => (x, 0)
+    end
+  end
+end
+
+# ---------------------------------------------------------------------------
+# From an instruction to its work
+# ---------------------------------------------------------------------------
+
+# What the escape +opcode+ with the byte +modrm+ does to +where+, the operand
+# that ModRM names. The chip leaves alone what it does not know.
+foul working(code: Code, opcode: Integer, modrm: Integer, where: Operand) -> Action do
+  match X87.meaning(opcode, modrm) do
+    Just(instruction) => acting(code, instruction, where)
+    None              => { |_, r| r }
+  end
+end
+
+make Machine do
+  # As it is after a reset, and after FNINIT.
+  foul resetCoprocessor -> Void do
+    this.poke(CONTROL, 0x37F)
+    this.poke(STATUS, 0)
+    this.poke(TOP, 0)
+    this.poke(EMPTY, 0xFF)
+  end
+
+  private do
+    # -----------------------------------------------------------------------
+    # The words
+    # -----------------------------------------------------------------------
+    foul statusWord -> Integer = Bits.or(this.peek(STATUS), Bits.shiftLeft(this.peek(TOP), 11))
+
+    foul way -> Integer = Bits.and(Bits.shiftRight(this.peek(CONTROL), 10), 3)
+
+    # How many bits arithmetic keeps.
+    foul precision -> Precision do
+      match Bits.and(Bits.shiftRight(this.peek(CONTROL), 8), 3) do
+        0 => Precision { ...EXTENDED, bits: 24 }
+        2 => Precision { ...EXTENDED, bits: 53 }
+        _ => EXTENDED
+      end
+    end
+
+    foul controlled(value: Integer) -> Void do
+      this.poke(CONTROL, value)
+      this.note(0)
+    end
+
+    # Adds to the status word what an instruction did. An error that is not
+    # masked interrupts, over line 13, as on an AT.
+    foul note(what: Integer) -> Void do
+      let before = this.peek(STATUS)
+      let known = Bits.or(Bits.and(before, 0xFFFFFFFF - C1 - ERROR), what)
+      let loose? = any?(Bits.and(known, ERRORS), Bits.xor(Bits.and(this.peek(CONTROL), ERRORS), ERRORS))
+      let after = loose? then Bits.or(known, ERROR) else known
+      this.poke(STATUS, after) if after != before
+      this.raise(13) if loose? && !any?(before, 0x80)
+    end
+
+    # The four conditions, after a comparison and its like.
+    foul conditions(value: Integer) -> Void
+      = this.poke(STATUS, Bits.or(Bits.and(this.peek(STATUS), 0xFFFF - CONDITIONS), value))
+
+    # Whether an error that keeps an instruction from its result goes unmasked.
+    foul stopped?(noted: Integer) -> Bool do
+      let serious = Bits.and(noted, INVALID + ZERO_DIVIDE)
+      serious != 0 && Bits.and(serious, this.peek(CONTROL)) != serious
+    end
+
+    # -----------------------------------------------------------------------
+    # The stack
+    # -----------------------------------------------------------------------
+    foul holder(index: Integer) -> Integer = Bits.and(this.peek(TOP) + index, 7)
+
+    foul st(index: Integer) -> RealNumber? do
+      let holder = this.holder(index)
+      bit(this.peek(EMPTY), holder) == 1 then None else Just(decoded80(this.bits(holder)))
+    end
+
+    # The 80 bits of a register. A cell is signed.
+    foul bits(holder: Integer) -> Integer do
+      let low = Bits.and(this.peek(Slot.FPU + holder * 2), 0xFFFFFFFFFFFFFFFF)
+      Bits.shiftLeft(this.peek(Slot.FPU + holder * 2 + 1), 64) + low
+    end
+
+    foul setBits(holder: Integer, bits: Integer) -> Void do
+      let high = Bits.shiftRight(bits, 64)
+      let low = bits - Bits.shiftLeft(high, 64)
+      let cell = low >= 0x8000000000000000 then low - 0x10000000000000000 else low
+      this.poke(Slot.FPU + holder * 2, cell)
+      this.poke(Slot.FPU + holder * 2 + 1, high)
+    end
+
+    foul put(index: Integer, number: RealNumber) -> Void do
+      let holder = this.holder(index)
+      this.setBits(holder, encoded80(number))
+      this.poke(EMPTY, Bits.clear(this.peek(EMPTY), holder))
+    end
+
+    foul freed(index: Integer) -> Void = this.poke(EMPTY, Bits.set(this.peek(EMPTY), this.holder(index)))
+
+    foul turn(by: Integer) -> Void = this.poke(TOP, this.holder(by))
+
+    foul pop(times: Integer) -> Void do
+      times.times do |_|
+        this.freed(0)
+        this.turn(1)
+      end
+    end
+
+    # Puts a number on the stack, unless the last register has one already.
+    foul push(number: RealNumber, noted: Integer) -> Void do
+      let full? = this.st(7).set?
+      let all = full? then INVALID + STACK + C1 else noted
+      if !this.stopped?(all)
+        this.turn(-1)
+        this.put(0, full? then INDEFINITE else number)
+      end
+      this.note(all)
+    end
+
+    # Puts an answer away, rounded to +precision+ already.
+    foul settle(index: Integer, answer: Answer, pops: Integer) -> Void do
+      let (number, noted) = answer
+      if !this.stopped?(noted)
+        this.put(index, number)
+        this.pop(pops)
+      end
+      this.note(noted)
+    end
+
+    # Rounds an exact answer.
+    foul finished(precision: Precision, answer: Answer) -> Answer do
+      let (number, noted) = answer
+      let (result, more) = rounded(precision, this.way, number)
+      (result, Bits.or(noted, more))
+    end
+
+    # What becomes of an instruction that finds a register empty.
+    let nothing -> Answer = (INDEFINITE, INVALID + STACK)
+
+    # -----------------------------------------------------------------------
+    # The instructions
+    # -----------------------------------------------------------------------
+    foul loaded(answer: Answer) -> Void do
+      let (number, noted) = answer
+      this.push(number, noted)
+    end
+
+    foul loadedFrom(index: Integer) -> Void do
+      this.loaded(this.st(index).map { |number| (number, 0) }.or(nothing))
+    end
+
+    foul copied(index: Integer, pops: Integer) -> Void
+      = this.settle(index, this.st(0).map { |number| (number, 0) }.or(nothing), pops)
+
+    foul stored(user: Integer, place: Location, width: Integer, at: Integer, pops: Integer) -> Void do
+      let found = this.st(0)
+      let (bits, noted) = written(place, found.or(INDEFINITE), this.way)
+      let all = found.set? then noted else INVALID + STACK
+      if !this.stopped?(all)
+        this.wrMany(user, width, at, bits)
+        this.pop(pops)
+      end
+      this.note(all)
+    end
+
+    foul exchanged(index: Integer) -> Void do
+      let first = this.st(0)
+      let second = this.st(index)
+      let whole? = first.set? && second.set?
+      this.put(0, second.or(INDEFINITE))
+      this.put(index, first.or(INDEFINITE))
+      this.note(whole? then 0 else INVALID + STACK)
+    end
+
+    foul combined(how: Exact, index: Integer, first: RealNumber?, second: RealNumber?, pops: Integer) -> Void do
+      let answer = match (first, second) do
+        (Just(a), Just(b)) => this.finished(this.precision, exactly(a, b, this.way, how))
+        _                  => nothing
+      end
+      this.settle(index, answer, pops)
+    end
+
+    # An ordered comparison minds every NaN, the other only those that signal.
+    foul compares(other: RealNumber?, ordered?: Bool, pops: Integer) -> Void do
+      let (found, noted) = match (this.st(0), other) do
+        (Just(a), Just(b)) => do
+          let found = compared(a, b)
+          let wrong? = found == UNORDERED && (ordered? || signalling?(a) || signalling?(b))
+          let tiny? = found != UNORDERED && (denormal?(a) || denormal?(b))
+          (found, wrong? then INVALID else (tiny? then DENORMAL else 0))
+        end
+        _                  => (UNORDERED, INVALID + STACK)
+      end
+      this.conditions(found)
+      this.pop(pops) if !this.stopped?(noted)
+      this.note(noted)
+    end
+
+    alone :> Operation -> Void
+    foul alone(Fnop)              = ()
+    foul alone(Finit)             = this.resetCoprocessor
+    foul alone(Fclex)             = this.poke(STATUS, Bits.and(this.peek(STATUS), 0x7F00))
+    foul alone(Fconstant(number)) = this.push(numberOf(this.finished(EXTENDED, (constant(number), 0))), 0)
+    foul alone(Fincstp)           = this.turn(1)
+    foul alone(Fdecstp)           = this.turn(-1)
+    foul alone(Fxam) do
+      let sign = Bits.shiftRight(this.bits(this.holder(0)), 79) * C1
+      let kind = match this.st(0) do
+        None                         => C3 + C0
+        Just(Zero(_))                => C3
+        Just(Infinite(_))            => C2 + C0
+        Just(Nan(_, _))              => C0
+        Just(Finite(_, -16445, whole)) when Bits.width(whole) < 64 => C3 + C2
+        _                            => C2
+      end
+      this.conditions(kind + sign)
+    end
+    foul alone(Ftst) = this.compares(Just(Zero(0)), true, 0)
+    foul alone(operation) do
+      match this.st(0) do
+        Just(x) => this.changed(operation, x)
+        None    => this.settle(0, nothing, 0)
+      end
+    end
+
+    # Those that work on ST(0) alone, and then those that need ST(1) too.
+    changed :> Operation -> RealNumber -> Void
+    foul changed(Fchs, x)    = this.settle(0, (withSign(x, 1 - signOf(x)), 0), 0)
+    foul changed(Fabs, x)    = this.settle(0, (withSign(x, 0), 0), 0)
+    foul changed(Fsqrt, x)   = this.settle(0, this.finished(this.precision, root(x)), 0)
+    foul changed(Frndint, x) = this.settle(0, wholly(x, this.way), 0)
+    foul changed(F2xm1, x)   = this.settle(0, this.finished(EXTENDED, powerLessOne(x)), 0)
+    foul changed(Fsin, x)    = this.waved(x) { |sine, _| this.settle(0, this.finished(EXTENDED, sine), 0) }
+    foul changed(Fcos, x)    = this.waved(x) { |_, cosine| this.settle(0, this.finished(EXTENDED, cosine), 0) }
+    foul changed(Fsincos, x) = this.waved(x) do |sine, cosine|
+      this.settle(0, this.finished(EXTENDED, sine), 0)
+      this.push(numberOf(this.finished(EXTENDED, cosine)), 0)
+    end
+    foul changed(Fptan, x) = this.waved(x) do |sine, cosine|
+      let (slope, _) = exactly(numberOf(sine), numberOf(cosine), NEAREST, ~quotient)
+      let (_, noted) = sine
+      this.settle(0, this.finished(EXTENDED, (slope, noted)), 0)
+      this.push(nan?(slope) then slope else Finite(0, 0, 1), 0)
+    end
+    foul changed(Fxtract, x) do
+      match x do
+        Finite(sign, exponent, whole) => do
+          let width = Bits.width(whole)
+          this.settle(0, (ofInteger(exponent + width - 1), 0), 0)
+          this.push(Finite(sign, 1 - width, whole), 0)
+        end
+        Zero(sign)                    => do
+          this.settle(0, (Infinite(1), ZERO_DIVIDE), 0)
+          this.push(Zero(sign), 0)
+        end
+        Infinite(sign)                => do
+          this.settle(0, (Infinite(0), 0), 0)
+          this.push(Infinite(sign), 0)
+        end
+        _                             => do
+          this.settle(0, wholly(x, CHOP), 0)
+          this.push(quiet(x), 0)
+        end
+      end
+    end
+    foul changed(operation, x) do
+      match this.st(1) do
+        Just(y) => this.paired(operation, x, y)
+        None    => this.settle(0, nothing, 0)
+      end
+    end
+
+    paired :> Operation -> RealNumber -> RealNumber -> Void
+    foul paired(Fyl2x, x, y)   = this.settle(1, this.curved(x, y, ~logarithm), 1)
+    foul paired(Fyl2xp1, x, y) = this.settle(1, this.curved(x, y, ~logarithmOfNext), 1)
+    foul paired(Fpatan, x, y)  = this.settle(1, this.curved(x, y) { |x, y| (angle(y, x), 0) }, 1)
+    foul paired(Fscale, x, y)  = this.settle(0, this.curved(x, y, ~scaled), 0)
+    foul paired(Fprem, x, y)   = this.reduced(x, y, CHOP)
+    foul paired(Fprem1, x, y)  = this.reduced(x, y, NEAREST)
+    foul paired(_, _, _)       = ()
+
+    foul curved(x: RealNumber, y: RealNumber, how: RealNumber -> RealNumber -> Answer) -> Answer
+      = this.finished(EXTENDED, exactly(x, y, 0) { |a, b, _| how(a, b) })
+
+    # A sine and a cosine, not rounded yet. An angle that is too large stays, and
+    # C2 says so.
+    foul waved(x: RealNumber, work: Answer -> Answer -> Void) -> Void do
+      match wave(x) do
+        Just((sine, cosine)) => do
+          this.conditions(0)
+          let noted = signalling?(x) || infinite?(x) then INVALID else 0
+          work((sine, noted), (cosine, noted))
+        end
+        None                 => this.conditions(C2)
+      end
+    end
+
+    # The remainder at once, however large the quotient: the chip needs
+    # several goes for a large one. C0, C3 and C1 are the quotient's low bits.
+    foul reduced(x: RealNumber, y: RealNumber, way: Integer) -> Void do
+      let (answer, times) = match (x, y) do
+        (Nan(_, _), _) => (exactly(x, y, 0, ~added), 0)
+        (_, Nan(_, _)) => (exactly(x, y, 0, ~added), 0)
+        _              => remainder(x, y, way)
+      end
+      this.settle(0, this.finished(EXTENDED, answer), 0)
+      this.conditions(bit(times, 2) * C0 + bit(times, 1) * C3 + bit(times, 0) * C1)
+    end
+
+    # -----------------------------------------------------------------------
+    # The state in memory
+    # -----------------------------------------------------------------------
+
+    # Two bits for every register: 0 a number, 1 zero, 2 something else, 3
+    # nothing.
+    foul tags -> Integer = (0..7).reduce(0) { |sofar, holder| Bits.or(sofar, Bits.shiftLeft(this.tag(holder), holder * 2)) }
+
+    foul tag(holder: Integer) -> Integer do
+      if bit(this.peek(EMPTY), holder) == 1
+        3
+      else
+        match decoded80(this.bits(holder)) do
+          Zero(_)            => 1
+          Finite(_, _, whole) => Bits.width(whole) == 64 then 0 else 2
+          _                  => 2
+        end
+      end
+    end
+
+    # Where the chip was when it last failed is not kept: those words are 0.
+    foul keepEnvironment(user: Integer, wide?: Bool, at: Integer) -> Void do
+      let size = wide? then 4 else 2
+      [this.peek(CONTROL), this.statusWord, this.tags, 0, 0, 0, 0].eachIndexed do |word, i|
+        this.wr(user, size * 8, low32(at + i * size), wide? && i < 3 then 0xFFFF0000 + word else word)
+      end
+      # It masks every error, for the handler of one.
+      this.poke(CONTROL, Bits.or(this.peek(CONTROL), ERRORS))
+    end
+
+    foul takeEnvironment(user: Integer, wide?: Bool, at: Integer) -> Void do
+      let size = wide? then 4 else 2
+      let words = (0..2).map { |i| this.rd16(user, low32(at + i * size)) }
+      let status = words.at(1).or(0)
+      let tags = words.at(2).or(0)
+      this.poke(STATUS, Bits.and(status, 0x4700 + 0x7F))
+      this.poke(TOP, Bits.and(Bits.shiftRight(status, 11), 7))
+      let empty = (0..7).filter { |holder| Bits.and(Bits.shiftRight(tags, holder * 2), 3) == 3 }
+      this.poke(EMPTY, empty.reduce(0) { |sofar, holder| Bits.set(sofar, holder) })
+      this.controlled(words.at(0).or(0))
+    end
+
+    foul keepAll(user: Integer, wide?: Bool, at: Integer) -> Void do
+      let size = environment(wide?) / 8
+      (0..7).each { |i| this.wrMany(user, 80, low32(at + size + i * 10), this.bits(this.holder(i))) }
+      this.keepEnvironment(user, wide?, at)
+      this.resetCoprocessor
+    end
+
+    foul takeAll(user: Integer, wide?: Bool, at: Integer) -> Void do
+      let size = environment(wide?) / 8
+      let registers = (0..7).map { |i| this.rdMany(user, 80, low32(at + size + i * 10)) }
+      this.takeEnvironment(user, wide?, at)
+      registers.eachIndexed { |bits, i| this.setBits(this.holder(i), bits) }
+    end
+
+    # Numbers wider than the processor's, the low part first.
+    foul rdMany(user: Integer, width: Integer, at: Integer) -> Integer do
+      if width <= 32
+        this.rd(user, width, at)
+      else
+        this.rd32(user, at) + Bits.shiftLeft(this.rdMany(user, width - 32, low32(at + 4)), 32)
+      end
+    end
+
+    foul wrMany(user: Integer, width: Integer, at: Integer, value: Integer) -> Void do
+      if width <= 32
+        this.wr(user, width, at, value)
+      else
+        this.wr(user, 32, at, low32(value))
+        this.wrMany(user, width - 32, low32(at + 4), Bits.shiftRight(value, 32))
+      end
+    end
+  end
+end

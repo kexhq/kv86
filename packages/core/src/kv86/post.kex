@@ -305,7 +305,7 @@ compiled do
     line(8, 2, GREY, "Main Processor  : ")
     line(8, 20, WHITE, "GenuineKex 80386DX")
     line(9, 2, GREY, "Coprocessor     : ")
-    line(9, 20, WHITE, "None")
+    line(9, 20, WHITE, "GenuineKex 80387")
     line(27, 2, GREY, "Press any key to skip the tests")
     line(28, 2, GREY, "12/22/94-i386-KV86-2A5KEX86C-00")
     END

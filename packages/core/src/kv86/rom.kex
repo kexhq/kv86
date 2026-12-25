@@ -55,6 +55,20 @@ compiled do
     iret
   end.try
 
+  # An error of the coprocessor: let go of its line, end the interrupt, and
+  # tell programs as a PC does, by the interrupt of a parity error.
+  let COPROCESSOR = assemble do
+    push(AX)
+    xor(AL, AL)
+    out(0xF0, AL)
+    mov(AL, 0x20)
+    out(0xA0, AL)
+    out(0x20, AL)
+    pop(AX)
+    int(0x02)
+    iret
+  end.try
+
   let SERVICES = (0x10..0x1A).map do |vector|
     assemble do
       service(vector)
@@ -132,7 +146,8 @@ let stub(0x09)       = KEY
 let stub(0x0A..0x0F) = FIRST
 let stub(0x16)       = NOTHING
 let stub(0x70..0x73) = SECOND
-let stub(0x75..0x77) = SECOND
+let stub(0x75)       = COPROCESSOR
+let stub(0x76..0x77) = SECOND
 let stub(vector)     = SERVICES.at(vector - 0x10).or(NOTHING)
 
 let keyWait -> [Integer] = KEY_WAIT
