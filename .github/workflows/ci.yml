@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: kexhq/setup-tey@v1
         with:
-          kex-version: 0.4.0-rc.6
+          kex-version: 0.4.0-rc.7
       - run: tey install
       - run: tey build --workspace
       - run: tey test --workspace

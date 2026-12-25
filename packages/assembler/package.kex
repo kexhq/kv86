@@ -2,5 +2,5 @@ package "x86-assembler" do
   version("0.1.0")
   description("Write 16- and 32-bit x86 machine code as Kex")
   license("MIT")
-  kex(">= 0.4.0-rc.6")
+  kex(">= 0.4.0-rc.7")
 end
