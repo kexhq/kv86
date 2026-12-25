@@ -1,18 +1,7 @@
 # The code in the BIOS's ROM, assembled while Kex compiles.
 module KV86.Rom
 
-using Assembler, except: [cld, hlt, iret, movsb, popa, pusha, sti, stosw]
-
-# In a module's +compiled+ block, Kex 0.4.0-rc.6 does not call a function
-# without parameters from another module by its bare name. These are called.
-let cld -> Entry = Assembler.cld
-let hlt -> Entry = Assembler.hlt
-let iret -> Entry = Assembler.iret
-let movsb -> Entry = Assembler.movsb
-let popa -> Entry = Assembler.popa
-let pusha -> Entry = Assembler.pusha
-let sti -> Entry = Assembler.sti
-let stosw -> Entry = Assembler.stosw
+using Assembler
 
 compiled do
   # Count the tick, let programs know, end the interrupt.
