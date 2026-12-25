@@ -134,7 +134,7 @@ make Machine do
       let floppies = [0, 1].filter { |number| inserted(number).set? }.count
       let disks = [0x80, 0x81].filter { |number| inserted(number).set? }.count
       let floppyBits = floppies == 0 then 0 else 1 + Bits.shiftLeft(floppies - 1, 6)
-      this.setData(16, 0x10, 0x24 + floppyBits)
+      this.setData(16, 0x10, 0x26 + floppyBits)
       this.setData(8, 0x75, disks)
       this.setData(16, 0x1A, 0x1E)
       this.setData(16, 0x1C, 0x1E)

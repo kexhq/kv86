@@ -152,7 +152,9 @@ a game. Images stay as they are unless `scratch` is `false`.
 ## What is in the machine
 
 - An 80386: real, protected and virtual 8086 mode, paging, task switching,
-  privilege levels, debug traps. No 387; programs are told so.
+  privilege levels, debug traps.
+- An 80387: 80-bit registers, every rounding and precision, the errors, and the
+  sines, logarithms and arctangents.
 - Two 8259 interrupt controllers, an 8254 timer, a CMOS clock, a PS/2 keyboard
   and mouse.
 - A Tseng ET4000 with 1 MB: all of VGA's modes, 800 by 600 in 16 colours (mode
