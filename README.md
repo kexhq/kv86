@@ -19,7 +19,7 @@ enhanced mode, on FreeDOS only in standard mode, with `win /s`. See
 
 ## Run it
 
-Needs Kex 0.4.0-rc.6 or later, and an Erlang with wx (Homebrew's has it).
+Needs Kex 0.4.0-rc.7 or later, and an Erlang with wx (Homebrew's has it).
 
 ```sh
 tey run start --hda dos.img                    # a hard disk
