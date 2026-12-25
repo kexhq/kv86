@@ -48,13 +48,13 @@ private do
   let problem(why: String) -> String = JSON.stringify({ "error": why })
 
   let answer(result: Rodolfo.Reply or! Refusal) -> Rodolfo.Reply do
-    result.or { |refusal| refused(refusal) }
+    result.or { |refusal| refuse(refusal) }
   end
 
-  refused : Refusal -> Rodolfo.Reply
-  let refused(Invalid(why)) = Response.JSON { status: 400, body: problem(why) }
-  let refused(Missing(why)) = Response.JSON { status: 404, body: problem(why) }
-  let refused(Crashed)      = Response.JSON { status: 500, body: problem("the machine has crashed") }
+  refuse : Refusal -> Rodolfo.Reply
+  let refuse(Invalid(why)) = Response.JSON { status: 400, body: problem(why) }
+  let refuse(Missing(why)) = Response.JSON { status: 404, body: problem(why) }
+  let refuse(Crashed)      = Response.JSON { status: 500, body: problem("the machine has crashed") }
 
   # ---------------------------------------------------------------------------
   # What a request says
@@ -80,9 +80,9 @@ private do
     number.mapError { |_| refusal }.filter(refusal) { |value| value >= 0 }
   end
 
-  foul chosen(machines: Server<Machines>, env: Context) -> Running or! Refusal do
+  foul findMachine(machines: Server<Machines>, env: Context) -> Running or! Refusal do
     let number = env.param("number").or("")
-    let found = alive(machines.find(Integer.parse(number).or(0))).try
+    let found = unlessCrashed(machines.find(Integer.parse(number).or(0))).try
     found.to(Result, Missing("there is no machine ${number}"))
   end
 
@@ -90,7 +90,7 @@ private do
   # The answers
   # ---------------------------------------------------------------------------
 
-  let nothing -> Rodolfo.Reply = Response.Empty {}
+  let noContent -> Rodolfo.Reply = Response.Empty {}
 
   foul summary(it: Running) -> Map<String, Integer> do
     {
@@ -101,95 +101,95 @@ private do
   end
 
   # Why the machine stopped, and where it is now.
-  foul stopped(it: Running, stop: Stop) -> Rodolfo.Reply or! Refusal do
+  foul stopReply(it: Running, stop: Stop) -> Rodolfo.Reply or! Refusal do
     let answer = { "stopped": reason(stop), "now": summary(it) }
     Ok(Response.JSON { body: JSON.stringify(answer) })
   end
 
-  foul made(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    let it = started(machines, fieldsOf(env).try).try
+  foul createMachine(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let it = startMachine(machines, fieldsOf(env).try).try
     Ok(Response.JSON { status: 201, body: JSON.stringify(summary(it)) })
   end
 
-  foul shown(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    Ok(Response.JSON { body: JSON.stringify(summary(chosen(machines, env).try)) })
+  foul showMachine(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    Ok(Response.JSON { body: JSON.stringify(summary(findMachine(machines, env).try)) })
   end
 
-  foul ended(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    discard(machines, chosen(machines, env).try)
-    Ok(nothing)
+  foul removeMachine(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    discard(machines, findMachine(machines, env).try)
+    Ok(noContent)
   end
 
-  foul ran(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    let it = chosen(machines, env).try
+  foul runMachine(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let it = findMachine(machines, env).try
     let time = timeIn(fieldsOf(env).try, "seconds").try
-    stopped(it, alive(it.session.pass(time)).try)
+    stopReply(it, unlessCrashed(it.session.pass(time)).try)
   end
 
-  foul waited(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    let it = chosen(machines, env).try
+  foul waitForText(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let it = findMachine(machines, env).try
     let body = fieldsOf(env).try
     let wanted = textIn(body, "text").try
     let time = timeIn(body, "seconds").try
-    stopped(it, alive(it.session.waitFor(wanted, time)).try)
+    stopReply(it, unlessCrashed(it.session.waitFor(wanted, time)).try)
   end
 
-  foul typed(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    let it = chosen(machines, env).try
+  foul typeText(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let it = findMachine(machines, env).try
     let text = textIn(fieldsOf(env).try, "text").try
-    stopped(it, alive(it.session.type(text)).try)
+    stopReply(it, unlessCrashed(it.session.type(text)).try)
   end
 
-  foul held(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    let it = chosen(machines, env).try
+  foul pressKeys(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let it = findMachine(machines, env).try
     let body = fieldsOf(env).try
     let chords = textIn(body, "keys").try.split(" ").reject(&.empty?)
     let time = timeIn(body, "seconds", Just(50.millisecond)).try
-    stopped(it, pressed(it, chords, time).try)
+    stopReply(it, pressChords(it, chords, time).try)
   end
 
-  foul moved(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    let it = chosen(machines, env).try
+  foul moveMouse(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let it = findMachine(machines, env).try
     let body = fieldsOf(env).try
     let across = integerIn(body, "across", 0).try
     let down = integerIn(body, "down", 0).try
     let buttons = integerIn(body, "buttons", 0).try
     it.session.mouse(across, down, buttons)
-    Ok(nothing)
+    Ok(noContent)
   end
 
-  foul resumed(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    chosen(machines, env).try.session.resume
-    Ok(nothing)
+  foul resumeMachine(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    findMachine(machines, env).try.session.resume
+    Ok(noContent)
   end
 
-  foul paused(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    chosen(machines, env).try.session.pause
-    Ok(nothing)
+  foul pauseMachine(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    findMachine(machines, env).try.session.pause
+    Ok(noContent)
   end
 
-  foul processor(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    let state = alive(chosen(machines, env).try.session.cpu).try
+  foul showProcessor(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let state = unlessCrashed(findMachine(machines, env).try.session.cpu).try
     Ok(Response.JSON { body: JSON.stringify(state) })
   end
 
-  foul screenText(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    Ok(Response.Text { body: chosen(machines, env).try.machine.text })
+  foul showText(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    Ok(Response.Text { body: findMachine(machines, env).try.machine.text })
   end
 
-  foul screenPicture(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    let image = chosen(machines, env).try.machine.render(true)
+  foul showPicture(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let image = findMachine(machines, env).try.machine.render(true)
     Ok(Response.Raw { body: Screen.png(image), contentType: "image/png" })
   end
 
-  foul memory(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
-    let it = chosen(machines, env).try
+  foul readMemory(machines: Server<Machines>, env: Context) -> Rodolfo.Reply or! Refusal do
+    let it = findMachine(machines, env).try
     let at = integerInQuery(env, "at").try
     let count = integerInQuery(env, "count").try
     if count < 1 || count > MOST_BYTES
       return Error(Invalid("\"count\" is 1 to ${MOST_BYTES}"))
     end
-    Ok(Response.Raw { body: alive(it.session.memory(at, count)).try })
+    Ok(Response.Raw { body: unlessCrashed(it.session.memory(at, count)).try })
   end
 end
 
@@ -200,23 +200,23 @@ foul site(images: String) -> Rodolfo.Router do
     plug(localOnly)
     plug(Plug.sameOrigin())
 
-    post("/machines") { |env| answer(made(machines, env)) }
+    post("/machines") { |env| answer(createMachine(machines, env)) }
     get("/machines") do |_|
       Response.JSON { body: JSON.stringify(machines.all.or([]).map { |it| summary(it) }) }
     end
 
-    get("/machines/:number") { |env| answer(shown(machines, env)) }
-    delete("/machines/:number") { |env| answer(ended(machines, env)) }
-    post("/machines/:number/run") { |env| answer(ran(machines, env)) }
-    post("/machines/:number/wait") { |env| answer(waited(machines, env)) }
-    post("/machines/:number/keys") { |env| answer(typed(machines, env)) }
-    post("/machines/:number/press") { |env| answer(held(machines, env)) }
-    post("/machines/:number/mouse") { |env| answer(moved(machines, env)) }
-    post("/machines/:number/resume") { |env| answer(resumed(machines, env)) }
-    post("/machines/:number/pause") { |env| answer(paused(machines, env)) }
-    get("/machines/:number/cpu") { |env| answer(processor(machines, env)) }
-    get("/machines/:number/screen.txt") { |env| answer(screenText(machines, env)) }
-    get("/machines/:number/screen.png") { |env| answer(screenPicture(machines, env)) }
-    get("/machines/:number/memory") { |env| answer(memory(machines, env)) }
+    get("/machines/:number") { |env| answer(showMachine(machines, env)) }
+    delete("/machines/:number") { |env| answer(removeMachine(machines, env)) }
+    post("/machines/:number/run") { |env| answer(runMachine(machines, env)) }
+    post("/machines/:number/wait") { |env| answer(waitForText(machines, env)) }
+    post("/machines/:number/keys") { |env| answer(typeText(machines, env)) }
+    post("/machines/:number/press") { |env| answer(pressKeys(machines, env)) }
+    post("/machines/:number/mouse") { |env| answer(moveMouse(machines, env)) }
+    post("/machines/:number/resume") { |env| answer(resumeMachine(machines, env)) }
+    post("/machines/:number/pause") { |env| answer(pauseMachine(machines, env)) }
+    get("/machines/:number/cpu") { |env| answer(showProcessor(machines, env)) }
+    get("/machines/:number/screen.txt") { |env| answer(showText(machines, env)) }
+    get("/machines/:number/screen.png") { |env| answer(showPicture(machines, env)) }
+    get("/machines/:number/memory") { |env| answer(readMemory(machines, env)) }
   end
 end

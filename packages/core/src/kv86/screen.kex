@@ -45,7 +45,7 @@ make Machine do
     let shape = this.layout
     if !this.graphics?
       this.renderText(shape, cursor?)
-    elif this.many?
+    elif this.manyColours?
       let table = (0..255).map { |i| this.peek(Slot.VGA_DAC + i) }
       useColours(table)
       this.pixels(shape, 4) do |planes|
@@ -57,10 +57,10 @@ make Machine do
       let table = this.colours
       useColours(table)
       if any?(this.peek(Slot.VGA_GC + 5), 0x20)
-        this.pixels(shape, 8) { |planes| pairs(planes, table) }
+        this.pixels(shape, 8) { |planes| cgaPixels(planes, table) }
       else
         let enabled = Bits.and(this.peek(Slot.VGA_ATTR + 18), 15)
-        this.pixels(shape, 8) { |planes| planar(planes, enabled, table) }
+        this.pixels(shape, 8) { |planes| planarPixels(planes, enabled, table) }
       end
     end
   end
@@ -70,7 +70,7 @@ make Machine do
   # ---------------------------------------------------------------------------
 
   # How many pixels wide the screen is now.
-  foul width -> Integer = this.layout.columns * (this.graphics? && this.many? then 4 else 8)
+  foul width -> Integer = this.layout.columns * (this.graphics? && this.manyColours? then 4 else 8)
 
   foul graphics? -> Bool = any?(this.peek(Slot.VGA_GC + 6), 1)
 
@@ -78,7 +78,7 @@ make Machine do
   foul text -> String do
     let shape = this.layout
     if this.graphics?
-      let width = shape.columns * (this.many? then 4 else 8)
+      let width = shape.columns * (this.manyColours? then 4 else 8)
       let height = shape.folded? then shape.lines else shape.lines / shape.tall
       "(graphics, ${width} by ${height})"
     else
@@ -122,11 +122,11 @@ make Machine do
       }
     end
 
-    foul many? -> Bool = any?(this.peek(Slot.VGA_GC + 5), 0x40)
+    foul manyColours? -> Bool = any?(this.peek(Slot.VGA_GC + 5), 0x40)
 
     # Whether 256 colours come at full speed. A VGA has every pixel twice as
     # wide in those.
-    foul fine? -> Bool = this.many? && !any?(this.peek(Slot.VGA_ATTR + 16), 0x40)
+    foul fine? -> Bool = this.manyColours? && !any?(this.peek(Slot.VGA_ATTR + 16), 0x40)
 
     # The sixteen colours, through the attribute controller and the DAC.
     foul colours -> [Integer] do
@@ -146,36 +146,36 @@ make Machine do
       let rows = (0..height - 1).map do |line|
         let row = shape.folded? then line / shape.tall else line
         let fold = shape.folded? then line % shape.tall * 0x2000 else 0
-        this.row(line, this.places(shape, shape.start + row * shape.pitch + fold, shape.columns), decode)
+        this.imageRow(line, this.readLine(shape, shape.start + row * shape.pitch + fold, shape.columns), decode)
       end
-      Image { width: shape.columns * across, height: height, pixels: joined(rows) }
+      Image { width: shape.columns * across, height: height, pixels: concatenate(rows) }
     end
 
     # What is in memory for one line of +count+ places.
-    foul places(shape: Layout, at: Integer, count: Integer) -> [Integer] do
+    foul readLine(shape: Layout, at: Integer, count: Integer) -> [Integer] do
       let first = shape.slotOf(at)
       let further = (count - 1) * shape.stride
       if shape.slotOf(at + further) == first + further
-        this.slots(first, shape.stride, count)
+        this.readCells(first, shape.stride, count)
       else
         (0..count - 1).map { |i| this.peek(shape.slotOf(at + i * shape.stride)) }
       end
     end
 
-    slots :> Integer -> Integer -> Integer -> [Integer]
-    foul slots(_, _, 0) = []
-    foul slots(cell, stride, left) = [this.peek(cell) | this.slots(cell + stride, stride, left - 1)]
+    readCells :> Integer -> Integer -> Integer -> [Integer]
+    foul readCells(_, _, 0) = []
+    foul readCells(cell, stride, left) = [this.peek(cell) | this.readCells(cell + stride, stride, left - 1)]
 
     # Line +number+ of the image: the one made last time if it holds the same.
-    foul row(number: Integer, places: [Integer], decode: Integer -> [Integer]) -> Binary do
+    foul imageRow(number: Integer, places: [Integer], decode: Integer -> [Integer]) -> Binary do
       let kept: Local<([Integer], Binary)> = Local { key: (:row, number) }
       match kept.value do
         Just((same, line)) when same == places => line
         _ => do
           let runs = places.map do |planes|
-            known((:run, planes)) { |_| joined(decode(planes).map { |colour| bytesOf(colour) }) }
+            cached((:run, planes)) { |_| concatenate(decode(planes).map { |colour| bytesOf(colour) }) }
           end
-          let line = joined(runs)
+          let line = concatenate(runs)
           kept.keep((places, line))
           line
         end
@@ -198,13 +198,13 @@ make Machine do
         end
         (0..shape.tall - 1).map do |line|
           let beam? = line >= Bits.and(first, 31) && line <= last
-          joined(cells.map { |cell, here?| this.glyphLine(shape.base, cell, line, here? && beam?, blinks?, table) })
+          concatenate(cells.map { |cell, here?| this.glyphLine(shape.base, cell, line, here? && beam?, blinks?, table) })
         end
       end
       Image {
         width: shape.columns * 8,
         height: shape.lines / shape.tall * shape.tall,
-        pixels: joined(rows.flatten)
+        pixels: concatenate(rows.flatten)
       }
     end
 
@@ -214,10 +214,10 @@ make Machine do
       let colour = Bits.shiftRight(cell, 8)
       let ink = Bits.and(colour, 15)
       let paper = Bits.and(Bits.shiftRight(colour, 4), blinks? then 7 else 15)
-      known((:run, (shape, ink, paper))) do |_|
+      cached((:run, (shape, ink, paper))) do |_|
         let on = bytesOf(table.at(ink).or(0))
         let off = bytesOf(table.at(paper).or(0))
-        joined([7, 6, 5, 4, 3, 2, 1, 0].map { |x| bit(shape, x) == 1 then on else off })
+        concatenate([7, 6, 5, 4, 3, 2, 1, 0].map { |x| bit(shape, x) == 1 then on else off })
       end
     end
   end
@@ -230,10 +230,10 @@ private do
     Binary.fromBytes(parts.map { |part| part.to(Byte).or(0) })
   end
 
-  let joined(parts: [Binary]) -> Binary = parts.reduce(Binary.empty) { |whole, part| whole + part }
+  let concatenate(parts: [Binary]) -> Binary = parts.reduce(Binary.empty) { |whole, part| whole + part }
 
   # What +work+ makes of +key+, worked out once.
-  foul known(key: Any, work: Any -> Binary) -> Binary do
+  foul cached(key: Any, work: Any -> Binary) -> Binary do
     let kept: Local<Binary> = Local { key: key }
     match kept.value do
       Just(run) => run
@@ -274,7 +274,7 @@ private do
   end
   foul forget(_) = ()
 
-  let planar(planes: Integer, enabled: Integer, table: [Integer]) -> [Integer] do
+  let planarPixels(planes: Integer, enabled: Integer, table: [Integer]) -> [Integer] do
     [7, 6, 5, 4, 3, 2, 1, 0].map do |x|
       let low = bit(planes, x) + bit(planes, x + 8) * 2
       let index = low + bit(planes, x + 16) * 4 + bit(planes, x + 24) * 8
@@ -283,7 +283,7 @@ private do
   end
 
   # CGA's four colours: two bits a pixel, four pixels from each plane.
-  let pairs(planes: Integer, table: [Integer]) -> [Integer] do
+  let cgaPixels(planes: Integer, table: [Integer]) -> [Integer] do
     [6, 4, 2, 0, 14, 12, 10, 8].map do |shift|
       table.at(Bits.and(Bits.shiftRight(planes, shift), 3)).or(0)
     end

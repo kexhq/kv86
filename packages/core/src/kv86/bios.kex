@@ -41,25 +41,25 @@ let HALTED     = 0x90F0
 make Machine do
   # Writes the ROM into memory.
   foul installBios -> Void do
-    256.times { |vector| this.burn(STUBS + vector * 16, stub(vector)) }
-    this.burn(POST_CODE, post)
-    this.burn(KEYWAIT, keyWait)
-    this.burn(MOUSE_CODE, mouse)
-    this.burn(REPLAY, replay)
+    256.times { |vector| this.writeRom(STUBS + vector * 16, stub(vector)) }
+    this.writeRom(POST_CODE, post)
+    this.writeRom(KEYWAIT, keyWait)
+    this.writeRom(MOUSE_CODE, mouse)
+    this.writeRom(REPLAY, replay)
     # Model FCh, an AT, with two interrupt controllers, a clock and an EBDA.
-    this.burn(TABLE, [8, 0, 0xFC, 1, 0, 0x74, 0, 0, 0, 0])
+    this.writeRom(TABLE, [8, 0, 0xFC, 1, 0, 0x74, 0, 0, 0, 0])
     GLYPHS.eachIndexed do |row, i|
       this.store(8, 0xFB000 + i * 2, row)
       this.store(8, 0xFB000 + i * 2 + 1, row)
     end
-    this.burn(0xFA6E, GLYPHS.take(1024))
+    this.writeRom(0xFA6E, GLYPHS.take(1024))
     # The upper glyphs are at A800, where interrupt 1Fh points; the date and
     # the model are where programs look for them.
     1024.times { |i| this.store(8, 0xFA800 + i, GLYPHS.at(1024 + i).or(0)) }
-    this.burn(0xE05B, [0x0F, 0x3F, 0xFF])
-    this.burn(0xFFF0, [0xEA, 0x5B, 0xE0, 0x00, 0xF0])
-    this.burn(0xFFF5, "12/22/94".bytes)
-    this.burn(0xFFFE, [0xFC])
+    this.writeRom(0xE05B, [0x0F, 0x3F, 0xFF])
+    this.writeRom(0xFFF0, [0xEA, 0x5B, 0xE0, 0x00, 0xF0])
+    this.writeRom(0xFFF5, "12/22/94".bytes)
+    this.writeRom(0xFFFE, [0xFC])
   end
 
   # ---------------------------------------------------------------------------
@@ -70,52 +70,52 @@ make Machine do
   # request, where the stub goes on. A page that is missing makes the whole
   # request start again, once it is there.
   foul serve(service: Integer, following: Integer) -> Void do
-    this.begin
+    this.saveState
     this.poke(Slot.EIP, following)
     match service do
-      0x08 => this.tickAway
-      0x09 => this.keyArrived(this.reg(8, 0))
+      0x08 => this.advanceClock
+      0x09 => this.handleKey(this.reg(8, 0))
       0x10 => do
         this.serveVideo
-        this.poke(Slot.EIP, REPLAY) if waiting?
+        this.poke(Slot.EIP, REPLAY) if stepsWaiting?
       end
-      0x11 => this.setReg(16, 0, this.data(16, 0x10))
-      0x12 => this.setReg(16, 0, this.data(16, 0x13))
+      0x11 => this.setReg(16, 0, this.biosData(16, 0x10))
+      0x12 => this.setReg(16, 0, this.biosData(16, 0x13))
       0x13 => this.serveDisk
       0x14 => this.setReg(8, 4, 0x80)
       0x15 => this.serveSystem
       0x16 => this.serveKeyboard(following)
       0x17 => this.setReg(8, 4, 0x30)
-      0x18, 0x19 => this.boot
+      0x18, 0x19 => this.loadSystem
       0x1A => this.serveClock
-      0x74 => this.mouseArrived(this.reg(8, 0))
+      0x74 => this.handleMouse(this.reg(8, 0))
       0x75 => this.callMouseHandler(following)
       0x76 => this.nextStep
-      0x77 => this.greet
-      _    => this.start
+      0x77 => this.showBanner
+      _    => this.startUp
     end
-    this.finish
+    this.commitState
   end
 
   private do
-    foul burn(at: Integer, bytes: [Integer]) -> Void do
+    foul writeRom(at: Integer, bytes: [Integer]) -> Void do
       bytes.eachIndexed { |value, i| this.store(8, 0xF0000 + at + i, value) }
     end
 
     # The flags a service answers with are the ones its IRET will restore.
-    foul answer(flag: Integer, on?: Bool) -> Void do
+    foul setReturnFlag(flag: Integer, on?: Bool) -> Void do
       let top = Bits.and(this.peek(Slot.ESP) + 4, this.bigStack? then 0xFFFFFFFF else 0xFFFF)
       let at = this.linear(Slot.WRITE + 2, top, 2)
       let old = this.rd16(this.user, at)
       this.wr(this.user, 16, at, on? then Bits.or(old, flag) else Bits.and(old, Bits.xor(flag, 0xFFFF)))
     end
 
-    foul carryOut(on?: Bool) -> Void = this.answer(1, on?)
+    foul setReturnCarry(on?: Bool) -> Void = this.setReturnFlag(1, on?)
 
     # ---------------------------------------------------------------------------
     # Starting up
     # ---------------------------------------------------------------------------
-    foul start -> Void do
+    foul startUp -> Void do
       256.times { |i| this.store(32, 0x400 + i * 4, 0) }
       256.times do |vector|
         let at = match vector do
@@ -129,42 +129,42 @@ make Machine do
         this.store(32, vector * 4, unused? then 0 else 0xF0000000 + at)
       end
       this.diskParameters
-      this.setData(16, 0x0E, 0x9FC0)
-      this.setData(16, 0x13, 639)
-      let floppies = [0, 1].filter { |number| inserted(number).set? }.count
-      let disks = [0x80, 0x81].filter { |number| inserted(number).set? }.count
+      this.setBiosData(16, 0x0E, 0x9FC0)
+      this.setBiosData(16, 0x13, 639)
+      let floppies = [0, 1].filter { |number| driveNumbered(number).set? }.count
+      let disks = [0x80, 0x81].filter { |number| driveNumbered(number).set? }.count
       let floppyBits = floppies == 0 then 0 else 1 + Bits.shiftLeft(floppies - 1, 6)
-      this.setData(16, 0x10, 0x26 + floppyBits)
-      this.setData(8, 0x75, disks)
-      this.setData(16, 0x1A, 0x1E)
-      this.setData(16, 0x1C, 0x1E)
-      this.setData(16, 0x80, 0x1E)
-      this.setData(16, 0x82, 0x3E)
-      this.setData(8, 0x96, 0x10)
+      this.setBiosData(16, 0x10, 0x26 + floppyBits)
+      this.setBiosData(8, 0x75, disks)
+      this.setBiosData(16, 0x1A, 0x1E)
+      this.setBiosData(16, 0x1C, 0x1E)
+      this.setBiosData(16, 0x80, 0x1E)
+      this.setBiosData(16, 0x82, 0x3E)
+      this.setBiosData(8, 0x96, 0x10)
       # The EBDA says how many kilobytes it takes.
       this.store(32, 0x9FC00, 1)
-      this.memoryInCmos
+      this.storeMemorySize
       this.poke(Slot.CMOS + 0x10, 0x44) if floppies > 0
-      this.poke(Slot.CMOS + 0x14, Bits.and(this.data(16, 0x10), 0xFF))
-      this.controllers
-      this.setData(32, 0x6C, this.today.time.secondsSinceMidnight * 182065 / 10000)
+      this.poke(Slot.CMOS + 0x14, Bits.and(this.biosData(16, 0x10), 0xFF))
+      this.setUpControllers
+      this.setBiosData(32, 0x6C, this.today.time.secondsSinceMidnight * 182065 / 10000)
       if this.peek(Slot.POST) == 1
         # Comes back with service 77h.
         this.poke(Slot.EIP, POST_CODE)
       else
-        this.greet
+        this.showBanner
       end
     end
 
-    foul greet -> Void do
+    foul showBanner -> Void do
       this.setMode(3)
       let megabytes = this.peek(Slot.RAM_TOP) / 1048576
-      let floppies = [0, 1].filter { |number| inserted(number).set? }.count
-      this.say("kv86: ${megabytes} MB, ${floppies} floppy, ${this.data(8, 0x75)} hard disk\r\n\n")
-      this.boot
+      let floppies = [0, 1].filter { |number| driveNumbered(number).set? }.count
+      this.printText("kv86: ${megabytes} MB, ${floppies} floppy, ${this.biosData(8, 0x75)} hard disk\r\n\n")
+      this.loadSystem
     end
 
-    foul memoryInCmos -> Void do
+    foul storeMemorySize -> Void do
       let extended = this.extendedKilobytes.min(0xFC00)
       let low = Bits.and(extended, 0xFF)
       let high = Bits.shiftRight(extended, 8)
@@ -176,7 +176,7 @@ make Machine do
       end
     end
 
-    foul controllers -> Void do
+    foul setUpControllers -> Void do
       [
         (0x20, 0x11), (0x21, 8), (0x21, 4), (0x21, 1),
         (0xA0, 0x11), (0xA1, 0x70), (0xA1, 2), (0xA1, 1),
@@ -192,38 +192,38 @@ make Machine do
     # the hard disks.
     foul diskParameters -> Void do
       let floppy = [0xAF, 2, 0x25, 2, 18, 0x1B, 0xFF, 0x6C, 0xF6, 0x0F, 8]
-      this.burn(FLOPPY, floppy)
+      this.writeRom(FLOPPY, floppy)
       this.store(32, 0x1E * 4, 0xF0000000 + FLOPPY)
       [
         (0x80, 0x41, DISK_0), (0x81, 0x46, DISK_1)
       ].each do |number, vector, at|
-        if let Just(drive) = inserted(number)
+        if let Just(drive) = driveNumbered(number)
           let low = Bits.and(drive.cylinders, 0xFF)
           let high = Bits.shiftRight(drive.cylinders, 8)
           let control = drive.heads > 8 then 8 else 0
-          this.burn(at, [low, high, drive.heads, 0, 0, 0xFF, 0xFF, 0])
-          this.burn(at + 8, [control, 0, 0, 0, low, high, drive.track, 0])
+          this.writeRom(at, [low, high, drive.heads, 0, 0, 0xFF, 0xFF, 0])
+          this.writeRom(at + 8, [control, 0, 0, 0, low, high, drive.track, 0])
           this.store(32, vector * 4, 0xF0000000 + at)
         end
       end
     end
 
-    foul say(text: String) -> Void do
+    foul printText(text: String) -> Void do
       text.bytes.each { |byte| this.teletype(byte, -1) }
     end
 
     # Loads the first sector of the first drive that has a system on it.
-    foul boot -> Void do
+    foul loadSystem -> Void do
       let bootable = [0, 0x80].filter { |number| system?(number) }.first
       match bootable do
         None => do
-          this.say("No bootable disk.\r\n")
+          this.printText("No bootable disk.\r\n")
           # Nothing left but to wait: CLI, HLT.
-          this.burn(HALTED, [0xFA, 0xF4, 0xEB, 0xFC])
+          this.writeRom(HALTED, [0xFA, 0xF4, 0xEB, 0xFC])
           this.poke(Slot.EIP, HALTED)
         end
         Just(number) => do
-          if let Just(drive) = inserted(number)
+          if let Just(drive) = driveNumbered(number)
             this.copyIn(0, 0x7C00, read(drive, 0))
           end
           [0, 2, 3, 4, 5].each { |segment| this.setReal(segment, 0) }
@@ -240,41 +240,41 @@ make Machine do
     # The timer and the clock: interrupts 8 and 1Ah
     # ---------------------------------------------------------------------------
 
-    foul tickAway -> Void do
-      let ticks = this.data(32, 0x6C) + 1
+    foul advanceClock -> Void do
+      let ticks = this.biosData(32, 0x6C) + 1
       if ticks >= 0x1800B0
-        this.setData(32, 0x6C, 0)
-        this.setData(8, 0x70, 1)
+        this.setBiosData(32, 0x6C, 0)
+        this.setBiosData(8, 0x70, 1)
       else
-        this.setData(32, 0x6C, ticks)
+        this.setBiosData(32, 0x6C, ticks)
       end
     end
 
     foul serveClock -> Void do
       match this.reg(8, 4) do
         0 => do
-          let ticks = this.data(32, 0x6C)
+          let ticks = this.biosData(32, 0x6C)
           this.setReg(16, 1, Bits.shiftRight(ticks, 16))
           this.setReg(16, 2, Bits.and(ticks, 0xFFFF))
-          this.setReg(8, 0, this.data(8, 0x70))
-          this.setData(8, 0x70, 0)
+          this.setReg(8, 0, this.biosData(8, 0x70))
+          this.setBiosData(8, 0x70, 0)
         end
-        1 => this.setData(32, 0x6C, Bits.or(Bits.shiftLeft(this.reg(16, 1), 16), this.reg(16, 2)))
+        1 => this.setBiosData(32, 0x6C, Bits.or(Bits.shiftLeft(this.reg(16, 1), 16), this.reg(16, 2)))
         2 => do
           let time = this.today.time
           this.setReg(16, 1, Bits.or(Bits.shiftLeft(decimal(time.hour), 8), decimal(time.minute)))
           this.setReg(16, 2, Bits.shiftLeft(decimal(time.second), 8))
-          this.carryOut(false)
+          this.setReturnCarry(false)
         end
         4 => do
           let date = this.today.date
           let century = decimal(date.year / 100)
           this.setReg(16, 1, Bits.or(Bits.shiftLeft(century, 8), decimal(date.year % 100)))
           this.setReg(16, 2, Bits.or(Bits.shiftLeft(decimal(date.month), 8), decimal(date.day)))
-          this.carryOut(false)
+          this.setReturnCarry(false)
         end
-        3, 5 => this.carryOut(false)
-        _ => this.carryOut(true)
+        3, 5 => this.setReturnCarry(false)
+        _ => this.setReturnCarry(true)
       end
     end
 
@@ -285,7 +285,7 @@ make Machine do
     foul serveDisk -> Void do
       let number = this.reg(8, 2)
       let service = this.reg(8, 4)
-      match inserted(number) do
+      match driveNumbered(number) do
         None        => this.finishDisk(number, service == 0x15 then 0 else 1, service != 0x15)
         Just(drive) => this.diskService(drive, service)
       end
@@ -293,8 +293,8 @@ make Machine do
 
     foul finishDisk(number: Integer, status: Integer, failed?: Bool) -> Void do
       this.setReg(8, 4, status)
-      this.setData(8, number < 0x80 then 0x41 else 0x74, status) if number < 0x80 || failed?
-      this.carryOut(failed?)
+      this.setBiosData(8, number < 0x80 then 0x41 else 0x74, status) if number < 0x80 || failed?
+      this.setReturnCarry(failed?)
     end
 
     foul diskService(drive: Drive, service: Integer) -> Void do
@@ -303,7 +303,7 @@ make Machine do
         0x00, 0x04, 0x05, 0x09, 0x0C, 0x0D, 0x10, 0x11, 0x14, 0x44, 0x47 => do
           this.finishDisk(number, 0, false)
         end
-        0x01 => this.finishDisk(number, this.data(8, number < 0x80 then 0x41 else 0x74), false)
+        0x01 => this.finishDisk(number, this.biosData(8, number < 0x80 then 0x41 else 0x74), false)
         0x02, 0x03 => do
           let count = this.reg(8, 0)
           let cx = this.reg(16, 1)
@@ -316,7 +316,7 @@ make Machine do
             this.setReg(8, 0, 0)
             this.finishDisk(number, 4, true)
           else
-            this.transfer(drive, service == 2, at, count, low32(this.peek(Slot.BASE) + this.reg(16, 3)))
+            this.transferSectors(drive, service == 2, at, count, low32(this.peek(Slot.BASE) + this.reg(16, 3)))
             this.finishDisk(number, 0, false)
           end
         end
@@ -333,7 +333,7 @@ make Machine do
             )
           )
           this.setReg(8, 6, drive.heads - 1)
-          this.setReg(8, 2, number < 0x80 then 1 + bit(this.data(16, 0x10), 6) else this.data(8, 0x75))
+          this.setReg(8, 2, number < 0x80 then 1 + bit(this.biosData(16, 0x10), 6) else this.biosData(8, 0x75))
           if number < 0x80
             this.setReal(0, 0xF000)
             this.setReg(16, 7, FLOPPY)
@@ -367,7 +367,7 @@ make Machine do
           if at + count > drive.sectors
             this.finishDisk(number, 4, true)
           else
-            this.transfer(
+            this.transferSectors(
               drive,
               service == 0x42,
               at,
@@ -394,7 +394,7 @@ make Machine do
       end
     end
 
-    foul transfer(drive: Drive, reading?: Bool, at: Integer, count: Integer, place: Integer) -> Void do
+    foul transferSectors(drive: Drive, reading?: Bool, at: Integer, count: Integer, place: Integer) -> Void do
       let u = this.user
       count.times do |i|
         if reading?
@@ -443,27 +443,27 @@ make Machine do
             _ => this.setReg(16, 3, 3)
           end
           this.setReg(8, 4, 0)
-          this.carryOut(false)
+          this.setReturnCarry(false)
         end
-        0x4F => this.carryOut(true)
+        0x4F => this.setReturnCarry(true)
         0x86, 0x90, 0x91 => do
           this.setReg(8, 4, 0)
-          this.carryOut(false)
+          this.setReturnCarry(false)
         end
         0x87 => this.moveBlock
         0x88 => do
           this.setReg(16, 0, this.extendedKilobytes.min(0xFC00))
-          this.carryOut(false)
+          this.setReturnCarry(false)
         end
         0xC0 => do
           this.setReal(0, 0xF000)
           this.setReg(16, 3, TABLE)
           this.setReg(8, 4, 0)
-          this.carryOut(false)
+          this.setReturnCarry(false)
         end
         0xC1 => do
           this.setReal(0, 0x9FC0)
-          this.carryOut(false)
+          this.setReturnCarry(false)
         end
         0xC2 => this.serveMouse(Bits.and(ax, 0xFF))
         0xE8 => do
@@ -473,18 +473,18 @@ make Machine do
             [
               (0, low), (3, high), (1, low), (2, high)
             ].each { |index, value| this.setReg(16, index, value) }
-            this.carryOut(false)
+            this.setReturnCarry(false)
           else
-            this.unsupported
+            this.reportUnsupported
           end
         end
-        _ => this.unsupported
+        _ => this.reportUnsupported
       end
     end
 
-    foul unsupported -> Void do
+    foul reportUnsupported -> Void do
       this.setReg(8, 4, 0x86)
-      this.carryOut(true)
+      this.setReturnCarry(true)
     end
 
     foul descriptorBase(u: Integer, at: Integer) -> Integer do
@@ -503,7 +503,7 @@ make Machine do
         this.physWrite(8, into + i * 2 + 1, this.physRead(8, from + i * 2 + 1))
       end
       this.setReg(8, 4, 0)
-      this.carryOut(false)
+      this.setReturnCarry(false)
     end
 
     # ---------------------------------------------------------------------------
@@ -511,16 +511,16 @@ make Machine do
     # ---------------------------------------------------------------------------
 
     # Follows the shift keys, and puts what a key types in the buffer.
-    foul keyArrived(scan: Integer) -> Void do
-      let shifts = this.data(8, 0x17)
-      let extended? = any?(this.data(8, 0x96), 2)
+    foul handleKey(scan: Integer) -> Void do
+      let shifts = this.biosData(8, 0x17)
+      let extended? = any?(this.biosData(8, 0x96), 2)
       let code = Bits.and(scan, 0x7F)
       let released? = scan >= 0x80
-      this.setData(8, 0x96, scan == 0xE0 then 0x12 else 0x10)
+      this.setBiosData(8, 0x96, scan == 0xE0 then 0x12 else 0x10)
       if scan != 0xE0 && scan != 0xE1 && scan != 0xFA
         let held = Keys.shiftOf(code, extended?)
         if held != 0
-          this.setData(
+          this.setBiosData(
             8,
             0x17,
             released? then Bits.and(shifts, Bits.xor(held, 0xFF)) else Bits.or(shifts, held)
@@ -528,46 +528,46 @@ make Machine do
         elif !released?
           let lock = Keys.lockOf(code)
           if lock != 0 && !extended?
-            this.setData(8, 0x17, Bits.xor(shifts, lock))
+            this.setBiosData(8, 0x17, Bits.xor(shifts, lock))
           elif code == 0x53 && Bits.and(shifts, 12) == 12
             BEAM.erlang.throw((:reset, 0))
           else
-            let typed = Keys.typed(code, shifts, extended?)
-            this.buffer(typed) if typed != 0
+            let typed = Keys.biosKey(code, shifts, extended?)
+            this.queueKey(typed) if typed != 0
           end
         end
       end
     end
 
-    foul buffer(typed: Integer) -> Void do
-      let tail = this.data(16, 0x1C)
-      let grown = tail + 2 >= this.data(16, 0x82) then this.data(16, 0x80) else tail + 2
-      if grown != this.data(16, 0x1A)
-        this.setData(16, tail, typed)
-        this.setData(16, 0x1C, grown)
+    foul queueKey(typed: Integer) -> Void do
+      let tail = this.biosData(16, 0x1C)
+      let grown = tail + 2 >= this.biosData(16, 0x82) then this.biosData(16, 0x80) else tail + 2
+      if grown != this.biosData(16, 0x1A)
+        this.setBiosData(16, tail, typed)
+        this.setBiosData(16, 0x1C, grown)
       end
     end
 
     foul serveKeyboard(following: Integer) -> Void do
-      let head = this.data(16, 0x1A)
-      let empty? = head == this.data(16, 0x1C)
+      let head = this.biosData(16, 0x1A)
+      let empty? = head == this.biosData(16, 0x1C)
       match this.reg(8, 4) do
         0, 0x10 => do
           if empty?
             # On to the HLT behind the IRET.
             this.poke(Slot.EIP, following + 1)
           else
-            this.setReg(16, 0, this.plainKey(this.data(16, head)))
-            this.setData(16, 0x1A, head + 2 >= this.data(16, 0x82) then this.data(16, 0x80) else head + 2)
+            this.setReg(16, 0, this.plainKey(this.biosData(16, head)))
+            this.setBiosData(16, 0x1A, head + 2 >= this.biosData(16, 0x82) then this.biosData(16, 0x80) else head + 2)
           end
         end
         1, 0x11 => do
-          this.setReg(16, 0, this.plainKey(this.data(16, head))) if !empty?
-          this.answer(0x40, empty?)
+          this.setReg(16, 0, this.plainKey(this.biosData(16, head))) if !empty?
+          this.setReturnFlag(0x40, empty?)
         end
-        2, 0x12 => this.setReg(8, 0, this.data(8, 0x17))
+        2, 0x12 => this.setReg(8, 0, this.biosData(8, 0x17))
         5 => do
-          this.buffer(this.reg(16, 1))
+          this.queueKey(this.reg(16, 1))
           this.setReg(8, 0, 0)
         end
         _ => ()
@@ -586,9 +586,9 @@ make Machine do
     # A byte or word of the EBDA: 22h the handler, 26h how many bytes of a
     # packet have come, 27h the packet size and whether there is a handler,
     # 28h the packet.
-    foul kept(width: Integer, at: Integer) -> Integer = this.rd(this.user, width, 0x9FC00 + at)
+    foul mouseData(width: Integer, at: Integer) -> Integer = this.rd(this.user, width, 0x9FC00 + at)
 
-    foul keep(width: Integer, at: Integer, value: Integer) -> Void do
+    foul setMouseData(width: Integer, at: Integer, value: Integer) -> Void do
       this.wr(this.user, width, 0x9FC00 + at, value)
     end
 
@@ -597,7 +597,7 @@ make Machine do
       match service do
         0 => do
           this.poke(Slot.MOUSE + Devices.REPORTING, bh)
-          this.keep(8, 0x26, 0)
+          this.setMouseData(8, 0x26, 0)
         end
         1 => do
           this.poke(Slot.MOUSE + Devices.REPORTING, 0)
@@ -605,7 +605,7 @@ make Machine do
         end
         5 => do
           this.poke(Slot.MOUSE + Devices.REPORTING, 0)
-          this.keep(8, 0x26, 0)
+          this.setMouseData(8, 0x26, 0)
         end
         4 => this.setReg(8, 7, 0)
         6 => do
@@ -616,10 +616,10 @@ make Machine do
           end
         end
         7 => do
-          this.keep(16, 0x22, this.reg(16, 3))
-          this.keep(16, 0x24, this.peek(Slot.SELECTOR))
+          this.setMouseData(16, 0x22, this.reg(16, 3))
+          this.setMouseData(16, 0x24, this.peek(Slot.SELECTOR))
           let some? = this.reg(16, 3) != 0 || this.peek(Slot.SELECTOR) != 0
-          this.keep(8, 0x27, some? then 0x80 else 0)
+          this.setMouseData(8, 0x27, some? then 0x80 else 0)
         end
         _ => ()
       end
@@ -629,27 +629,27 @@ make Machine do
         Bits.or(Bits.and(this.peek(Slot.KBC + Devices.COMMAND), 0xDF), 2)
       )
       this.setReg(8, 4, 0)
-      this.carryOut(false)
+      this.setReturnCarry(false)
     end
 
-    foul mouseArrived(value: Integer) -> Void do
-      let count = this.kept(8, 0x26)
+    foul handleMouse(value: Integer) -> Void do
+      let count = this.mouseData(8, 0x26)
       # The first byte of a packet always has bit 3 set: find the beat again.
       if count > 0 || any?(value, 8)
-        this.keep(8, 0x28 + count, value)
-        this.keep(8, 0x26, count + 1)
+        this.setMouseData(8, 0x28 + count, value)
+        this.setMouseData(8, 0x26, count + 1)
       end
     end
 
     foul callMouseHandler(following: Integer) -> Void do
-      if this.kept(8, 0x26) >= 3
-        this.keep(8, 0x26, 0)
-        if this.kept(8, 0x27) == 0x80
-          this.push(16, this.kept(8, 0x28))
-          this.push(16, this.kept(8, 0x29))
-          this.push(16, this.kept(8, 0x2A))
+      if this.mouseData(8, 0x26) >= 3
+        this.setMouseData(8, 0x26, 0)
+        if this.mouseData(8, 0x27) == 0x80
+          this.push(16, this.mouseData(8, 0x28))
+          this.push(16, this.mouseData(8, 0x29))
+          this.push(16, this.mouseData(8, 0x2A))
           this.push(16, 0)
-          this.callFar(16, this.kept(16, 0x24), this.kept(16, 0x22), following)
+          this.callFar(16, this.mouseData(16, 0x24), this.mouseData(16, 0x22), following)
         else
           this.poke(Slot.EIP, following + 3)
         end
@@ -662,7 +662,7 @@ end
 
 private do
   foul system?(number: Integer) -> Bool do
-    match inserted(number) do
+    match driveNumbered(number) do
       None        => false
       Just(drive) => do
         let sector = read(drive, 0)

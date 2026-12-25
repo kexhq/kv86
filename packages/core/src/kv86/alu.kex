@@ -8,18 +8,18 @@ module KV86.Alu
 using KV86.Word
 
 # A result, and the flags after it.
-type Worked = (Integer, Integer)
+type ValueAndFlags = (Integer, Integer)
 
 let carry(flags: Integer) -> Integer = Bits.and(flags, 1)
 
-let add(width: Integer, a: Integer, b: Integer, extra: Integer) -> Worked do
+let add(width: Integer, a: Integer, b: Integer, extra: Integer) -> ValueAndFlags do
   let sum = a + b + extra
   let result = Bits.and(sum, ones(width))
   let over = Bits.and(Bits.xor(a, sum), Bits.xor(b, sum))
   (result, mathFlags(width, a, b, result, over, sum > ones(width)))
 end
 
-let subtract(width: Integer, a: Integer, b: Integer, extra: Integer) -> Worked do
+let subtract(width: Integer, a: Integer, b: Integer, extra: Integer) -> ValueAndFlags do
   let difference = a - b - extra
   let result = Bits.and(difference, ones(width))
   let over = Bits.and(Bits.xor(a, b), Bits.xor(a, difference))
@@ -27,15 +27,15 @@ let subtract(width: Integer, a: Integer, b: Integer, extra: Integer) -> Worked d
 end
 
 # AND, OR and XOR, whose carry and overflow are 0.
-let logic(width: Integer, result: Integer) -> Worked = (result, resultFlags(width, result))
+let logic(width: Integer, result: Integer) -> ValueAndFlags = (result, resultFlags(width, result))
 
 # INC and DEC leave the carry alone.
-let increment(width: Integer, a: Integer, flags: Integer) -> Worked do
+let increment(width: Integer, a: Integer, flags: Integer) -> ValueAndFlags do
   let (result, fresh) = add(width, a, 1, 0)
   (result, keepCarry(fresh, flags))
 end
 
-let decrement(width: Integer, a: Integer, flags: Integer) -> Worked do
+let decrement(width: Integer, a: Integer, flags: Integer) -> ValueAndFlags do
   let (result, fresh) = subtract(width, a, 1, 0)
   (result, keepCarry(fresh, flags))
 end
@@ -64,30 +64,30 @@ let condition(_)  = { |flags| !any?(flags, 0x40) && !less?(flags) }
 # ---------------------------------------------------------------------------
 
 # One of them: the width, the value, how far (never 0), and the flags before.
-type Shift = Integer -> Integer -> Integer -> Integer -> Worked
+type Shift = Integer -> Integer -> Integer -> Integer -> ValueAndFlags
 
 # Shifts as +how+ does, by the low five bits of +by+. By 0 it leaves even the
 # flags.
-let shifted(how: Shift, width: Integer, a: Integer, by: Integer, flags: Integer) -> Worked do
+let applyShift(how: Shift, width: Integer, a: Integer, by: Integer, flags: Integer) -> ValueAndFlags do
   let count = Bits.and(by, 31)
   count == 0 then (a, flags) else how(width, a, count, flags)
 end
 
-let rotateLeft(width: Integer, a: Integer, count: Integer, flags: Integer) -> Worked do
+let rotateLeft(width: Integer, a: Integer, count: Integer, flags: Integer) -> ValueAndFlags do
   let by = count % width
   let result = Bits.and(Bits.or(Bits.shiftLeft(a, by), Bits.shiftRight(a, width - by)), ones(width))
   let out = Bits.and(result, 1)
   (result, rotateFlags(flags, out, Bits.xor(out, bit(result, width - 1))))
 end
 
-let rotateRight(width: Integer, a: Integer, count: Integer, flags: Integer) -> Worked do
+let rotateRight(width: Integer, a: Integer, count: Integer, flags: Integer) -> ValueAndFlags do
   let by = count % width
   let result = Bits.and(Bits.or(Bits.shiftRight(a, by), Bits.shiftLeft(a, width - by)), ones(width))
   let out = bit(result, width - 1)
   (result, rotateFlags(flags, out, Bits.xor(out, bit(result, width - 2))))
 end
 
-let rotateLeftThroughCarry(width: Integer, a: Integer, count: Integer, flags: Integer) -> Worked do
+let rotateLeftThroughCarry(width: Integer, a: Integer, count: Integer, flags: Integer) -> ValueAndFlags do
   let by = count % (width + 1)
   let whole = Bits.or(a, Bits.shiftLeft(carry(flags), width))
   let turned = Bits.or(Bits.shiftLeft(whole, by), Bits.shiftRight(whole, width + 1 - by))
@@ -96,7 +96,7 @@ let rotateLeftThroughCarry(width: Integer, a: Integer, count: Integer, flags: In
   (result, rotateFlags(flags, out, Bits.xor(out, bit(result, width - 1))))
 end
 
-let rotateRightThroughCarry(width: Integer, a: Integer, count: Integer, flags: Integer) -> Worked do
+let rotateRightThroughCarry(width: Integer, a: Integer, count: Integer, flags: Integer) -> ValueAndFlags do
   let by = count % (width + 1)
   let whole = Bits.or(a, Bits.shiftLeft(carry(flags), width))
   let turned = Bits.or(Bits.shiftRight(whole, by), Bits.shiftLeft(whole, width + 1 - by))
@@ -104,7 +104,7 @@ let rotateRightThroughCarry(width: Integer, a: Integer, count: Integer, flags: I
   (result, rotateFlags(flags, bit(turned, width), Bits.xor(bit(result, width - 1), bit(result, width - 2))))
 end
 
-let shiftLeft(width: Integer, a: Integer, count: Integer, _: Integer) -> Worked do
+let shiftLeft(width: Integer, a: Integer, count: Integer, _: Integer) -> ValueAndFlags do
   let wide = Bits.shiftLeft(a, count)
   let result = Bits.and(wide, ones(width))
   # A byte shifted by 16 or 24 leaves the carry of a shift by 8.
@@ -112,25 +112,25 @@ let shiftLeft(width: Integer, a: Integer, count: Integer, _: Integer) -> Worked 
   (result, shiftFlags(width, result, out, Bits.xor(out, bit(result, width - 1))))
 end
 
-let shiftRight(width: Integer, a: Integer, count: Integer, _: Integer) -> Worked do
+let shiftRight(width: Integer, a: Integer, count: Integer, _: Integer) -> ValueAndFlags do
   let result = Bits.shiftRight(a, count)
   let out = width == 8 && Bits.and(count, 7) == 0 then bit(a, 7) else bit(a, count - 1)
   (result, shiftFlags(width, result, out, Bits.xor(bit(result, width - 1), bit(result, width - 2))))
 end
 
-let shiftRightSigned(width: Integer, a: Integer, count: Integer, _: Integer) -> Worked do
+let shiftRightSigned(width: Integer, a: Integer, count: Integer, _: Integer) -> ValueAndFlags do
   let number = signed(a, width)
   let result = Bits.and(Bits.shiftRight(number, count), ones(width))
   (result, shiftFlags(width, result, bit(number, count - 1), 0))
 end
 
 # SHLD: a shift left that fills from the top of +b+.
-let leftFrom(b: Integer) -> Shift do
+let shiftLeftFrom(b: Integer) -> Shift do
   { |width, a, count, _| shiftLeftDouble(width, a, b, count) }
 end
 
 # SHRD: a shift right that fills from the bottom of +b+.
-let rightFrom(b: Integer) -> Shift do
+let shiftRightFrom(b: Integer) -> Shift do
   { |width, a, count, _| shiftRightDouble(width, a, b, count) }
 end
 
@@ -143,7 +143,7 @@ end
 let productFlags(width: Integer, result: Integer, fits?: Bool) -> Integer
   = Bits.or(resultFlags(width, result), fits? then 0 else 0x801)
 
-let multiplySigned(width: Integer, a: Integer, b: Integer) -> Worked do
+let multiplySigned(width: Integer, a: Integer, b: Integer) -> ValueAndFlags do
   let product = signed(a, width) * signed(b, width)
   let result = Bits.and(product, ones(width))
   (result, productFlags(width, result, signed(result, width) == product))
@@ -154,7 +154,7 @@ end
 # ---------------------------------------------------------------------------
 
 # DAA when +sign+ is 1 and DAS when it is -1: answers the new AL.
-let decimalAdjust(al: Integer, flags: Integer, sign: Integer) -> Worked do
+let decimalAdjust(al: Integer, flags: Integer, sign: Integer) -> ValueAndFlags do
   let half? = Bits.and(al, 15) > 9 || any?(flags, 0x10)
   let carry? = al > 0x99 || any?(flags, 1)
   let step = (half? then 6 else 0) + (carry? then 0x60 else 0)
@@ -165,7 +165,7 @@ let decimalAdjust(al: Integer, flags: Integer, sign: Integer) -> Worked do
 end
 
 # AAA when +sign+ is 1 and AAS when it is -1: answers the new AX.
-let asciiAdjust(ax: Integer, flags: Integer, sign: Integer) -> Worked do
+let asciiAdjust(ax: Integer, flags: Integer, sign: Integer) -> ValueAndFlags do
   let adjust? = Bits.and(ax, 15) > 9 || any?(flags, 0x10)
   let moved = adjust? then Bits.and(ax + sign * 0x106, 0xFFFF) else ax
   let result = Bits.and(moved, 0xFF0F)
@@ -210,7 +210,7 @@ private do
 
   let less?(flags: Integer) -> Bool = bit(flags, 11) != bit(flags, 7)
 
-  let shiftLeftDouble(width: Integer, a: Integer, b: Integer, count: Integer) -> Worked do
+  let shiftLeftDouble(width: Integer, a: Integer, b: Integer, count: Integer) -> ValueAndFlags do
     # A 16-bit shift by more than 16 goes on with the second operand again.
     let both = Bits.or(Bits.shiftLeft(a, width), b)
     let whole = width == 16 then Bits.or(Bits.shiftLeft(both, 16), b) else both
@@ -219,7 +219,7 @@ private do
     (result, shiftFlags(width, result, bit(whole, top - count), Bits.xor(bit(a, width - 1), bit(result, width - 1))))
   end
 
-  let shiftRightDouble(width: Integer, a: Integer, b: Integer, count: Integer) -> Worked do
+  let shiftRightDouble(width: Integer, a: Integer, b: Integer, count: Integer) -> ValueAndFlags do
     let pair = Bits.or(Bits.shiftLeft(b, width), a)
     let whole = width == 16 then Bits.or(Bits.shiftLeft(b, 32), pair) else pair
     let result = Bits.and(Bits.shiftRight(whole, count), ones(width))

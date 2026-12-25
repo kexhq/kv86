@@ -10,7 +10,7 @@ using KV86.Slot
 using KV86.Memory
 using KV86.Registers
 using KV86.State
-using KV86.Alu, only: [Worked]
+using KV86.Alu, only: [ValueAndFlags]
 
 # What an instruction does: from the registers before it to those after it.
 # What it does to memory and to devices, it does to the machine.
@@ -88,7 +88,7 @@ foul memoryOperand(code: Code, offset: Integer) -> Operand
 
 # The operand in memory that the bit number in register +index+ picks: it
 # reaches beyond the one at +where+, either way.
-foul reaching(code: Code, where: Operand, index: Integer) -> Operand do
+foul bitOperand(code: Code, where: Operand, index: Integer) -> Operand do
   let w = width(code)
   let offset = where.offset
   let span = code.far? then 32 else 16
@@ -113,14 +113,14 @@ type Reader = Machine -> Registers -> Integer
 type Writer = Machine -> Registers -> Integer -> Registers
 
 # The linear address of a memory operand of +width+ bits, for reading.
-foul source(operand: Operand, width: Integer) -> Reader = located(operand, Slot.READ, width / 8)
+foul readAddress(operand: Operand, width: Integer) -> Reader = addressReader(operand, Slot.READ, width / 8)
 
 # The same for writing.
-foul target(operand: Operand, width: Integer) -> Reader = located(operand, Slot.WRITE, width / 8)
+foul writeAddress(operand: Operand, width: Integer) -> Reader = addressReader(operand, Slot.WRITE, width / 8)
 
 foul reader(code: Code, operand: Operand, width: Integer) -> Reader do
   if memory?(operand)
-    let from = source(operand, width)
+    let from = readAddress(operand, width)
     let user = code.user
     match width do
       8  => { |m, r| m.rd8(user, from(m, r)) }
@@ -136,7 +136,7 @@ end
 # Writes a value the instruction worked out before touching the operand.
 foul writer(code: Code, operand: Operand, width: Integer) -> Writer do
   if memory?(operand)
-    let place = target(operand, width)
+    let place = writeAddress(operand, width)
     let user = code.user
     do |m, r, value|
       m.wr(user, width, place(m, r), value)
@@ -144,30 +144,30 @@ foul writer(code: Code, operand: Operand, width: Integer) -> Writer do
     end
   else
     let index = operand.index
-    { |_, r, value| r.with(width, index, value) }
+    { |_, r, value| r.withReg(width, index, value) }
   end
 end
 
 # What an instruction makes of the value of its operand, with the flags.
-type Change = Machine -> Registers -> Integer -> Worked
+type Change = Machine -> Registers -> Integer -> ValueAndFlags
 
 # An instruction that replaces its operand by +change+ of it. Memory is known
 # to be writable before +change+ is worked out.
-foul changing(code: Code, operand: Operand, width: Integer, change: Change) -> Action do
+foul updateOperand(code: Code, operand: Operand, width: Integer, change: Change) -> Action do
   if memory?(operand)
-    let place = target(operand, width)
+    let place = writeAddress(operand, width)
     let user = code.user
     do |m, r|
       let at = place(m, r)
       let (value, flags) = change(m, r, m.rdForWrite(user, width, at))
       m.wr(user, width, at, value)
-      r.flagged(flags)
+      r.withFlags(flags)
     end
   else
     let index = operand.index
     do |m, r|
       let (value, flags) = change(m, r, r.reg(width, index))
-      r.put(width, index, value, flags)
+      r.withRegAndFlags(width, index, value, flags)
     end
   end
 end
@@ -178,20 +178,20 @@ private do
     let size = absolute? then 16 else mode * 8
     let displacement = size == 0 then 0 else signed(immediate(code, at, size), size)
     let (offset, segment) = if absolute?
-      (fixed(Bits.and(displacement, 0xFFFF)), 3)
+      (fixedOffset(Bits.and(displacement, 0xFFFF)), 3)
     else
       match rm do
-        0 => (sum(3, 6, displacement, 0xFFFF), 3)
-        1 => (sum(3, 7, displacement, 0xFFFF), 3)
-        2 => (sum(5, 6, displacement, 0xFFFF), 2)
-        3 => (sum(5, 7, displacement, 0xFFFF), 2)
-        4 => (based(6, displacement, 0xFFFF), 3)
-        5 => (based(7, displacement, 0xFFFF), 3)
-        6 => (based(5, displacement, 0xFFFF), 2)
-        _ => (based(3, displacement, 0xFFFF), 3)
+        0 => (twoRegisterOffset(3, 6, displacement, 0xFFFF), 3)
+        1 => (twoRegisterOffset(3, 7, displacement, 0xFFFF), 3)
+        2 => (twoRegisterOffset(5, 6, displacement, 0xFFFF), 2)
+        3 => (twoRegisterOffset(5, 7, displacement, 0xFFFF), 2)
+        4 => (registerOffset(6, displacement, 0xFFFF), 3)
+        5 => (registerOffset(7, displacement, 0xFFFF), 3)
+        6 => (registerOffset(5, displacement, 0xFFFF), 2)
+        _ => (registerOffset(3, displacement, 0xFFFF), 3)
       end
     end
-    inMemory(code, field, offset, segment, at + size / 8)
+    operandInMemory(code, field, offset, segment, at + size / 8)
   end
 
   foul address32(code: Code, at: Integer, mode: Integer, rm: Integer, field: Integer) -> Operand do
@@ -203,38 +203,38 @@ private do
     let displacement = size == 0 then 0 else signed(immediate(code, rest, size), size)
     let segment = (base == 4 || base == 5) && !absolute? then 2 else 3
     let offset = if sib < 0
-      absolute? then fixed(low32(displacement)) else based(base, displacement, 0xFFFFFFFF)
+      absolute? then fixedOffset(low32(displacement)) else registerOffset(base, displacement, 0xFFFFFFFF)
     else
-      scaled(
+      scaledOffset(
         absolute? then -1 else base,
         Bits.and(Bits.shiftRight(sib, 3), 7),
         Bits.shiftRight(sib, 6),
         displacement
       )
     end
-    inMemory(code, field, offset, segment, rest + size / 8)
+    operandInMemory(code, field, offset, segment, rest + size / 8)
   end
 
-  let inMemory(code: Code, field: Integer, offset: Registers -> Integer, segment: Integer, past: Integer) -> Operand do
+  let operandInMemory(code: Code, field: Integer, offset: Registers -> Integer, segment: Integer, past: Integer) -> Operand do
     let chosen = code.segment < 0 then segment else code.segment
     Operand { field: field, index: -1, offset: offset, segment: chosen, past: past }
   end
 
-  let fixed(at: Integer) -> (Registers -> Integer) = { |_| at }
+  let fixedOffset(at: Integer) -> (Registers -> Integer) = { |_| at }
 
-  let based(base: Integer, displacement: Integer, mask: Integer) -> (Registers -> Integer) do
+  let registerOffset(base: Integer, displacement: Integer, mask: Integer) -> (Registers -> Integer) do
     { |r| Bits.and(r.reg(32, base) + displacement, mask) }
   end
 
-  let sum(first: Integer, second: Integer, displacement: Integer, mask: Integer) -> (Registers -> Integer) do
+  let twoRegisterOffset(first: Integer, second: Integer, displacement: Integer, mask: Integer) -> (Registers -> Integer) do
     { |r| Bits.and(r.reg(32, first) + r.reg(32, second) + displacement, mask) }
   end
 
-  let scaled(base: Integer, index: Integer, scale: Integer, displacement: Integer) -> (Registers -> Integer) do
+  let scaledOffset(base: Integer, index: Integer, scale: Integer, displacement: Integer) -> (Registers -> Integer) do
     if index == 4
       # No index: a 386 scales the base instead, which Intel leaves out.
       if base < 0
-        fixed(low32(displacement))
+        fixedOffset(low32(displacement))
       else
         { |r| low32(Bits.shiftLeft(r.reg(32, base), scale) + displacement) }
       end
@@ -245,7 +245,7 @@ private do
     end
   end
 
-  foul located(operand: Operand, table: Integer, size: Integer) -> Reader do
+  foul addressReader(operand: Operand, table: Integer, size: Integer) -> Reader do
     let cell = table + operand.segment
     let offset = operand.offset
     { |m, r| m.linear(cell, offset(r), size) }

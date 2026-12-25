@@ -90,7 +90,7 @@ make Machine do
       this.passTime(pace, this.peek(Slot.STEPS) - earlier)
       this.takeInput
       this.tick
-      this.deliver
+      this.deliverByte
     end
 
     foul passTime(pace: Pace, steps: Integer) -> Void do

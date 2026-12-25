@@ -21,7 +21,7 @@ make Machine do
   end
 
   # Adds to a cell in one go.
-  foul raise(cell: Integer, by: Integer) -> Void do
+  foul increase(cell: Integer, by: Integer) -> Void do
     BEAM.atomics.add(@cells, cell, by)
   end
 end

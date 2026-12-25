@@ -3,8 +3,8 @@
 # virtual 8086 mode.
 #
 # In protected mode most of these change a good deal before they can fault,
-# so they run between +begin+ and +finish+: a fault in between puts the whole
-# processor back as the instruction found it.
+# so they run between +saveState+ and +commitState+: a fault in between puts
+# the whole processor back as the instruction found it.
 module KV86.Segments
 
 using KV86.Cells
@@ -54,25 +54,25 @@ let errorCode(selector: Integer) -> Integer = Bits.and(selector, 0xFFFC)
 # ---------------------------------------------------------------------------
 
 make Machine do
-  # Remembers the processor's registers until +finish+.
-  foul begin -> Void do
+  # Remembers the processor's registers until +commitState+.
+  foul saveState -> Void do
     BEFORE.keep((1..68).map { |cell| this.peek(cell) }) if this.protected?
     this.poke(Slot.SAVED_ESP, this.peek(Slot.ESP))
   end
 
-  foul finish -> Void do
-    BEFORE.taken if this.protected?
+  foul commitState -> Void do
+    BEFORE.remove if this.protected?
     this.poke(Slot.SAVED_ESP, -1)
   end
 
-  # Puts back what +begin+ remembered, if an instruction died in between.
-  foul restore -> Void do
-    match BEFORE.taken do
+  # Puts back what +saveState+ remembered, if an instruction died in between.
+  foul restoreState -> Void do
+    match BEFORE.remove do
       None       => do
         let esp = this.peek(Slot.SAVED_ESP)
         this.poke(Slot.ESP, esp) if esp >= 0
       end
-      Just(kept) => this.putBack(kept, 1)
+      Just(kept) => this.restoreCells(kept, 1)
     end
     this.poke(Slot.SAVED_ESP, -1)
   end
@@ -139,7 +139,7 @@ make Machine do
         fault(13, errorCode(selector)) if level(access) < asked
       end
       fault(11, errorCode(selector)) if !present?(access)
-      this.install(segment, selector, found)
+      this.loadDescriptor(segment, selector, found)
     end
   end
 
@@ -154,7 +154,7 @@ make Machine do
     let fits? = Bits.and(selector, 3) == ring && level(access) == ring && writable?
     fault(vector, errorCode(selector)) if !fits?
     fault(12, errorCode(selector)) if !present?(access)
-    this.install(SS, selector, found)
+    this.loadDescriptor(SS, selector, found)
   end
 
   # Reads the descriptor +selector+ names, or raises +vector+.
@@ -166,7 +166,7 @@ make Machine do
     let missing? = index + 7 > limit || (local? && Bits.and(this.peek(Slot.LDT), 0xFFFC) == 0)
     fault(vector, errorCode(selector)) if missing?
     let at = low32(base + index)
-    parts(this.rd32(0, at), this.rd32(0, low32(at + 4)), at)
+    descriptorFrom(this.rd32(0, at), this.rd32(0, low32(at + 4)), at)
   end
 end
 
@@ -177,7 +177,7 @@ make Registers do
   foul jumpReal(m: Machine, selector: Integer, offset: Integer) -> This do
     fault(13, 0) if offset > m.peek(Slot.LIMIT + CS)
     m.setReal(CS, selector)
-    this.going(offset)
+    this.withEip(offset)
   end
 
   foul callReal(m: Machine, width: Integer, selector: Integer, offset: Integer, following: Integer) -> This do
@@ -189,8 +189,8 @@ make Registers do
 
   foul returnReal(m: Machine, width: Integer, extra: Integer) -> This do
     let size = width / 8
-    let selector = Bits.and(m.stackFrom(@esp, width, size), 0xFFFF)
-    this.dropped(m, 2 * size + extra).jumpReal(m, selector, this.top(m, width))
+    let selector = Bits.and(m.readStackAt(@esp, width, size), 0xFFFF)
+    this.withoutTop(m, 2 * size + extra).jumpReal(m, selector, this.stackTop(m, width))
   end
 
   foul interruptReal(m: Machine, vector: Integer, following: Integer) -> This do
@@ -206,7 +206,7 @@ make Registers do
   end
 
   foul returnFromInterruptReal(m: Machine, width: Integer) -> This do
-    let flags = m.stackFrom(@esp, width, width / 4)
+    let flags = m.readStackAt(@esp, width, width / 4)
     this
       .returnReal(m, width, width / 8)
       .withEflags(m, flags, width == 32 then 0x17FD5 else 0x7FD5)
@@ -219,53 +219,53 @@ make Machine do
   # ---------------------------------------------------------------------------
 
   foul jumpFar(width: Integer, selector: Integer, offset: Integer, following: Integer) -> Void do
-    this.begin
+    this.saveState
     if !this.protected? || this.virtual?
-      this.hold(this.registers.jumpReal(this, selector, offset))
+      this.storeRegisters(this.registers.jumpReal(this, selector, offset))
     else
       fault(13, 0) if Bits.and(selector, 0xFFFC) == 0
       let found = this.descriptor(selector, 13)
       if any?(found.access, 0x10)
-        this.checkDirect(selector, found)
-        this.enter(selector, found, this.peek(Slot.CPL), offset)
+        this.checkDirectJump(selector, found)
+        this.enterSegment(selector, found, this.peek(Slot.CPL), offset)
       else
-        this.throughSystem(selector, found, following, false)
+        this.jumpThroughSystemSegment(selector, found, following, false)
       end
     end
-    this.finish
+    this.commitState
   end
 
   foul callFar(width: Integer, selector: Integer, offset: Integer, following: Integer) -> Void do
-    this.begin
+    this.saveState
     if !this.protected? || this.virtual?
-      this.hold(this.registers.callReal(this, width, selector, offset, following))
+      this.storeRegisters(this.registers.callReal(this, width, selector, offset, following))
     else
       fault(13, 0) if Bits.and(selector, 0xFFFC) == 0
       let found = this.descriptor(selector, 13)
       if any?(found.access, 0x10)
-        this.checkDirect(selector, found)
+        this.checkDirectJump(selector, found)
         this.push(width, this.peek(Slot.SELECTOR + CS))
         this.push(width, Bits.and(following, ones(width)))
-        this.enter(selector, found, this.peek(Slot.CPL), offset)
+        this.enterSegment(selector, found, this.peek(Slot.CPL), offset)
       else
-        this.throughSystem(selector, found, following, true)
+        this.jumpThroughSystemSegment(selector, found, following, true)
       end
     end
-    this.finish
+    this.commitState
   end
 
   # RETF, dropping +extra+ bytes of parameters.
   foul returnFar(width: Integer, extra: Integer) -> Void do
-    this.begin
+    this.saveState
     if !this.protected? || this.virtual?
-      this.hold(this.registers.returnReal(this, width, extra))
+      this.storeRegisters(this.registers.returnReal(this, width, extra))
     else
       let size = width / 8
-      let offset = this.stackAt(width, 0)
-      let selector = Bits.and(this.stackAt(width, size), 0xFFFF)
-      this.returnTo(width, selector, offset, 2 * size, extra)
+      let offset = this.readStack(width, 0)
+      let selector = Bits.and(this.readStack(width, size), 0xFFFF)
+      this.returnToSegment(width, selector, offset, 2 * size, extra)
     end
-    this.finish
+    this.commitState
   end
 
   # ---------------------------------------------------------------------------
@@ -276,30 +276,30 @@ make Machine do
   # is an INT instruction, which a gate's privilege level can refuse;
   # +following+ is the address to come back to.
   foul interrupt(vector: Integer, code: Integer, software?: Bool, following: Integer) -> Void do
-    this.begin
+    this.saveState
     if this.protected?
       this.protectedInterrupt(vector, code, software?, following)
     else
-      this.hold(this.registers.interruptReal(this, vector, following))
+      this.storeRegisters(this.registers.interruptReal(this, vector, following))
     end
-    this.finish
+    this.commitState
   end
 
   foul returnFromInterrupt(width: Integer) -> Void do
-    this.begin
+    this.saveState
     let size = width / 8
     if !this.protected?
-      this.hold(this.registers.returnFromInterruptReal(this, width))
+      this.storeRegisters(this.registers.returnFromInterruptReal(this, width))
     elif !this.virtual? && any?(this.peek(Slot.SYSTEM), 0x4000)
       let back = this.rd16(0, this.peek(Slot.TASK_BASE))
-      this.switchTask(back, this.taskFor(back, 10), 2, this.peek(Slot.EIP) + 1)
+      this.switchTask(back, this.taskDescriptor(back, 10), 2, this.peek(Slot.EIP) + 1)
     else
-      let offset = this.stackAt(width, 0)
-      let selector = Bits.and(this.stackAt(width, size), 0xFFFF)
-      let flags = this.stackAt(width, 2 * size)
+      let offset = this.readStack(width, 0)
+      let selector = Bits.and(this.readStack(width, size), 0xFFFF)
+      let flags = this.readStack(width, 2 * size)
       if this.virtual?
         fault(13, 0) if this.ioLevel < 3
-        this.hold(this.registers.returnReal(this, width, size))
+        this.storeRegisters(this.registers.returnReal(this, width, size))
         this.setEflags(flags, width == 32 then 0x14FD5 else 0x4FD5)
       elif width == 32 && any?(flags, 0x20000) && this.peek(Slot.CPL) == 0
         this.returnToVirtual(selector, offset, flags)
@@ -309,15 +309,15 @@ make Machine do
         let io = cpl == 0 then 0x3000 else 0
         let enable = cpl <= this.ioLevel then 0x200 else 0
         let mask = Bits.or(Bits.or(0x4DD5, io), Bits.or(enable, width == 32 then 0x10000 else 0))
-        this.returnTo(width, selector, offset, 3 * size, 0)
+        this.returnToSegment(width, selector, offset, 3 * size, 0)
         this.setEflags(flags, mask)
       end
     end
-    this.finish
+    this.commitState
   end
 
   # LLDT.
-  foul loadTable(selector: Integer, vector: Integer) -> Void do
+  foul loadLocalTable(selector: Integer, vector: Integer) -> Void do
     if Bits.and(selector, 0xFFFC) == 0
       this.poke(Slot.LDT, selector)
       this.poke(Slot.LDT_BASE, 0)
@@ -361,19 +361,19 @@ make Machine do
   end
 
   private do
-    putBack :> [Integer] -> Integer -> Void
-    foul putBack([], _) = ()
-    foul putBack([value | rest], cell) do
+    restoreCells :> [Integer] -> Integer -> Void
+    foul restoreCells([], _) = ()
+    foul restoreCells([value | rest], cell) do
       # CR2 belongs to the fault, not to the instruction; ATTN and A20 to
       # the devices.
       if cell != Slot.CR2 && cell != Slot.ATTN && cell != Slot.A20 && cell != Slot.RAM_TOP
         this.poke(cell, value)
       end
-      this.putBack(rest, cell + 1)
+      this.restoreCells(rest, cell + 1)
     end
 
     # Loads a segment register from a descriptor, marking it accessed.
-    foul install(segment: Integer, selector: Integer, found: Descriptor) -> Void do
+    foul loadDescriptor(segment: Integer, selector: Integer, found: Descriptor) -> Void do
       if !any?(found.access, 1)
         this.wr(0, 8, low32(found.at + 5), Bits.or(Bits.and(found.access, 0xFF), 1))
       end
@@ -381,15 +381,15 @@ make Machine do
     end
 
     # Enters a code segment at privilege level +ring+.
-    foul enter(selector: Integer, found: Descriptor, ring: Integer, offset: Integer) -> Void do
+    foul enterSegment(selector: Integer, found: Descriptor, ring: Integer, offset: Integer) -> Void do
       fault(13, 0) if offset > found.limit
       this.poke(Slot.CPL, ring)
-      this.install(CS, Bits.or(Bits.and(selector, 0xFFFC), ring), found)
+      this.loadDescriptor(CS, Bits.or(Bits.and(selector, 0xFFFC), ring), found)
       this.poke(Slot.EIP, offset)
     end
 
     # What a jump or call straight to a code segment must satisfy.
-    foul checkDirect(selector: Integer, found: Descriptor) -> Void do
+    foul checkDirectJump(selector: Integer, found: Descriptor) -> Void do
       let cpl = this.peek(Slot.CPL)
       let access = found.access
       let allowed? = if conforming?(access)
@@ -402,7 +402,7 @@ make Machine do
     end
 
     # A jump or call to a gate or a task segment.
-    foul throughSystem(selector: Integer, found: Descriptor, following: Integer, call?: Bool) -> Void do
+    foul jumpThroughSystemSegment(selector: Integer, found: Descriptor, following: Integer, call?: Bool) -> Void do
       let access = found.access
       let asked = Bits.and(selector, 3).max(this.peek(Slot.CPL))
       fault(13, errorCode(selector)) if level(access) < asked
@@ -414,15 +414,15 @@ make Machine do
         5 => do
           fault(11, errorCode(selector)) if !present?(access)
           let task = Bits.shiftRight(found.low, 16)
-          this.switchTask(task, this.taskFor(task, 13), call? then 1 else 0, following)
+          this.switchTask(task, this.taskDescriptor(task, 13), call? then 1 else 0, following)
         end
-        4  => this.throughGate(16, selector, found, following, call?)
-        12 => this.throughGate(32, selector, found, following, call?)
+        4  => this.jumpThroughGate(16, selector, found, following, call?)
+        12 => this.jumpThroughGate(32, selector, found, following, call?)
         _  => fault(13, errorCode(selector))
       end
     end
 
-    foul throughGate(width: Integer, selector: Integer, gate: Descriptor, following: Integer, call?: Bool) -> Void do
+    foul jumpThroughGate(width: Integer, selector: Integer, gate: Descriptor, following: Integer, call?: Bool) -> Void do
       fault(11, errorCode(selector)) if !present?(gate.access)
       let target = Bits.shiftRight(gate.low, 16)
       let upper = width == 32 then Bits.and(gate.high, 0xFFFF0000) else 0
@@ -437,28 +437,28 @@ make Machine do
       if call? && !conforming?(access) && level(access) < cpl
         # To an inner level: its own stack, with the parameters copied over.
         let count = Bits.and(gate.high, 31)
-        let words = (1..32).take(count).map { |i| this.stackAt(width, (i - 1) * width / 8) }
+        let words = (1..32).take(count).map { |i| this.readStack(width, (i - 1) * width / 8) }
         let oldStack = this.peek(Slot.SELECTOR + SS)
         let oldTop = this.peek(Slot.ESP)
         let oldCode = this.peek(Slot.SELECTOR + CS)
-        this.innerStack(level(access))
+        this.switchToInnerStack(level(access))
         this.push(width, oldStack)
         this.push(width, Bits.and(oldTop, ones(width)))
         words.reverse.each { |word| this.push(width, word) }
         this.push(width, oldCode)
         this.push(width, Bits.and(following, ones(width)))
-        this.enter(target, found, level(access), offset)
+        this.enterSegment(target, found, level(access), offset)
       else
         if call?
           this.push(width, this.peek(Slot.SELECTOR + CS))
           this.push(width, Bits.and(following, ones(width)))
         end
-        this.enter(target, found, cpl, offset)
+        this.enterSegment(target, found, cpl, offset)
       end
     end
 
     # Switches to the stack the task segment keeps for level +ring+.
-    foul innerStack(ring: Integer) -> Void do
+    foul switchToInnerStack(ring: Integer) -> Void do
       let base = this.peek(Slot.TASK_BASE)
       let wide? = this.peek(Slot.TASK_TYPE) >= 8
       let at = wide? then base + 4 + ring * 8 else base + 2 + ring * 4
@@ -473,7 +473,7 @@ make Machine do
 
     # The rest of a far return or IRET in protected mode. The return address
     # took +used+ bytes of the stack.
-    foul returnTo(width: Integer, selector: Integer, offset: Integer, used: Integer, extra: Integer) -> Void do
+    foul returnToSegment(width: Integer, selector: Integer, offset: Integer, used: Integer, extra: Integer) -> Void do
       let cpl = this.peek(Slot.CPL)
       let ring = Bits.and(selector, 3)
       fault(13, 0) if Bits.and(selector, 0xFFFC) == 0
@@ -483,13 +483,13 @@ make Machine do
       fault(13, errorCode(selector)) if ring < cpl || !code?(access) || !allowed?
       fault(11, errorCode(selector)) if !present?(access)
       if ring == cpl
-        this.release(used + extra)
-        this.enter(selector, found, cpl, offset)
+        this.dropStack(used + extra)
+        this.enterSegment(selector, found, cpl, offset)
       else
         let size = width / 8
-        let top = this.stackAt(width, used + extra)
-        let stack = Bits.and(this.stackAt(width, used + extra + size), 0xFFFF)
-        this.enter(selector, found, ring, offset)
+        let top = this.readStack(width, used + extra)
+        let stack = Bits.and(this.readStack(width, used + extra + size), 0xFFFF)
+        this.enterSegment(selector, found, ring, offset)
         this.loadStack(stack, ring, 13)
         if this.bigStack?
           this.poke(Slot.ESP, low32(top + extra))
@@ -512,7 +512,7 @@ make Machine do
     end
 
     foul returnToVirtual(selector: Integer, offset: Integer, flags: Integer) -> Void do
-      let words = [12, 16, 20, 24, 28, 32].map { |at| this.stackAt(32, at) }
+      let words = [12, 16, 20, 24, 28, 32].map { |at| this.readStack(32, at) }
       this.setEflags(flags, 0x37FD5)
       this.poke(Slot.CPL, 3)
       this.setReal(CS, selector)
@@ -533,14 +533,14 @@ make Machine do
       let wrong = vector * 8 + 2 + external
       fault(13, wrong) if vector * 8 + 7 > this.peek(Slot.IDT_LIMIT)
       let at = low32(this.peek(Slot.IDT_BASE) + vector * 8)
-      let gate = parts(this.rd32(0, at), this.rd32(0, low32(at + 4)), at)
+      let gate = descriptorFrom(this.rd32(0, at), this.rd32(0, low32(at + 4)), at)
       let kind = Bits.and(gate.access, 0x1F)
       fault(13, wrong) if ![5, 6, 7, 14, 15].contains?(kind)
       fault(13, wrong) if software? && level(gate.access) < this.peek(Slot.CPL)
       fault(11, wrong) if !present?(gate.access)
       let target = Bits.shiftRight(gate.low, 16)
       if kind == 5
-        this.switchTask(target, this.taskFor(target, 13), 1, following)
+        this.switchTask(target, this.taskDescriptor(target, 13), 1, following)
         this.push(this.peek(Slot.TASK_TYPE) >= 8 then 32 else 16, code) if code >= 0
       else
         let width = kind >= 14 then 32 else 16
@@ -582,7 +582,7 @@ make Machine do
         let oldTop = this.peek(Slot.ESP)
         # Off before the new stack loads, or SS would load the 8086 way.
         this.poke(Slot.SYSTEM, Bits.and(this.peek(Slot.SYSTEM), 0x17700))
-        this.innerStack(level(access))
+        this.switchToInnerStack(level(access))
         if from8086?
           [5, 4, 3, 0].each do |segment|
             this.push(width, this.peek(Slot.SELECTOR + segment))
@@ -596,7 +596,7 @@ make Machine do
       this.push(width, oldCode)
       this.push(width, Bits.and(following, ones(width)))
       this.push(width, code) if code >= 0
-      this.enter(target, found, inner? then level(access) else cpl, offset)
+      this.enterSegment(target, found, inner? then level(access) else cpl, offset)
       let cleared = Bits.and(this.peek(Slot.SYSTEM), 0x3600)
       this.setSystem(mask? then Bits.and(cleared, 0x3400) else cleared)
     end
@@ -606,7 +606,7 @@ make Machine do
     # ---------------------------------------------------------------------------
 
     # The descriptor of a task segment, checked to be one.
-    foul taskFor(selector: Integer, vector: Integer) -> Descriptor do
+    foul taskDescriptor(selector: Integer, vector: Integer) -> Descriptor do
       fault(vector, errorCode(selector)) if any?(selector, 4)
       let found = this.descriptor(selector, vector)
       fault(vector, errorCode(selector)) if Bits.and(found.access, 0x15) != 1
@@ -675,7 +675,7 @@ make Machine do
       # A 16-bit task has no upper halves: a 386 fills them with ones.
       let upper = wide? then 0 else 0xFFFF0000
       words.drop(2).eachIndexed { |value, i| this.poke(Slot.REG + i, Bits.or(value, upper)) }
-      this.loadTable(table, 10)
+      this.loadLocalTable(table, 10)
       let code = selectors.at(1).or(0)
       if this.virtual?
         this.poke(Slot.CPL, 3)
@@ -687,7 +687,7 @@ make Machine do
         let segment = this.descriptor(code, 10)
         fault(10, errorCode(code)) if !code?(segment.access)
         fault(11, errorCode(code)) if !present?(segment.access)
-        this.enter(code, segment, ring, words.at(0).or(0))
+        this.enterSegment(code, segment, ring, words.at(0).or(0))
         this.loadStack(selectors.at(2).or(0), ring, 10)
         selectors.eachIndexed { |value, i| this.load(i, value) if i != 1 && i != 2 }
         # Nor FS and GS.
@@ -697,7 +697,7 @@ make Machine do
   end
 end
 
-let parts(low: Integer, high: Integer, at: Integer) -> Descriptor do
+let descriptorFrom(low: Integer, high: Integer, at: Integer) -> Descriptor do
   let limit = Bits.or(Bits.and(low, 0xFFFF), Bits.and(high, 0xF0000))
   Descriptor {
     base: Bits.or(

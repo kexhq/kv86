@@ -37,12 +37,12 @@ make Machine do
   foul setSystem(value: Integer) -> Void do
     this.poke(Slot.SYSTEM, value)
     # Single stepping needs a look between instructions.
-    this.attend(2, any?(value, 0x100))
+    this.setAttention(2, any?(value, 0x100))
   end
 
   # Sets or clears a reason to look before the next block: 1 for an interrupt
   # request, 2 for single stepping, 4 for a halt.
-  foul attend(reason: Integer, on?: Bool) -> Void do
+  foul setAttention(reason: Integer, on?: Bool) -> Void do
     let old = this.peek(Slot.ATTN)
     let fresh = on? then Bits.or(old, reason) else Bits.and(old, Bits.xor(reason, 0xFF))
     this.poke(Slot.ATTN, fresh) if fresh != old
@@ -62,7 +62,7 @@ make Machine do
   foul bigStack? -> Bool = any?(this.peek(Slot.MODE), 2)
 
   # Pushes a value on the stack that ESP is the top of. Answers the new ESP.
-  foul pushOn(esp: Integer, width: Integer, value: Integer) -> Integer do
+  foul pushAt(esp: Integer, width: Integer, value: Integer) -> Integer do
     let mode = this.peek(Slot.MODE)
     let size = width / 8
     let mask = stackReach(mode)
@@ -72,13 +72,13 @@ make Machine do
   end
 
   # Reads that stack +offset+ bytes above its top.
-  foul stackFrom(esp: Integer, width: Integer, offset: Integer) -> Integer do
+  foul readStackAt(esp: Integer, width: Integer, offset: Integer) -> Integer do
     let mode = this.peek(Slot.MODE)
     this.rd(userOf(mode), width, this.linear(Slot.READ + 2, Bits.and(esp + offset, stackReach(mode)), width / 8))
   end
 
   # ESP with +bytes+ dropped from that stack.
-  foul stackPast(esp: Integer, bytes: Integer) -> Integer do
+  foul espPast(esp: Integer, bytes: Integer) -> Integer do
     let mask = this.stackMask
     Bits.or(Bits.and(esp, Bits.xor(mask, 0xFFFFFFFF)), Bits.and(esp + bytes, mask))
   end
@@ -87,17 +87,17 @@ make Machine do
   foul stackMask -> Integer = stackReach(this.peek(Slot.MODE))
 
   foul push(width: Integer, value: Integer) -> Void
-    = this.poke(Slot.ESP, this.pushOn(this.peek(Slot.ESP), width, value))
+    = this.poke(Slot.ESP, this.pushAt(this.peek(Slot.ESP), width, value))
 
   foul pop(width: Integer) -> Integer do
-    let value = this.stackAt(width, 0)
-    this.release(width / 8)
+    let value = this.readStack(width, 0)
+    this.dropStack(width / 8)
     value
   end
 
-  foul stackAt(width: Integer, offset: Integer) -> Integer = this.stackFrom(this.peek(Slot.ESP), width, offset)
+  foul readStack(width: Integer, offset: Integer) -> Integer = this.readStackAt(this.peek(Slot.ESP), width, offset)
 
-  foul release(bytes: Integer) -> Void = this.poke(Slot.ESP, this.stackPast(this.peek(Slot.ESP), bytes))
+  foul dropStack(bytes: Integer) -> Void = this.poke(Slot.ESP, this.espPast(this.peek(Slot.ESP), bytes))
 end
 
 # +Slot.USER+ if a mode is that of ring 3, else 0.

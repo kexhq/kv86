@@ -1,5 +1,5 @@
 using KV86.Cells
-using KV86.Devices, only: [REPORTING, deliver, moveMouse, portIn]
+using KV86.Devices, only: [REPORTING, deliverByte, moveMouse, portIn]
 using KV86.Machine, only: [create]
 using KV86.Slot, as: Slot
 
@@ -25,7 +25,7 @@ end
 make Machine do
   # The next byte the controller has.
   foul byte -> Integer do
-    this.deliver
+    this.deliverByte
     this.portIn(8, 0x60)
   end
 end

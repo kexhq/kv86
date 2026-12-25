@@ -71,7 +71,7 @@ private do
     Tool {
       name: "images",
       about: "List the disk images there are.",
-      act: ~images
+      act: ~listImages
     },
     Tool {
       name: "start",
@@ -84,7 +84,7 @@ private do
           about: "Forget what the machine writes to its disks; true if left out. False changes the images"
         }
       ],
-      act: ~switchedOn
+      act: ~startNew
     },
     Tool {
       name: "run",
@@ -93,7 +93,7 @@ private do
         Field { name: "seconds", kind: "number", about: "How long, up to 60", required?: true },
         MACHINE
       ],
-      act: ~ran
+      act: ~runMachine
     },
     Tool {
       name: "wait",
@@ -103,7 +103,7 @@ private do
         Field { name: "seconds", kind: "number", about: "For how long at most, up to 60; 30 if left out" },
         MACHINE
       ],
-      act: ~waited
+      act: ~waitForText
     },
     Tool {
       name: "type",
@@ -114,7 +114,7 @@ private do
         after("0.5"),
         MACHINE
       ],
-      act: ~typed
+      act: ~typeText
     },
     Tool {
       name: "press",
@@ -128,7 +128,7 @@ private do
         after("0.5"),
         MACHINE
       ],
-      act: ~pressedKeys
+      act: ~pressKeys
     },
     Tool {
       name: "mouse",
@@ -141,19 +141,19 @@ private do
         after("0.2"),
         MACHINE
       ],
-      act: ~moved
+      act: ~moveMouse
     },
     Tool {
       name: "screen",
       about: "Show the screen, without running.",
       fields: [MACHINE],
-      act: ~looked
+      act: ~showScreen
     },
     Tool {
       name: "cpu",
       about: "Show the registers, flags, segments and tables of the processor.",
       fields: [MACHINE],
-      act: ~processor
+      act: ~showProcessor
     },
     Tool {
       name: "memory",
@@ -163,13 +163,13 @@ private do
         Field { name: "count", kind: "integer", about: "How many bytes, up to 4096; 256 if left out" },
         MACHINE
       ],
-      act: ~bytesShown
+      act: ~readMemory
     },
     Tool {
       name: "stop",
       about: "Switch the machine off for good.",
       fields: [MACHINE],
-      act: ~switchedOff
+      act: ~removeMachine
     }
   ]
 
@@ -184,7 +184,7 @@ private do
   end
 
   # The screen, under a line on why the machine stopped.
-  foul shown(it: Running, why: String) -> [Value] do
+  foul describeScreen(it: Running, why: String) -> [Value] do
     let seconds = it.machine.peek(Slot.CLOCK) / 1000000000.0
     let heading = "machine ${it.number}, ${why}, at ${(seconds * 1000).round / 1000.0} s"
     if it.machine.graphics?
@@ -195,16 +195,16 @@ private do
   end
 
   # What it shows after another +time+, unless it stopped before that.
-  foul settled(it: Running, stop: Stop, time: Duration) -> [Value] or! Refusal do
-    let last = stop == Reached then alive(it.session.pass(time)).try else stop
-    Ok(shown(it, last == Reached then "stands still" else reason(last)))
+  foul resultAfter(it: Running, stop: Stop, time: Duration) -> [Value] or! Refusal do
+    let last = stop == Reached then unlessCrashed(it.session.pass(time)).try else stop
+    Ok(describeScreen(it, last == Reached then "stands still" else reason(last)))
   end
 
-  foul chosen(machines: Server<Machines>, fields: Fields) -> Running or! Refusal do
-    let newest = alive(machines.all).try.last.map(&.number).or(0)
+  foul findMachine(machines: Server<Machines>, fields: Fields) -> Running or! Refusal do
+    let newest = unlessCrashed(machines.all).try.last.map(&.number).or(0)
     let number = integerIn(fields, "machine", newest).try
     let why = newest == 0 then "no machine is on: use \"start\"" else "there is no machine ${number}"
-    alive(machines.find(number)).try.to(Result, Missing(why))
+    unlessCrashed(machines.find(number)).try.to(Result, Missing(why))
   end
 
   let timeOf(fields: Fields, name: String, otherwise: Duration? = None) -> Duration or! Refusal do
@@ -212,48 +212,48 @@ private do
     time > LONGEST then Error(Invalid("\"${name}\" is 60 at most")) else Ok(time)
   end
 
-  foul images(machines: Server<Machines>, _: Fields) -> [Value] or! Refusal do
-    let folder = alive(machines.folder).try
+  foul listImages(machines: Server<Machines>, _: Fields) -> [Value] or! Refusal do
+    let folder = unlessCrashed(machines.folder).try
     let names = FS.Directory.files(folder).or([]).reject(&.startsWith?(".")).sort
     Ok([text(names.empty? then "there are none in ${folder}" else names.join("\n"))])
   end
 
-  foul switchedOn(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
-    let it = started(machines, fields).try
+  foul startNew(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = startMachine(machines, fields).try
     Ok([text("machine ${it.number} is on, and stands still: use \"wait\" or \"run\"")])
   end
 
-  foul ran(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
-    let it = chosen(machines, fields).try
-    settled(it, Reached, timeOf(fields, "seconds").try)
+  foul runMachine(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = findMachine(machines, fields).try
+    resultAfter(it, Reached, timeOf(fields, "seconds").try)
   end
 
-  foul waited(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
-    let it = chosen(machines, fields).try
+  foul waitForText(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = findMachine(machines, fields).try
     let wanted = textIn(fields, "text").try
     let time = timeOf(fields, "seconds", Just(30.second)).try
-    let stop = alive(it.session.waitFor(wanted, time)).try
-    Ok(shown(it, stop == Reached then "found the text" else "did not find the text (${reason(stop)})"))
+    let stop = unlessCrashed(it.session.waitFor(wanted, time)).try
+    Ok(describeScreen(it, stop == Reached then "found the text" else "did not find the text (${reason(stop)})"))
   end
 
-  foul typed(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
-    let it = chosen(machines, fields).try
+  foul typeText(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = findMachine(machines, fields).try
     let words = textIn(fields, "text").try
     let ending = flagIn(fields, "enter", false).try then "\n" else ""
     let time = timeOf(fields, "seconds", Just(500.millisecond)).try
-    settled(it, alive(it.session.type(words + ending)).try, time)
+    resultAfter(it, unlessCrashed(it.session.type(words + ending)).try, time)
   end
 
-  foul pressedKeys(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
-    let it = chosen(machines, fields).try
+  foul pressKeys(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = findMachine(machines, fields).try
     let chords = textIn(fields, "keys").try.split(" ").reject(&.empty?)
     let hold = timeOf(fields, "hold", Just(50.millisecond)).try
     let time = timeOf(fields, "seconds", Just(500.millisecond)).try
-    settled(it, pressed(it, chords, hold).try, time)
+    resultAfter(it, pressChords(it, chords, hold).try, time)
   end
 
-  foul moved(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
-    let it = chosen(machines, fields).try
+  foul moveMouse(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = findMachine(machines, fields).try
     let across = integerIn(fields, "across", 0).try
     let down = integerIn(fields, "down", 0).try
     let buttons = integerIn(fields, "buttons", 0).try
@@ -261,29 +261,29 @@ private do
     let time = timeOf(fields, "seconds", Just(200.millisecond)).try
     # First there, so that what is pressed is what the pointer is on.
     it.session.mouse(across, down, 0) if click?
-    let there = click? then alive(it.session.pass(CLICK)).try else Reached
+    let there = click? then unlessCrashed(it.session.pass(CLICK)).try else Reached
     it.session.mouse(click? then 0 else across, click? then 0 else down, buttons)
-    let held = click? && there == Reached then alive(it.session.pass(CLICK)).try else there
+    let held = click? && there == Reached then unlessCrashed(it.session.pass(CLICK)).try else there
     it.session.mouse(0, 0, 0) if click?
-    settled(it, held, time)
+    resultAfter(it, held, time)
   end
 
-  foul looked(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
-    Ok(shown(chosen(machines, fields).try, "stands still"))
+  foul showScreen(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    Ok(describeScreen(findMachine(machines, fields).try, "stands still"))
   end
 
-  foul processor(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
-    let state = alive(chosen(machines, fields).try.session.cpu).try
+  foul showProcessor(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let state = unlessCrashed(findMachine(machines, fields).try.session.cpu).try
     Ok([text(JSON.stringify(state))])
   end
 
-  foul bytesShown(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
-    let it = chosen(machines, fields).try
+  foul readMemory(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = findMachine(machines, fields).try
     let at = integerIn(fields, "at", 0).try
     let count = integerIn(fields, "count", 256).try
     return Error(Invalid("\"count\" is 1 to ${MOST_BYTES}")) if count != count.clamp(1, MOST_BYTES)
     return Error(Invalid("\"at\" is 0 or more")) if at < 0
-    let bytes = alive(it.session.memory(at, count)).try
+    let bytes = unlessCrashed(it.session.memory(at, count)).try
     let lines = (0..(count - 1) / 16).map do |line|
       let digits = bytes.slice(line * 16, 16.min(count - line * 16)).bytes
         .map { |byte| Binary.fromBytes([byte]).hex }
@@ -292,8 +292,8 @@ private do
     Ok([text(lines.join("\n"))])
   end
 
-  foul switchedOff(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
-    let it = chosen(machines, fields).try
+  foul removeMachine(machines: Server<Machines>, fields: Fields) -> [Value] or! Refusal do
+    let it = findMachine(machines, fields).try
     discard(machines, it)
     Ok([text("machine ${it.number} is off")])
   end
@@ -328,7 +328,7 @@ private do
   end
 
   # A result that stays the same as long as this program runs.
-  let lasting(id: Value, fields: Fields) -> String do
+  let cacheableResult(id: Value, fields: Fields) -> String do
     result(id, fields.put("ttlMs", 3600000).put("cacheScope", "public"))
   end
 
@@ -343,7 +343,7 @@ private do
   end
 
   # The fields of the object called +name+, or none.
-  let inside(fields: Fields, name: String) -> Fields do
+  let objectField(fields: Fields, name: String) -> Fields do
     fields.get(name).into { |value| JSON.fields(value) }.or({})
   end
 
@@ -355,29 +355,29 @@ private do
   end
 
   # The version to speak with a client that would like +wanted+.
-  let agreed(wanted: String?) -> String do
+  let agreeVersion(wanted: String?) -> String do
     wanted.filter { |it| WITH_HANDSHAKE.contains?(it) }.or(WITH_HANDSHAKE.first.or(""))
   end
 
-  let wrong(why: String) -> Fields = { "content": [text(why)], "isError": true }
+  let toolError(why: String) -> Fields = { "content": [text(why)], "isError": true }
 
   # What a tool has to say. Its refusals are for the model to read, so they are
   # results as well.
-  foul called(machines: Server<Machines>, tool: Tool, fields: Fields) -> Fields do
+  foul callTool(machines: Server<Machines>, tool: Tool, fields: Fields) -> Fields do
     let names = tool.fields.map(&.name)
     if let Just(name) = fields.keys.find { |key| !names.contains?(key) }
-      return wrong("\"${tool.name}\" takes no \"${name}\", only: ${names.join(", ")}")
+      return toolError("\"${tool.name}\" takes no \"${name}\", only: ${names.join(", ")}")
     end
     match (tool.act)(machines, fields) do
       Ok(content)         => { "content": content, "isError": false }
-      Error(Invalid(why)) => wrong(why)
-      Error(Missing(why)) => wrong(why)
-      Error(Crashed)      => wrong("the machine has crashed")
+      Error(Invalid(why)) => toolError(why)
+      Error(Missing(why)) => toolError(why)
+      Error(Crashed)      => toolError("the machine has crashed")
     end
   end
 
-  foul answered(machines: Server<Machines>, id: Value, method: String, params: Fields) -> String do
-    let version = textAt(inside(params, "_meta"), "io.modelcontextprotocol/protocolVersion")
+  foul answerRequest(machines: Server<Machines>, id: Value, method: String, params: Fields) -> String do
+    let version = textAt(objectField(params, "_meta"), "io.modelcontextprotocol/protocolVersion")
     if let Just(wanted) = version.filter { |it| !MODERN.contains?(it) }
       return otherVersion(id, wanted)
     end
@@ -385,21 +385,21 @@ private do
     match method do
       "initialize"      => do
         result(id, {
-          "protocolVersion": agreed(textAt(params, "protocolVersion")),
+          "protocolVersion": agreeVersion(textAt(params, "protocolVersion")),
           "capabilities": abilities, "serverInfo": IDENTITY, "instructions": ABOUT
         })
       end
       "server/discover" => do
-        lasting(id, {
+        cacheableResult(id, {
           "supportedVersions": MODERN, "capabilities": abilities, "instructions": ABOUT
         })
       end
       "ping"            => result(id, {})
-      "tools/list"      => lasting(id, { "tools": TOOLS.map(~schema) })
+      "tools/list"      => cacheableResult(id, { "tools": TOOLS.map(~schema) })
       "tools/call"      => do
         let name = textAt(params, "name")
         match TOOLS.find { |tool| name == Just(tool.name) } do
-          Just(tool) => result(id, called(machines, tool, inside(params, "arguments")))
+          Just(tool) => result(id, callTool(machines, tool, objectField(params, "arguments")))
           None       => problem(id, BAD_PARAMETERS, "there is no such tool")
         end
       end
@@ -432,7 +432,7 @@ foul reply(machines: Server<Machines>, line: String) -> String? do
     Ok(Just(message))  => do
       match (message.get("id"), message.get("method")) do
         (Just(id), Just(method: String)) => do
-          Just(answered(machines, id, method, inside(message, "params")))
+          Just(answerRequest(machines, id, method, objectField(message, "params")))
         end
         (None, Just(_))                  => None
         (id, _)                          => do
@@ -444,7 +444,7 @@ foul reply(machines: Server<Machines>, line: String) -> String? do
 end
 
 # Answers messages until standard input ends, for machines with the disk
-# images in the folder +images+.
+# images in the folder +listImages+.
 foul talk(images: String) -> Void do
   logToStandardError
   let machines = Process.spawn(Machines { images: images })

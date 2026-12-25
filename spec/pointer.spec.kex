@@ -3,7 +3,7 @@ using KV86.Pointer
 let at(x: Integer, y: Integer) -> Point = Point { x, y }
 
 # Clicked at the middle, which is where it was then sent.
-let start -> Pointer = pointerSent(at(400, 300), at(400, 300))
+let start -> Pointer = sentPointer(at(400, 300), at(400, 300))
 
 describe("a captured pointer") do
   it("counts each movement once") do
@@ -15,9 +15,9 @@ describe("a captured pointer") do
 
   it("does not count the way back to the middle") do
     let (far, _, _) = start.follow(at(700, 300), 1, 1)
-    assert(far.astray?(300))
+    assert(far.farFromMiddle?(300))
     # One more event from before the move, then the first one after it.
-    let (late, a, _) = far.sentBack.follow(at(705, 300), 1, 1)
+    let (late, a, _) = far.recentred.follow(at(705, 300), 1, 1)
     let (_, b, _) = late.follow(at(402, 300), 1, 1)
     assert(a == 5)
     assert(b == 2)
@@ -26,14 +26,14 @@ describe("a captured pointer") do
   it("knows late events from before the way back") do
     let (far, _, _) = start.follow(at(700, 300), 1, 1)
     # wx tells of the way back at once, ahead of what is still in the queue.
-    let (home, a, _) = far.sentBack.follow(at(400, 300), 1, 1)
+    let (home, a, _) = far.recentred.follow(at(400, 300), 1, 1)
     let (late, b, _) = home.follow(at(712, 300), 1, 1)
     let (_, c, _) = late.follow(at(409, 300), 1, 1)
     assert((a, b, c) == (0, 12, 9))
   end
 
   it("counts from the middle after a click elsewhere") do
-    let (home, a, _) = pointerSent(at(50, 40), at(400, 300)).follow(at(403, 300), 1, 1)
+    let (home, a, _) = sentPointer(at(50, 40), at(400, 300)).follow(at(403, 300), 1, 1)
     let (_, b, _) = home.follow(at(398, 300), 1, 1)
     assert(a == 3)
     assert(b == -5)

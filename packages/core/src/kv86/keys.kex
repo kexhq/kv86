@@ -32,7 +32,7 @@ let lockOf(_)    = 0
 
 # Scan code in the high byte, character in the low, or 0 for a key that types
 # nothing.
-let typed(code: Integer, shifts: Integer, extended?: Bool) -> Integer do
+let biosKey(code: Integer, shifts: Integer, extended?: Bool) -> Integer do
   let shift? = KV86.Word.any?(shifts, 3)
   let control? = KV86.Word.any?(shifts, 4)
   let alt? = KV86.Word.any?(shifts, 8)
@@ -41,7 +41,7 @@ let typed(code: Integer, shifts: Integer, extended?: Bool) -> Integer do
   elif code == 0x57 || code == 0x58
     (code + 0x2E) * 256
   elif code >= 0x47 && code <= 0x53
-    pad(code, extended?, shift? != KV86.Word.any?(shifts, 0x20), control?)
+    padKey(code, extended?, shift? != KV86.Word.any?(shifts, 0x20), control?)
   elif code == 1
     0x011B
   elif code == 0x35 && extended?
@@ -67,7 +67,7 @@ private do
   end
 
   # The numeric pad, and the grey keys that share its codes.
-  let pad(code: Integer, extended?: Bool, digits?: Bool, control?: Bool) -> Integer do
+  let padKey(code: Integer, extended?: Bool, digits?: Bool, control?: Bool) -> Integer do
     let digit = "789-456+1230.".at(code - 0x47).or(' ')
     if code == 0x4A || code == 0x4E || (digits? && !extended?)
       code * 256 + digit.codepoint
@@ -117,7 +117,7 @@ private do
     end
   end
 
-  let position(keys: String, wanted: Char) -> Integer? do
+  let positionOf(keys: String, wanted: Char) -> Integer? do
     let coded = keys.chars.mapIndexed { |key, code| (key, code) }
     coded.find { |key, _| key == wanted }.map { |_, code| code }
   end
@@ -164,8 +164,8 @@ private do
       (false, pad.at(code - 324).or(0))
     elif code > 32 && code < 127
       let key = String.fromCodepoint(code).or("").lowerCase.first.or('?')
-      let found = position(plainText, key)
-      (false, (found.set? then found else position(shiftText, key)).or(0))
+      let found = positionOf(plainText, key)
+      (false, (found.set? then found else positionOf(shiftText, key)).or(0))
     else
       (false, 0)
     end
@@ -177,7 +177,7 @@ end
 let scansFor(text: String) -> [Integer] do
   text.chars.map do |character|
     let wanted = character == '\n' then '\r' else character
-    match (position(plainText, wanted), position(shiftText, wanted)) do
+    match (positionOf(plainText, wanted), positionOf(shiftText, wanted)) do
       (Just(code), _)    => [code, code + 0x80]
       (None, Just(code)) => [0x2A, code, code + 0x80, 0xAA]
       _                  => []
@@ -196,11 +196,11 @@ end
 # the name that is no key.
 let strokesFor(chord: String, hold: Integer, apart: Integer) -> [Stroke] or! String do
   let names = chord.split("+").map { |name| name.trim.lowerCase }
-  let unknown = names.find { |name| !codeCalled(name).set? }
+  let unknown = names.find { |name| !codeNamed(name).set? }
   if let Just(name) = unknown
     return Error(name)
   end
-  let codes = names.filterMap(~codeCalled)
+  let codes = names.filterMap(~codeNamed)
   let downs = codes.map { |code| scansOf(code, true) }.flatten
   let ups = codes.reverse.map { |code| scansOf(code, false) }.flatten
   let last = downs.count - 1
@@ -213,7 +213,7 @@ let strokesFor(chord: String, hold: Integer, apart: Integer) -> [Stroke] or! Str
 end
 
 # The number wxWidgets has for the key called +name+.
-let codeCalled(name: String) -> Integer? do
+let codeNamed(name: String) -> Integer? do
   return NAMED.get(name) if name.count != 1
   name.first.map(&.codepoint).filter { |code| code > 32 && code < 127 }
 end

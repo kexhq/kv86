@@ -28,7 +28,7 @@ private do
 end
 
 # A pointer at +place+ that has just been sent to +middle+.
-let pointerSent(place: Point, middle: Point) -> Pointer do
+let sentPointer(place: Point, middle: Point) -> Pointer do
   let before = distance(place, middle) < NEAR then None else Just(place)
   Pointer { middle: middle, last: middle, before: before, late: LATE }
 end
@@ -55,7 +55,7 @@ make Pointer do
 
   # Whether it is time to put the pointer back in the middle, +room+ away
   # from which is the edge.
-  let astray?(room: Integer) -> Bool = distance(@last, @middle) > room / 2
+  let farFromMiddle?(room: Integer) -> Bool = distance(@last, @middle) > room / 2
 
-  let sentBack -> This = New { last: @middle, before: Just(@last), late: LATE }
+  let recentred -> This = New { last: @middle, before: Just(@last), late: LATE }
 end

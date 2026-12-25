@@ -73,13 +73,13 @@ make Session do
   private do
     foul clock -> Integer = @machine.peek(Slot.CLOCK)
 
-    foul later(time: Duration) -> Integer = this.clock + time.wholeNanoseconds
+    foul clockAfter(time: Duration) -> Integer = this.clock + time.wholeNanoseconds
 
     # Whether the machine has to run: for itself, or for someone who waits.
-    let wanted? -> Bool = @resumed? || @waiting.any? { |waiter| waiter.goal != TurnedOff }
+    let shouldRun? -> Bool = @resumed? || @waiting.any? { |waiter| waiter.goal != TurnedOff }
 
     # Why +goal+ is settled, or +None+ while it is not.
-    foul settled(goal: Goal) -> Stop? do
+    foul checkGoal(goal: Goal) -> Stop? do
       let now = this.clock
       match goal do
         Clock(due)            => now >= due then Just(Reached) else None
@@ -96,7 +96,7 @@ make Session do
     end
 
     # Sends the machine the next scan code there is to type.
-    foul typed(now: Integer) -> This do
+    foul typeNext(now: Integer) -> This do
       match @strokes do
         [stroke | rest] => do
           @machine.sendScan(stroke.scan)
@@ -107,7 +107,7 @@ make Session do
     end
 
     # Answers everyone whose goal +why+ settles, and returns who still waits.
-    foul answered(why: Goal -> Stop?) -> [Waiter] do
+    foul replyToWaiters(why: Goal -> Stop?) -> [Waiter] do
       @waiting.filter do |waiter|
         let stop = why(waiter.goal)
         if let Just(reason) = stop
@@ -133,7 +133,7 @@ serving Session do
 
   # Runs for +time+ on the machine's own clock.
   foul slot pass(time: Duration) -> Reply<Stop> do
-    new.waiting = [Waiter { sender: sender, goal: Clock(this.later(time)) } | @waiting]
+    new.waiting = [Waiter { sender: sender, goal: Clock(this.clockAfter(time)) } | @waiting]
     self.start
     Deferred
   end
@@ -141,7 +141,7 @@ serving Session do
   # Runs until +wanted+ is on the screen of a text mode, for at most +time+ on
   # the machine's own clock.
   foul slot waitFor(wanted: String, time: Duration) -> Reply<Stop> do
-    new.waiting = [Waiter { sender: sender, goal: Shown(wanted, this.later(time)) } | @waiting]
+    new.waiting = [Waiter { sender: sender, goal: Shown(wanted, this.clockAfter(time)) } | @waiting]
     self.start
     Deferred
   end
@@ -175,7 +175,7 @@ serving Session do
 
   # Stops the machine where it is, and answers whoever waits for it to run.
   foul async slot pause do
-    new.waiting = this.answered { |goal| goal == TurnedOff then None else Just(Paused) }
+    new.waiting = this.replyToWaiters { |goal| goal == TurnedOff then None else Just(Paused) }
     new.resumed? = false
   end
 
@@ -187,8 +187,8 @@ serving Session do
 
   # Writes what is left to the images, and ends the session.
   foul slot close -> Reply<Void> do
-    this.answered { |_| Just(Off) }
-    Disk.settle
+    this.replyToWaiters { |_| Just(Off) }
+    Disk.flushDisks
     Conclude(())
   end
 
@@ -203,16 +203,16 @@ serving Session do
     end
 
     foul async slot turn do
-      if !this.wanted?
+      if !this.shouldRun?
         new.turning? = false
       elif @machine.run(@pace, SLICES) == Closed
-        new.waiting = this.answered { |_| Just(Off) }
+        new.waiting = this.replyToWaiters { |_| Just(Off) }
         new.resumed? = false
         new.turning? = false
       else
         let now = this.clock
-        new = now >= @keyDue then this.typed(now) else this
-        new.waiting = this.answered { |goal| this.settled(goal) }
+        new = now >= @keyDue then this.typeNext(now) else this
+        new.waiting = this.replyToWaiters { |goal| this.checkGoal(goal) }
         new.lookDue = now + LOOK_TIME if now >= @lookDue
         self.turn
       end

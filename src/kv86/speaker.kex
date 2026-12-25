@@ -21,7 +21,7 @@ private do
   let CLOSE  = 3000000000                      # of silence, before the player is let go
   let RETRY  = 1000000000                      # between starts of a player that ended
 
-  foul opened(program: Any) -> Any do
+  foul startPlayer(program: Any) -> Any do
     BEAM.erlang.open_port((:spawn_executable, program), [
       :binary,
       (:args, [
@@ -36,7 +36,7 @@ private do
 
   # Starts a player for a sound, also if the last one ended or was stopped,
   # and lets it go when it has been quiet.
-  foul attended(speaker: Speaker, now: Integer) -> Speaker do
+  foul updatePlayer(speaker: Speaker, now: Integer) -> Speaker do
     let m = speaker.machine
     let sound? = speaker.tone != 0 || m.peek(Slot.TONE_HEAD) != m.peek(Slot.TONE_TAIL)
     if open?(speaker)
@@ -47,30 +47,30 @@ private do
         speaker
       end
     elif sound? && now - speaker.opened >= RETRY
-      Speaker { ...speaker, port: opened(player), opened: now }
+      Speaker { ...speaker, port: startPlayer(player), opened: now }
     else
       speaker
     end
   end
 
   # Plays the notes up to +now+, one after the other.
-  foul played(speaker: Speaker, now: Integer) -> Speaker do
+  foul playNotes(speaker: Speaker, now: Integer) -> Speaker do
     let m = speaker.machine
     let head = m.peek(Slot.TONE_HEAD)
     let at = m.peek(Slot.TONES + head * 2)
     if head != m.peek(Slot.TONE_TAIL) && at <= now
-      let before = sounded(speaker, at)
+      let before = playTone(speaker, at)
       let tone = m.peek(Slot.TONES + head * 2 + 1)
       m.poke(Slot.TONE_HEAD, Bits.and(head + 1, 255))
       let quiet = tone == 0 && before.tone != 0 then at else before.quiet
-      played(Speaker { ...before, tone: tone, quiet: quiet }, now)
+      playNotes(Speaker { ...before, tone: tone, quiet: quiet }, now)
     else
-      sounded(speaker, now)
+      playTone(speaker, now)
     end
   end
 
   # The player can end at any moment, also between a look and a write.
-  foul hand(speaker: Speaker, sound: Binary) -> Void do
+  foul sendSound(speaker: Speaker, sound: Binary) -> Void do
     BEAM.erlang.port_command(speaker.port, sound)
     ()
   rescue |_error|
@@ -78,7 +78,7 @@ private do
   end
 
   # Sends what the present tone sounds like up to +now+.
-  foul sounded(speaker: Speaker, now: Integer) -> Speaker do
+  foul playTone(speaker: Speaker, now: Integer) -> Speaker do
     let passed = now - speaker.until
     if passed <= 0
       speaker
@@ -87,7 +87,7 @@ private do
     else
       let units = passed.min(1000000000) * RATE + speaker.spare
       let (sound, phase) = wave(speaker.tone, speaker.phase, units / 1000000000)
-      hand(speaker, sound)
+      sendSound(speaker, sound)
       Speaker { ...speaker, until: now, spare: units % 1000000000, phase: phase }
     end
   end
@@ -130,7 +130,7 @@ serving Speaker do
 
   foul async slot play do
     let now = @machine.peek(Slot.CLOCK) - LAG
-    new = played(attended(this, now), now)
+    new = playNotes(updatePlayer(this, now), now)
     self.after(PERIOD).play
   end
 end

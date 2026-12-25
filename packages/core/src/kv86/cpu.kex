@@ -20,11 +20,11 @@ type Outcome = Ran | Reset
 
 # A decoded block: some instructions, each with how many bytes of the block
 # come before it.
-record Decoded do
-  count   : Integer
-  ways    : [(Way, Integer)]
-  length  : Integer                            # in bytes
-  leaves? : Bool                               # the last instruction sets EIP
+record CodeBlock do
+  count      : Integer
+  executions : [(Execution, Integer)]
+  length     : Integer                         # in bytes
+  setsEip?   : Bool                            # the last instruction sets EIP
 end
 
 private do
@@ -48,7 +48,7 @@ make Machine do
 
   # Runs about +count+ instructions, fewer if one faults or the processor halts.
   foul execute(count: Integer) -> Outcome do
-    this.hold(this.blocks(count, this.registers))
+    this.storeRegisters(this.executeBlocks(count, this.registers))
     Ran
   rescue |error|
     this.recover(error)
@@ -56,7 +56,7 @@ make Machine do
 
   # Runs exactly one instruction, without keeping its decoding.
   foul step -> Outcome do
-    this.single
+    this.executeSingle
     Ran
   rescue |error|
     this.recover(error)
@@ -74,94 +74,94 @@ make Machine do
 
   private do
     # Runs blocks until about +left+ instructions are done.
-    foul blocks(left: Integer, r: Registers) -> Registers do
+    foul executeBlocks(left: Integer, r: Registers) -> Registers do
       if left <= 0
         r
       elif this.peek(Slot.ATTN) == 0
-        let block = this.block(r)
-        this.blocks(left - block.count, this.after(block, r))
+        let block = this.findBlock(r)
+        this.executeBlocks(left - block.count, this.executeBlock(block, r))
       else
-        this.hold(r)
-        this.attended(left)
+        this.storeRegisters(r)
+        this.handleAttention(left)
       end
     end
 
     # The way round when there is a reason to look first.
-    foul attended(left: Integer) -> Registers do
+    foul handleAttention(left: Integer) -> Registers do
       let why = this.peek(Slot.ATTN)
       if any?(why, 1) && any?(this.peek(Slot.SYSTEM), 0x200)
-        this.attend(4, false)
+        this.setAttention(4, false)
         let vector = this.acknowledge
         this.interrupt(vector, -1, false, this.peek(Slot.EIP)) if vector >= 0
-        this.blocks(left - 1, this.registers)
+        this.executeBlocks(left - 1, this.registers)
       elif any?(why, 2)
-        this.single
+        this.executeSingle
         this.poke(Slot.DEBUG + 6, Bits.or(this.peek(Slot.DEBUG + 6), 0x4000))
         this.interrupt(1, -1, false, this.peek(Slot.EIP))
-        this.blocks(left - 1, this.registers)
+        this.executeBlocks(left - 1, this.registers)
       elif any?(why, 4)
         this.registers
       else
         let r = this.registers
-        let block = this.block(r)
-        this.blocks(left - block.count, this.after(block, r))
+        let block = this.findBlock(r)
+        this.executeBlocks(left - block.count, this.executeBlock(block, r))
       end
     end
 
     # The registers after a block that starts with these.
-    foul after(block: Decoded, r: Registers) -> Registers do
-      this.raise(Slot.STEPS, block.count)
-      let last = this.perform(block.ways, r)
-      block.leaves? then last else last.going(last.eip + block.length)
+    foul executeBlock(block: CodeBlock, r: Registers) -> Registers do
+      this.increase(Slot.STEPS, block.count)
+      let last = this.executeInstructions(block.executions, r)
+      block.setsEip? then last else last.withEip(last.eip + block.length)
     end
 
-    perform :> [(Way, Integer)] -> Registers -> Registers
-    foul perform([(Quick(run), before) | rest], r) = this.perform(rest, this.quick(run, r, before))
-    foul perform([(Outside(run), before) | rest], r) do
-      this.hold(r.going(r.eip + before))
+    executeInstructions :> [(Execution, Integer)] -> Registers -> Registers
+    foul executeInstructions([(OnRegisters(run), before) | rest], r) = this.executeInstructions(rest, this.executeOnRegisters(run, r, before))
+    foul executeInstructions([(OnMachine(run), before) | rest], r) do
+      this.storeRegisters(r.withEip(r.eip + before))
       run(this)
-      this.perform(rest, this.registers.going(r.eip))
+      this.executeInstructions(rest, this.registers.withEip(r.eip))
     end
-    foul perform([(Away(run), before) | _], r) = this.away(run, r.going(r.eip + before))
-    foul perform([(Crossing(real, run), before) | _], r) do
-      let here = r.going(r.eip + before)
-      this.protected? then this.away(run, here) else this.quick(real, here, 0)
+    foul executeInstructions([(Transfer(run), before) | _], r) = this.transfer(run, r.withEip(r.eip + before))
+    foul executeInstructions([(ByMode(real, run), before) | _], r) do
+      let here = r.withEip(r.eip + before)
+      this.protected? then this.transfer(run, here) else this.executeOnRegisters(real, here, 0)
     end
-    foul perform([], r) = r
+    foul executeInstructions([], r) = r
 
-    foul away(run: Leaving, here: Registers) -> Registers do
-      this.hold(here)
+    foul transfer(run: MachineAction, here: Registers) -> Registers do
+      this.storeRegisters(here)
       run(this, here)
       this.registers
     end
 
     # An instruction that faults has changed nothing: the machine then holds
     # the registers from before it.
-    foul quick(run: Action, r: Registers, before: Integer) -> Registers do
+    foul executeOnRegisters(run: Action, r: Registers, before: Integer) -> Registers do
       run(this, r)
     rescue |error|
-      this.hold(r.going(r.eip + before))
+      this.storeRegisters(r.withEip(r.eip + before))
       BEAM.erlang.throw(error)
     end
 
     # The block at CS:EIP, decoded now if it is not kept.
-    foul block(r: Registers) -> Decoded do
+    foul findBlock(r: Registers) -> CodeBlock do
       let mode = this.peek(Slot.MODE)
       let exec = this.peek(Slot.EXEC)
       let limit = Bits.shiftRight(exec, 32)
       let at = low32(r.eip + exec)
       let page = this.peek(Bits.shiftRight(at, 12) + userOf(mode) + Slot.TLB_READ)
       if page == 0 || (r.eip >= limit && limit != 0x7FFFFFF)
-        this.hold(r)
+        this.storeRegisters(r)
         fault(13, 0) if r.eip >= limit && limit != 0x7FFFFFF
-        this.fetched(at, mode, limit - r.eip)
+        this.fetchBlock(at, mode, limit - r.eip)
       else
         let key = Bits.shiftLeft(Bits.shiftLeft(page, 2) + Bits.and(at, 4095), 3) + mode
         # Not a +KV86.Local+: this is done for every block.
         match BEAM.erlang.get(key) do
           :undefined => do
-            this.hold(r)
-            this.decoded(key, at, mode, limit - r.eip)
+            this.storeRegisters(r)
+            this.decodeBlock(key, at, mode, limit - r.eip)
           end
           kept       => kept
         end
@@ -169,18 +169,18 @@ make Machine do
     end
 
     # The same, from a page that the TLB does not know.
-    foul fetched(at: Integer, mode: Integer, room: Integer) -> Decoded do
+    foul fetchBlock(at: Integer, mode: Integer, room: Integer) -> CodeBlock do
       this.translate(this.user, at, 0)
       # Known to the TLB from here on, unless it is not plain memory.
       if this.peek(Bits.shiftRight(at, 12) + this.user + Slot.TLB_READ) != 0
-        this.block(this.registers)
+        this.findBlock(this.registers)
       else
-        this.gathered(at, mode, room, 0, 1)
+        this.decodeInstructions(at, mode, room, 0, 1)
       end
     end
 
-    foul decoded(key: Integer, at: Integer, mode: Integer, room: Integer) -> Decoded do
-      let block = this.gathered(at, mode, room, 0, LONGEST)
+    foul decodeBlock(key: Integer, at: Integer, mode: Integer, room: Integer) -> CodeBlock do
+      let block = this.decodeInstructions(at, mode, room, 0, LONGEST)
       let physical = Bits.shiftRight(key, 3) - Bits.shiftLeft(Slot.RAM, 2)
       # An instruction across two pages is decoded afresh each time.
       this.keepCode(key, physical, physical + block.length, block) if Bits.and(at, 4095) + block.length <= 4096
@@ -188,37 +188,37 @@ make Machine do
     end
 
     # Decodes up to +most+ instructions from +before+ bytes after +at+.
-    foul gathered(at: Integer, mode: Integer, room: Integer, before: Integer, most: Integer) -> Decoded do
+    foul decodeInstructions(at: Integer, mode: Integer, room: Integer, before: Integer, most: Integer) -> CodeBlock do
       let edge = 4096 - Bits.and(at, 4095)
       # Only a block's first instruction may turn out not to be all there.
       if most == 0 || (before > 0 && (before + 15 > edge || (before + 15 > room && room > 0)))
-        Decoded { count: 0, ways: [], length: before, leaves?: false }
+        CodeBlock { count: 0, executions: [], length: before, setsEip?: false }
       else
         let wide? = any?(mode, 1)
         let left = room < 0 then 15 else room - before
-        let step = instruction(Code {
+        let step = decodeInstruction(Code {
           m: this, user: this.user,
           start: low32(at + before), before: before, room: left,
           wide?: wide?, far?: wide?
         })
         let past = before + step.length
-        let rest = match step.kind do
-          Final    => Decoded { count: 0, ways: [], length: past, leaves?: true }
-          Stopping => Decoded { count: 0, ways: [], length: past, leaves?: false }
-          Plain    => this.gathered(at, mode, room, past, most - 1)
-          Masking  => this.gathered(at, mode, room, past, 1)
+        let rest = match step.continuation do
+          EndBlock         => CodeBlock { count: 0, executions: [], length: past, setsEip?: true }
+          EndBlockAndCheck => CodeBlock { count: 0, executions: [], length: past, setsEip?: false }
+          Next             => this.decodeInstructions(at, mode, room, past, most - 1)
+          HoldInterrupts   => this.decodeInstructions(at, mode, room, past, 1)
         end
-        Decoded { ...rest, count: rest.count + 1, ways: [(step.way, before) | rest.ways] }
+        CodeBlock { ...rest, count: rest.count + 1, executions: [(step.execution, before) | rest.executions] }
       end
     end
 
-    foul single -> Void do
+    foul executeSingle -> Void do
       let r = this.registers
       let exec = this.peek(Slot.EXEC)
       let limit = Bits.shiftRight(exec, 32)
       fault(13, 0) if r.eip >= limit && limit != 0x7FFFFFF
-      let block = this.gathered(low32(r.eip + exec), this.peek(Slot.MODE), limit - r.eip, 0, 1)
-      this.hold(this.after(block, r))
+      let block = this.decodeInstructions(low32(r.eip + exec), this.peek(Slot.MODE), limit - r.eip, 0, 1)
+      this.storeRegisters(this.executeBlock(block, r))
     end
 
     # ---------------------------------------------------------------------------
@@ -226,7 +226,7 @@ make Machine do
     # ---------------------------------------------------------------------------
     recover :> Any -> Outcome
     foul recover((:fault, vector, code)) do
-      this.restore
+      this.restoreState
       this.deliverFault(vector, code)
     end
     foul recover((:reset, _)) = Reset
@@ -248,7 +248,7 @@ make Machine do
     rescue |error|
       match error do
         (:fault, second, code2) => do
-          this.restore
+          this.restoreState
           if vector == 8
             IO.printError("triple fault: ${this.registersText}")
             Reset

@@ -23,7 +23,7 @@ make Local<V> do
   end
 
   # Forgets the value, and returns it.
-  foul taken -> V? = found(BEAM.erlang.erase(@key))
+  foul remove -> V? = found(BEAM.erlang.erase(@key))
 end
 
 private do

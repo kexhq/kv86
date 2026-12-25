@@ -72,7 +72,7 @@ private do
     showPointer(window, BLANK_CURSOR)
     BEAM.wxFrame.setTitle(window.frame, capturedTitle)
     BEAM.wxWindow.warpPointer(window.canvas, width / 2, height / 2)
-    pointerSent(place, Point { x: width / 2, y: height / 2 })
+    sentPointer(place, Point { x: width / 2, y: height / 2 })
   end
 
   # Takes the mouse back, and lets go of all that is down in the machine.
@@ -177,13 +177,13 @@ serving Window do
       None          => ()
       Just(pointer) => do
         let (width, height) = BEAM.wxWindow.getClientSize(@canvas)
-        let (_, _, shown, _) = fitted(width, height)
+        let (_, _, shown, _) = fitScreen(width, height)
         let wide = @machine.width.max(640)
         let (moved, across, down) = pointer.follow(place, wide, shown)
         @machine.sendMouse(across, down, @buttons) if across != 0 || down != 0
-        if moved.astray?(width.min(height) / 2)
+        if moved.farFromMiddle?(width.min(height) / 2)
           BEAM.wxWindow.warpPointer(@canvas, moved.middle.x, moved.middle.y)
-          new.pointer = Just(moved.sentBack)
+          new.pointer = Just(moved.recentred)
         else
           new.pointer = Just(moved)
         end

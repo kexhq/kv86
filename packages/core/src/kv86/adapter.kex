@@ -13,7 +13,7 @@ using KV86.Local
 using KV86.Slot
 using KV86.Registers, only: [virtual?, setReg]
 using KV86.Segments, only: [setReal]
-using KV86.Video, only: [closePages]
+using KV86.Video, only: [unmapPages]
 
 # What the ROM is asked to do. +Write+ has a port and a value, +Read+ a port,
 # +Fill+ a segment, a number of words and their value. +Copy+ has a segment and
@@ -58,7 +58,7 @@ make Machine do
     if this.virtual?
       PENDING.keep([...PENDING.value.or([]), ...writesFor(cell, value)])
     else
-      this.closePages
+      this.unmapPages
       this.poke(cell, value)
       this.poke(Slot.VGA_FLIP, 0) if cell == Slot.VGA_INDEX + 3
     end
@@ -71,30 +71,30 @@ make Machine do
       [] => this.poke(Slot.FLAGS, 1)
       [step | rest] => do
         PENDING.keep(rest)
-        this.poke(Slot.FLAGS, this.ready(step))
+        this.poke(Slot.FLAGS, this.prepareStep(step))
       end
     end
   end
 
   private do
-    ready :> Step -> Integer
-    foul ready(Write(port, value)) do
+    prepareStep :> Step -> Integer
+    foul prepareStep(Write(port, value)) do
       this.setReg(16, 2, port)
       this.setReg(8, 0, Bits.and(value, 0xFF))
       0
     end
-    foul ready(Read(port)) do
+    foul prepareStep(Read(port)) do
       this.setReg(16, 2, port)
       0x40
     end
-    foul ready(Fill(segment, words, value)) do
+    foul prepareStep(Fill(segment, words, value)) do
       this.setReal(0, segment)
       this.setReg(16, 7, 0)
       this.setReg(16, 1, words)
       this.setReg(16, 0, value)
       0x04
     end
-    foul ready(Copy(segment, from, place, bytes)) do
+    foul prepareStep(Copy(segment, from, place, bytes)) do
       this.setReal(3, segment)
       this.setReal(0, 0xA000)
       this.setReg(16, 6, from)
@@ -105,7 +105,7 @@ make Machine do
   end
 end
 
-foul waiting? -> Bool = !PENDING.value.or([]).empty?
+foul stepsWaiting? -> Bool = !PENDING.value.or([]).empty?
 
 # Leaves +steps+ to the ROM.
-foul leave(steps: [Step]) -> Void = PENDING.keep([...PENDING.value.or([]), ...steps])
+foul queueSteps(steps: [Step]) -> Void = PENDING.keep([...PENDING.value.or([]), ...steps])

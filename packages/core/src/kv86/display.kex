@@ -97,10 +97,10 @@ private do
     }
   end
 
-  known : Integer -> Mode?
-  let known(0..1) = Just(textMode(40))
-  let known(2..3) = Just(textMode(80))
-  let known(4..5) do
+  modeNumbered : Integer -> Mode?
+  let modeNumbered(0..1) = Just(textMode(40))
+  let modeNumbered(2..3) = Just(textMode(80))
+  let modeNumbered(4..5) do
     Just(Mode {
       text?: false, columns: 40, rows: 25, glyph: 8, page: 16384, misc: 0x63,
       sequencer: [0x03, 0x09, 0x03, 0x00, 0x02],
@@ -115,7 +115,7 @@ private do
       graphics: [0x00, 0x00, 0x00, 0x00, 0x00, 0x30, 0x0F, 0x0F, 0xFF]
     })
   end
-  let known(6) do
+  let modeNumbered(6) do
     Just(Mode {
       text?: false, columns: 80, rows: 25, glyph: 8, page: 16384, misc: 0x63,
       sequencer: [0x03, 0x01, 0x01, 0x00, 0x06],
@@ -130,35 +130,35 @@ private do
       graphics: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x0D, 0x00, 0xFF]
     })
   end
-  let known(0x0D) = Just(planarMode(
+  let modeNumbered(0x0D) = Just(planarMode(
     columns: 40, rows: 25, glyph: 8, page: 8192, misc: 0x63, colours: CGA_COLOURS,
     crtc: [
       0x2D, 0x27, 0x28, 0x90, 0x2B, 0x80, 0xBF, 0x1F, 0x00, 0xC0, 0x00, 0x00, 0x00,
       0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x14, 0x00, 0x96, 0xB9, 0xE3, 0xFF
     ]
   ))
-  let known(0x0E) = Just(planarMode(
+  let modeNumbered(0x0E) = Just(planarMode(
     columns: 80, rows: 25, glyph: 8, page: 16384, misc: 0x63, colours: CGA_COLOURS,
     crtc: [
       0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0xC0, 0x00, 0x00, 0x00,
       0x00, 0x00, 0x00, 0x9C, 0x8E, 0x8F, 0x28, 0x00, 0x96, 0xB9, 0xE3, 0xFF
     ]
   ))
-  let known(0x10) = Just(planarMode(
+  let modeNumbered(0x10) = Just(planarMode(
     columns: 80, rows: 25, glyph: 14, page: 32768, misc: 0xA3, colours: EGA_COLOURS,
     crtc: [
       0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0xBF, 0x1F, 0x00, 0x40, 0x00, 0x00, 0x00,
       0x00, 0x00, 0x00, 0x83, 0x85, 0x5D, 0x28, 0x0F, 0x63, 0xBA, 0xE3, 0xFF
     ]
   ))
-  let known(0x11..0x12) = Just(planarMode(
+  let modeNumbered(0x11..0x12) = Just(planarMode(
     columns: 80, rows: 30, glyph: 16, page: 40960, misc: 0xE3, colours: EGA_COLOURS,
     crtc: [
       0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0x0B, 0x3E, 0x00, 0x40, 0x00, 0x00, 0x00,
       0x00, 0x00, 0x00, 0xEA, 0x8C, 0xDF, 0x28, 0x00, 0xE7, 0x04, 0xE3, 0xFF
     ]
   ))
-  let known(0x13) do
+  let modeNumbered(0x13) do
     Just(Mode {
       text?: false, columns: 40, rows: 25, glyph: 8, page: 64000, misc: 0x63,
       sequencer: [0x03, 0x01, 0x0F, 0x00, 0x0E],
@@ -174,7 +174,7 @@ private do
     })
   end
   # 800 by 600, as the first Super VGA cards numbered it.
-  let known(0x6A) = Just(planarMode(
+  let modeNumbered(0x6A) = Just(planarMode(
     columns: 100, rows: 37, glyph: 16, page: 60000, misc: 0xE3, colours: EGA_COLOURS,
     crtc: [
       0x7F, 0x63, 0x63, 0x83, 0x6B, 0x1B, 0x72, 0xF0, 0x00, 0x60, 0x00, 0x00, 0x00,
@@ -182,21 +182,21 @@ private do
     ]
   ))
   # The Tseng's own, with 256 colours.
-  let known(0x2E) = Just(richMode(
+  let modeNumbered(0x2E) = Just(richMode(
     columns: 80, rows: 30, misc: 0xE3,
     crtc: [
       0x5F, 0x4F, 0x50, 0x82, 0x54, 0x80, 0x0B, 0x3E, 0x00, 0x40, 0x00, 0x00, 0x00,
       0x00, 0x00, 0x00, 0xEA, 0x8C, 0xDF, 0x50, 0x00, 0xE7, 0x04, 0xE3, 0xFF
     ]
   ))
-  let known(0x30) = Just(richMode(
+  let modeNumbered(0x30) = Just(richMode(
     columns: 100, rows: 37, misc: 0xE3,
     crtc: [
       0x7F, 0x63, 0x63, 0x83, 0x6B, 0x1B, 0x72, 0xF0, 0x00, 0x60, 0x00, 0x00, 0x00,
       0x00, 0x00, 0x00, 0x59, 0x8D, 0x57, 0x64, 0x00, 0x57, 0x73, 0xE3, 0xFF
     ]
   ))
-  let known(_) = None
+  let modeNumbered(_) = None
 
   # The modes VESA has a number for too.
   let VESA_MODES -> [VesaMode] = [
@@ -206,8 +206,8 @@ private do
   ]
 
   # The modes with 256 colours, and those of them larger than a VGA's.
-  let many?(number: Integer) -> Bool = number == 0x13 || larger?(number)
-  let larger?(number: Integer) -> Bool = number == 0x2E || number == 0x30
+  let manyColours?(number: Integer) -> Bool = number == 0x13 || largeMode?(number)
+  let largeMode?(number: Integer) -> Bool = number == 0x2E || number == 0x30
 
   # ---------------------------------------------------------------------------
   # Colours
@@ -222,7 +222,7 @@ private do
   let grey(level: Integer) -> Integer = level * 0x10101
 
   # The 24 hues of a ramp between +low+ and +high+, from blue round to blue.
-  let hues(low: Integer, high: Integer) -> [Integer] do
+  let hueRamp(low: Integer, high: Integer) -> [Integer] do
     let rising = [0, 1, 2, 3].map { |i| low + (high - low) * i / 4 }
     let falling = [0, 1, 2, 3].map { |i| high - (high - low) * i / 4 }
     let mix = { |r, g, b| Bits.or(Bits.shiftLeft(r, 16), Bits.or(Bits.shiftLeft(g, 8), b)) }
@@ -240,7 +240,7 @@ private do
     let sixteen = [0, 1, 2, 3, 4, 5, 20, 7, 56, 57, 58, 59, 60, 61, 62, 63].map { |i| egaColour(i) }
     let greys = [0, 5, 8, 11, 14, 17, 20, 24, 28, 32, 36, 40, 45, 50, 56, 63].map { |level| grey(level) }
     let ramps = [(0, 63), (31, 63), (45, 63), (0, 28), (14, 28), (20, 28), (0, 16), (8, 16), (11, 16)]
-    [...sixteen, ...greys, ...ramps.map { |(low, high)| hues(low, high) }.flatten]
+    [...sixteen, ...greys, ...ramps.map { |(low, high)| hueRamp(low, high) }.flatten]
   end
 end
 
@@ -252,7 +252,7 @@ make Machine do
   # Switches to mode +number+; bit 7 keeps what is in video memory.
   foul setMode(number: Integer) -> Void do
     let plain = Bits.and(number, 0x7F)
-    if let Just(mode) = known(plain)
+    if let Just(mode) = modeNumbered(plain)
       this.fillRegisters(Slot.VGA_SEQ, mode.sequencer)
       # Takes the lock off registers 0-7, which the mode puts back.
       this.program(Slot.VGA_CRTC + 17, 0x0E)
@@ -263,19 +263,19 @@ make Machine do
       this.program(Slot.VGA_INDEX + 3, 0x20)
       this.program(Slot.VGA_BANK, 0)
       this.program(Slot.VGA_MORE + 3, 0)
-      let colours = many?(plain) then vgaColours else (0..63).map { |i| egaColour(i) }
+      let colours = manyColours?(plain) then vgaColours else (0..63).map { |i| egaColour(i) }
       this.fillRegisters(Slot.VGA_DAC, colours)
-      this.clear(mode, larger?(plain)) if !any?(number, 0x80)
+      this.clear(mode, largeMode?(plain)) if !any?(number, 0x80)
       this.loadFont(16) if mode.text?
-      this.remember(plain, mode)
+      this.storeMode(plain, mode)
       this.placeCursor(0, 0, 0)
     end
   end
 
   # Reads the BIOS data area, at 0040:+at+.
-  foul data(width: Integer, at: Integer) -> Integer = this.rd(this.user, width, 0x400 + at)
+  foul biosData(width: Integer, at: Integer) -> Integer = this.rd(this.user, width, 0x400 + at)
 
-  foul setData(width: Integer, at: Integer, value: Integer) -> Void do
+  foul setBiosData(width: Integer, at: Integer, value: Integer) -> Void do
     this.wr(this.user, width, 0x400 + at, value)
   end
 
@@ -291,11 +291,11 @@ make Machine do
         this.copyGlyphs(0xF000, 0xA800, 128, 128, 8)
       end
     else
-      this.pokeFont(height)
+      this.writeGlyphs(height)
     end
   end
 
-  foul pokeFont(height: Integer) -> Void do
+  foul writeGlyphs(height: Integer) -> Void do
     GLYPHS.eachIndexed do |row, i|
       let glyph = i / 8 * 32
       if height == 16
@@ -310,20 +310,20 @@ make Machine do
   # Writes a character as a terminal does: moving the cursor, obeying carriage
   # return, line feed, backspace and bell, and scrolling at the bottom.
   foul teletype(character: Integer, colour: Integer) -> Void do
-    let page = this.data(8, 0x62)
+    let page = this.biosData(8, 0x62)
     let (row, column) = this.cursor(page)
-    let columns = this.data(16, 0x4A)
+    let columns = this.biosData(16, 0x4A)
     let (down, across) = match character do
       7  => (row, column)
       8  => (row, (column - 1).max(0))
       10 => (row + 1, column)
       13 => (row, 0)
       _  => do
-        this.put(page, row, column, character, colour)
+        this.putCharacter(page, row, column, character, colour)
         column + 1 >= columns then (row + 1, 0) else (row, column + 1)
       end
     end
-    let bottom = this.data(8, 0x84)
+    let bottom = this.biosData(8, 0x84)
     if down > bottom
       let blank = this.textMode? then this.rd8(this.user, this.cellAt(page, bottom, 0) + 1) else 0
       this.scroll(1, blank, 0, 0, bottom, columns - 1)
@@ -348,9 +348,9 @@ make Machine do
     match ah do
       0x00 => this.setMode(al)
       0x01 => do
-        this.setData(16, 0x60, cx)
+        this.setBiosData(16, 0x60, cx)
         # Programs ask for a cursor in the 8 lines of a CGA's characters.
-        let tall? = this.data(8, 0x85) > 8 && Bits.and(cx, 0x1F) < 8 && !any?(cx, 0x2000)
+        let tall? = this.biosData(8, 0x85) > 8 && Bits.and(cx, 0x1F) < 8 && !any?(cx, 0x2000)
         let first = Bits.and(Bits.shiftRight(cx, 8), 0x3F)
         let last = Bits.and(cx, 0x1F)
         this.program(Slot.VGA_CRTC + 10, tall? then first * 2 else first)
@@ -358,8 +358,8 @@ make Machine do
       end
       0x02 => this.placeCursor(bh, dh, dl)
       0x03 => do
-        this.setReg(16, 1, this.data(16, 0x60))
-        this.setReg(16, 2, this.data(16, 0x50 + Bits.and(bh, 7) * 2))
+        this.setReg(16, 1, this.biosData(16, 0x60))
+        this.setReg(16, 2, this.biosData(16, 0x50 + Bits.and(bh, 7) * 2))
       end
       0x05 => this.showPage(al)
       0x06, 0x07 => do
@@ -372,20 +372,20 @@ make Machine do
       end
       0x09, 0x0A => do
         let (row, column) = this.cursor(bh)
-        let columns = this.data(16, 0x4A)
+        let columns = this.biosData(16, 0x4A)
         let colour = ah == 9 || !this.textMode? then bl else -1
         cx.min(columns * 25).times do |i|
-          this.put(bh, row + (column + i) / columns, (column + i) % columns, al, colour)
+          this.putCharacter(bh, row + (column + i) / columns, (column + i) % columns, al, colour)
         end
       end
       0x0B => this.program(Slot.VGA_ATTR, Bits.and(bl, 15)) if bh == 0
-      0x0C => this.plot(cx, this.reg(16, 2), al)
-      0x0D => this.setReg(8, 0, this.plotted(cx, this.reg(16, 2)))
+      0x0C => this.writePixel(cx, this.reg(16, 2), al)
+      0x0D => this.setReg(8, 0, this.readPixel(cx, this.reg(16, 2)))
       0x0E => this.teletype(al, this.textMode? then -1 else bl)
       0x0F => do
-        this.setReg(8, 0, this.data(8, 0x49))
-        this.setReg(8, 4, this.data(16, 0x4A))
-        this.setReg(8, 7, this.data(8, 0x62))
+        this.setReg(8, 0, this.biosData(8, 0x49))
+        this.setReg(8, 4, this.biosData(16, 0x4A))
+        this.setReg(8, 7, this.biosData(8, 0x62))
       end
       0x10 => this.palette(al, bh, bl, cx)
       0x11 => this.fonts(al, bh, bl, cx)
@@ -420,32 +420,32 @@ make Machine do
       let blank = mode.text? then 0x0720 else 0
       if this.virtual? && larger?
         let fills = (0..7).map { |bank| [Write(0x3CD, bank), Fill(0xA000, 0x8000, blank)] }
-        leave([...fills.flatten, Write(0x3CD, 0)])
+        queueSteps([...fills.flatten, Write(0x3CD, 0)])
       elif this.virtual?
         match Bits.and(Bits.shiftRight(mode.graphics.at(6).or(0), 2), 3) do
-          3 => leave([Fill(0xB800, 0x4000, blank)])
-          2 => leave([Fill(0xB000, 0x4000, blank)])
-          _ => leave([Fill(0xA000, 0x8000, blank)])
+          3 => queueSteps([Fill(0xB800, 0x4000, blank)])
+          2 => queueSteps([Fill(0xB000, 0x4000, blank)])
+          _ => queueSteps([Fill(0xA000, 0x8000, blank)])
         end
       else
         (0..(larger? then 0x3FFFF else 0xFFFF)).each { |place| this.poke(Slot.VRAM + place, blank) }
       end
     end
 
-    foul remember(number: Integer, mode: Mode) -> Void do
-      this.setData(8, 0x49, number)
-      this.setData(16, 0x4A, mode.columns)
-      this.setData(16, 0x4C, mode.page)
-      this.setData(16, 0x4E, 0)
-      [0, 1, 2, 3, 4, 5, 6, 7].each { |page| this.setData(16, 0x50 + page * 2, 0) }
-      this.setData(16, 0x60, 0x0D0E)
-      this.setData(8, 0x62, 0)
-      this.setData(16, 0x63, 0x3D4)
-      this.setData(8, 0x84, mode.rows - 1)
-      this.setData(16, 0x85, mode.glyph)
-      this.setData(8, 0x87, 0x60)
-      this.setData(8, 0x88, 0xF9)
-      this.setData(8, 0x89, 0x51)
+    foul storeMode(number: Integer, mode: Mode) -> Void do
+      this.setBiosData(8, 0x49, number)
+      this.setBiosData(16, 0x4A, mode.columns)
+      this.setBiosData(16, 0x4C, mode.page)
+      this.setBiosData(16, 0x4E, 0)
+      [0, 1, 2, 3, 4, 5, 6, 7].each { |page| this.setBiosData(16, 0x50 + page * 2, 0) }
+      this.setBiosData(16, 0x60, 0x0D0E)
+      this.setBiosData(8, 0x62, 0)
+      this.setBiosData(16, 0x63, 0x3D4)
+      this.setBiosData(8, 0x84, mode.rows - 1)
+      this.setBiosData(16, 0x85, mode.glyph)
+      this.setBiosData(8, 0x87, 0x60)
+      this.setBiosData(8, 0x88, 0xF9)
+      this.setBiosData(8, 0x89, 0x51)
     end
 
     foul setGlyphRow(place: Integer, row: Integer) -> Void do
@@ -459,7 +459,7 @@ make Machine do
       this.program(Slot.VGA_SEQ + 4, 6)
       this.program(Slot.VGA_GC + 5, 0)
       this.program(Slot.VGA_GC + 6, 4)
-      leave((0..count - 1).map { |i| Copy(segment, from + i * height, (first + i) * 32, height) })
+      queueSteps((0..count - 1).map { |i| Copy(segment, from + i * height, (first + i) * 32, height) })
       this.program(Slot.VGA_SEQ + 2, 3)
       this.program(Slot.VGA_SEQ + 4, 2)
       this.program(Slot.VGA_GC + 5, 0x10)
@@ -479,50 +479,50 @@ make Machine do
     # ---------------------------------------------------------------------------
 
     foul placeCursor(page: Integer, row: Integer, column: Integer) -> Void do
-      this.setData(16, 0x50 + Bits.and(page, 7) * 2, Bits.or(Bits.shiftLeft(row, 8), column))
-      if page == this.data(8, 0x62)
-        let at = this.data(16, 0x4E) / 2 + row * this.data(16, 0x4A) + column
+      this.setBiosData(16, 0x50 + Bits.and(page, 7) * 2, Bits.or(Bits.shiftLeft(row, 8), column))
+      if page == this.biosData(8, 0x62)
+        let at = this.biosData(16, 0x4E) / 2 + row * this.biosData(16, 0x4A) + column
         this.program(Slot.VGA_CRTC + 14, Bits.and(Bits.shiftRight(at, 8), 0xFF))
         this.program(Slot.VGA_CRTC + 15, Bits.and(at, 0xFF))
       end
     end
 
     foul cursor(page: Integer) -> (Integer, Integer) do
-      let at = this.data(16, 0x50 + Bits.and(page, 7) * 2)
+      let at = this.biosData(16, 0x50 + Bits.and(page, 7) * 2)
       (Bits.shiftRight(at, 8), Bits.and(at, 0xFF))
     end
 
-    foul textMode? -> Bool = this.data(8, 0x49) < 4 || this.data(8, 0x49) == 7
+    foul textMode? -> Bool = this.biosData(8, 0x49) < 4 || this.biosData(8, 0x49) == 7
 
     foul cellAt(page: Integer, row: Integer, column: Integer) -> Integer do
-      0xB8000 + page * this.data(16, 0x4C) + (row * this.data(16, 0x4A) + column) * 2
+      0xB8000 + page * this.biosData(16, 0x4C) + (row * this.biosData(16, 0x4A) + column) * 2
     end
 
     # Writes a character; +colour+ -1 keeps the attribute that is there.
-    foul put(page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer) -> Void do
+    foul putCharacter(page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer) -> Void do
       if this.textMode?
         let at = this.cellAt(page, row, column)
         this.wr(this.user, 8, at, character)
         this.wr(this.user, 8, at + 1, colour) if colour >= 0
       else
-        this.draw(page, row, column, character, colour < 0 then 7 else colour)
+        this.drawGlyph(page, row, column, character, colour < 0 then 7 else colour)
       end
     end
 
     # Draws a character in a graphics mode.
-    foul draw(page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer) -> Void do
-      let height = this.data(8, 0x85)
+    foul drawGlyph(page: Integer, row: Integer, column: Integer, character: Integer, colour: Integer) -> Void do
+      let height = this.biosData(8, 0x85)
       let glyph = GLYPHS.drop(character * 8).take(8)
-      let number = this.data(8, 0x49)
+      let number = this.biosData(8, 0x49)
       height.times do |line|
         let bits = glyph.at(height == 8 then line else line * 8 / height).or(0)
-        if many?(number)
+        if manyColours?(number)
           (0..7).each do |x|
             this.setPixel(column * 8 + x, row * height + line, bit(bits, 7 - x) == 1 then colour else 0)
           end
         elif number >= 0x0D
-          let start = Slot.VRAM + page * this.data(16, 0x4C)
-          let cell = start + (row * height + line) * this.data(16, 0x4A) + column
+          let start = Slot.VRAM + page * this.biosData(16, 0x4C)
+          let cell = start + (row * height + line) * this.biosData(16, 0x4A) + column
           let shape = bits * 0x01010101
           let ink = Bits.and(shape, planesOf(Bits.and(colour, 15)))
           this.poke(cell, any?(colour, 0x80) then Bits.xor(this.peek(cell), ink) else ink)
@@ -532,11 +532,11 @@ make Machine do
 
     # Moves lines of a window up, or down for a negative count; 0 clears it.
     foul scroll(lines: Integer, colour: Integer, top: Integer, left: Integer, bottom: Integer, right: Integer) -> Void do
-      let last = bottom.min(this.data(8, 0x84))
-      let edge = right.min(this.data(16, 0x4A) - 1)
+      let last = bottom.min(this.biosData(8, 0x84))
+      let edge = right.min(this.biosData(16, 0x4A) - 1)
       let height = last - top + 1
       let count = lines == 0 || lines.abs > height then height else lines.abs
-      let page = this.data(8, 0x62)
+      let page = this.biosData(8, 0x62)
       if this.textMode?
         let u = this.user
         height.times do |i|
@@ -551,9 +551,9 @@ make Machine do
             this.wr(u, 16, this.cellAt(page, row, column), value)
           end
         end
-      elif this.data(8, 0x49) >= 0x0D && !many?(this.data(8, 0x49))
-        let tall = this.data(8, 0x85)
-        let across = this.data(16, 0x4A)
+      elif this.biosData(8, 0x49) >= 0x0D && !manyColours?(this.biosData(8, 0x49))
+        let tall = this.biosData(8, 0x85)
+        let across = this.biosData(16, 0x4A)
         (height * tall).times do |i|
           let line = lines < 0 then (last + 1) * tall - 1 - i else top * tall + i
           let from = lines < 0 then line - count * tall else line + count * tall
@@ -576,7 +576,7 @@ make Machine do
       match service do
         0 => do
           this.describeAdapter(buffer)
-          this.vesaAnswer(true)
+          this.setVesaResult(true)
         end
         1 => do
           let wanted = Bits.and(this.reg(16, 1), 0x3FFF)
@@ -584,19 +584,19 @@ make Machine do
           if let Just(found) = mode
             this.describeVesaMode(buffer, found)
           end
-          this.vesaAnswer(mode.set?)
+          this.setVesaResult(mode.set?)
         end
         2 => do
           let wanted = Bits.and(bx, 0x3FFF)
           let number = VESA_MODES.find { |mode| mode.number == wanted }.map(&.own).or(wanted)
-          let known? = number < 0x80 && known(number).set?
+          let known? = number < 0x80 && modeNumbered(number).set?
           this.setMode(number + bit(bx, 15) * 0x80) if known?
-          this.vesaAnswer(known?)
+          this.setVesaResult(known?)
         end
         3 => do
-          let number = this.data(8, 0x49)
+          let number = this.biosData(8, 0x49)
           this.setReg(16, 3, VESA_MODES.find { |mode| mode.own == number }.map(&.number).or(number))
-          this.vesaAnswer(true)
+          this.setVesaResult(true)
         end
         5 => do
           # Which 64K the window shows.
@@ -607,13 +607,13 @@ make Machine do
           elif bank < 16
             this.program(Slot.VGA_BANK, bank * 0x11)
           end
-          this.vesaAnswer(asked? || bank < 16)
+          this.setVesaResult(asked? || bank < 16)
         end
         _ => ()
       end
     end
 
-    foul vesaAnswer(done?: Bool) -> Void = this.setReg(16, 0, done? then 0x004F else 0x014F)
+    foul setVesaResult(done?: Bool) -> Void = this.setReg(16, 0, done? then 0x004F else 0x014F)
 
     foul writeWords(at: Integer, words: [Integer]) -> Void do
       let u = this.user
@@ -640,9 +640,9 @@ make Machine do
     end
 
     foul showPage(page: Integer) -> Void do
-      let start = page * this.data(16, 0x4C)
-      this.setData(8, 0x62, page)
-      this.setData(16, 0x4E, start)
+      let start = page * this.biosData(16, 0x4C)
+      this.setBiosData(8, 0x62, page)
+      this.setBiosData(16, 0x4E, start)
       let at = this.textMode? then start / 2 else start
       this.program(Slot.VGA_CRTC + 12, Bits.and(Bits.shiftRight(at, 8), 0xFF))
       this.program(Slot.VGA_CRTC + 13, Bits.and(at, 0xFF))
@@ -652,8 +652,8 @@ make Machine do
 
     # A pixel in a mode with 256 colours.
     foul setPixel(x: Integer, y: Integer, colour: Integer) -> Void do
-      if larger?(this.data(8, 0x49))
-        let at = y * this.data(16, 0x4A) * 8 + x
+      if largeMode?(this.biosData(8, 0x49))
+        let at = y * this.biosData(16, 0x4A) * 8 + x
         let cell = Slot.VRAM + at / 4
         let shift = at % 4 * 8
         let others = Bits.and(this.peek(cell), Bits.xor(0xFFFFFFFF, Bits.shiftLeft(0xFF, shift)))
@@ -663,11 +663,11 @@ make Machine do
       end
     end
 
-    foul plot(x: Integer, y: Integer, colour: Integer) -> Void do
-      if many?(this.data(8, 0x49))
+    foul writePixel(x: Integer, y: Integer, colour: Integer) -> Void do
+      if manyColours?(this.biosData(8, 0x49))
         this.setPixel(x, y, colour)
       else
-        let cell = Slot.VRAM + y * this.data(16, 0x4A) + x / 8
+        let cell = Slot.VRAM + y * this.biosData(16, 0x4A) + x / 8
         let mask = Bits.shiftRight(0x80, Bits.and(x, 7)) * 0x01010101
         let ink = Bits.and(planesOf(Bits.and(colour, 15)), mask)
         let old = this.peek(cell)
@@ -676,14 +676,14 @@ make Machine do
       end
     end
 
-    foul plotted(x: Integer, y: Integer) -> Integer do
-      if this.data(8, 0x49) == 0x13
+    foul readPixel(x: Integer, y: Integer) -> Integer do
+      if this.biosData(8, 0x49) == 0x13
         this.readVideo(0xA0000 + y * 320 + x)
-      elif larger?(this.data(8, 0x49))
-        let at = y * this.data(16, 0x4A) * 8 + x
+      elif largeMode?(this.biosData(8, 0x49))
+        let at = y * this.biosData(16, 0x4A) * 8 + x
         Bits.and(Bits.shiftRight(this.peek(Slot.VRAM + at / 4), at % 4 * 8), 0xFF)
       else
-        let planes = this.peek(Slot.VRAM + y * this.data(16, 0x4A) + x / 8)
+        let planes = this.peek(Slot.VRAM + y * this.biosData(16, 0x4A) + x / 8)
         let from = 7 - Bits.and(x, 7)
         [
           0, 1, 2, 3
@@ -769,8 +769,8 @@ make Machine do
         _ => do
           if al == 0x30
             # Where the ROM keeps its glyphs: see KV86.Bios.
-            this.setReg(16, 1, this.data(8, 0x85))
-            this.setReg(8, 2, this.data(8, 0x84))
+            this.setReg(16, 1, this.biosData(8, 0x85))
+            this.setReg(8, 2, this.biosData(8, 0x84))
             this.setReal(0, 0xF000)
             this.setReg(16, 5, bh == 3 then 0xFA6E else (bh == 4 then 0xA800 else 0xB000))
           end
@@ -782,15 +782,15 @@ make Machine do
     foul setRows(height: Integer) -> Void do
       let cell = Slot.VGA_CRTC + 9
       this.program(cell, Bits.or(Bits.and(this.peek(cell), 0xE0), height - 1))
-      this.setData(8, 0x84, 400 / height - 1)
-      this.setData(16, 0x85, height)
-      this.setData(16, 0x4C, this.data(16, 0x4A) * (400 / height) * 2 + 256)
+      this.setBiosData(8, 0x84, 400 / height - 1)
+      this.setBiosData(16, 0x85, height)
+      this.setBiosData(16, 0x4C, this.biosData(16, 0x4A) * (400 / height) * 2 + 256)
       this.program(Slot.VGA_CRTC + 10, height - 2)
       this.program(Slot.VGA_CRTC + 11, height - 1)
     end
 
     foul writeString(al: Integer, bl: Integer, count: Integer, row: Integer, column: Integer) -> Void do
-      let page = this.data(8, 0x62)
+      let page = this.biosData(8, 0x62)
       let (oldRow, oldColumn) = this.cursor(page)
       let from = low32(this.peek(Slot.BASE) + this.reg(16, 5))
       let u = this.user
@@ -810,9 +810,9 @@ make Machine do
       let at = low32(this.peek(Slot.BASE) + this.reg(16, 7))
       (0..15).each { |i| this.wr(u, 32, at + i * 4, 0) }
       this.wr(u, 32, at, 0xF000B800)
-      (0..29).each { |i| this.wr(u, 8, at + 4 + i, this.data(8, 0x49 + i)) }
-      this.wr(u, 8, at + 0x22, this.data(8, 0x84) + 1)
-      this.wr(u, 16, at + 0x23, this.data(16, 0x85))
+      (0..29).each { |i| this.wr(u, 8, at + 4 + i, this.biosData(8, 0x49 + i)) }
+      this.wr(u, 8, at + 0x22, this.biosData(8, 0x84) + 1)
+      this.wr(u, 16, at + 0x23, this.biosData(16, 0x85))
       this.wr(u, 8, at + 0x25, 8)
       this.wr(u, 16, at + 0x27, 16)
       this.wr(u, 8, at + 0x29, 8)

@@ -14,115 +14,115 @@ using X86
 using KV86.Instructions
 
 # Decodes the instruction at the start of +code+.
-foul instruction(code: Code) -> Step = prefixed(code, 0)
+foul decodeInstruction(code: Code) -> Step = decodePrefixes(code, 0)
 
 private do
-  foul prefixed(code: Code, at: Integer) -> Step do
+  foul decodePrefixes(code: Code, at: Integer) -> Step do
     let opcode = byte(code, at)
     match opcode do
-      0x26 => prefixed(Code { ...code, segment: 0 }, at + 1)
-      0x2E => prefixed(Code { ...code, segment: 1 }, at + 1)
-      0x36 => prefixed(Code { ...code, segment: 2 }, at + 1)
-      0x3E => prefixed(Code { ...code, segment: 3 }, at + 1)
-      0x64 => prefixed(Code { ...code, segment: 4 }, at + 1)
-      0x65 => prefixed(Code { ...code, segment: 5 }, at + 1)
-      0x66 => prefixed(Code { ...code, wide?: any?(code.m.peek(Slot.MODE), 1) == false }, at + 1)
-      0x67 => prefixed(Code { ...code, far?: any?(code.m.peek(Slot.MODE), 1) == false }, at + 1)
-      0xF0 => prefixed(Code { ...code, locked?: true }, at + 1)
-      0xF2 => prefixed(Code { ...code, repeat: opcode }, at + 1)
-      0xF3 => prefixed(Code { ...code, repeat: opcode }, at + 1)
+      0x26 => decodePrefixes(Code { ...code, segment: 0 }, at + 1)
+      0x2E => decodePrefixes(Code { ...code, segment: 1 }, at + 1)
+      0x36 => decodePrefixes(Code { ...code, segment: 2 }, at + 1)
+      0x3E => decodePrefixes(Code { ...code, segment: 3 }, at + 1)
+      0x64 => decodePrefixes(Code { ...code, segment: 4 }, at + 1)
+      0x65 => decodePrefixes(Code { ...code, segment: 5 }, at + 1)
+      0x66 => decodePrefixes(Code { ...code, wide?: any?(code.m.peek(Slot.MODE), 1) == false }, at + 1)
+      0x67 => decodePrefixes(Code { ...code, far?: any?(code.m.peek(Slot.MODE), 1) == false }, at + 1)
+      0xF0 => decodePrefixes(Code { ...code, locked?: true }, at + 1)
+      0xF2 => decodePrefixes(Code { ...code, repeat: opcode }, at + 1)
+      0xF3 => decodePrefixes(Code { ...code, repeat: opcode }, at + 1)
       0x0F => do
         let second = byte(code, at + 1)
-        meant(code, second, at + 2, extendedMeaning(second))
+        decodeMeaning(code, second, at + 2, extendedMeaning(second))
       end
-      _    => meant(code, opcode, at + 1, meaning(opcode))
+      _    => decodeMeaning(code, opcode, at + 1, meaning(opcode))
     end
   end
 
-  meant : Code -> Integer -> Integer -> Meaning? -> Step
-  foul meant(code, opcode, at, Just(One(instruction))) = decoded(code, opcode, at, instruction)
-  foul meant(code, opcode, at, Just(Eight(instructions))) do
+  decodeMeaning : Code -> Integer -> Integer -> Meaning? -> Step
+  foul decodeMeaning(code, opcode, at, Just(Single(instruction))) = decodeOperands(code, opcode, at, instruction)
+  foul decodeMeaning(code, opcode, at, Just(Group(instructions))) do
     let field = Bits.and(Bits.shiftRight(byte(code, at), 3), 7)
-    meant(code, opcode, at, instructions.at(field).map { |instruction| One(instruction) })
+    decodeMeaning(code, opcode, at, instructions.at(field).map { |instruction| Single(instruction) })
   end
-  foul meant(_, _, _, None) = undefined
+  foul decodeMeaning(_, _, _, None) = undefined
 
-  foul decoded(code: Code, opcode: Integer, at: Integer, instruction: Instruction) -> Step do
+  foul decodeOperands(code: Code, opcode: Integer, at: Integer, instruction: Instruction) -> Step do
     let places = instruction.operands
     let where = places.any?(~modrm?) then Just(operand(code, at)) else None
     # A wrong LOCK comes first: before an instruction that is too long.
     return undefined if code.locked? && !lockable?(instruction, where)
     let start = Reading { code: code, opcode: opcode, where: where, past: where.map(&.past).or(at) }
     let w = instruction.bytes? then 8 else width(code)
-    let reading = places.reduce(start) { |sofar, place| sofar.read(place, w) }
-    let operands = reading.found.reverse
+    let reading = places.reduce(start) { |sofar, place| sofar.readOperand(place, w) }
+    let operands = reading.arguments.reverse
     if operands.contains?(Missing)
       undefined
     else
-      let form = Form { code: code, opcode: opcode, at: at, past: reading.past, width: w }
-      form.work(instruction.operation, operands)
+      let form = DecodedInstruction { code: code, opcode: opcode, at: at, past: reading.past, width: w }
+      form.compile(instruction.operation, operands)
     end
   end
 
   # LOCK is only for instructions that change memory.
   let lockable?(instruction: Instruction, where: Operand?) -> Bool do
-    let first? = [Either, Sized(8, Either)].contains?(instruction.operands.first.or(Register))
-    first? && where.map(~memory?).or(false) && CHANGING.contains?(instruction.operation)
+    let first? = [RegisterOrMemory, Sized(8, RegisterOrMemory)].contains?(instruction.operands.first.or(Register))
+    first? && where.map(~memory?).or(false) && LOCKABLE.contains?(instruction.operation)
   end
 
-  let CHANGING = [Add, Or, Adc, Sbb, And, Sub, Xor, Inc, Dec, Not, Neg, Xchg, Bts, Btr, Btc]
+  let LOCKABLE = [Add, Or, Adc, Sbb, And, Sub, Xor, Inc, Dec, Not, Neg, Xchg, Bts, Btr, Btc]
 
   modrm? : Place -> Bool
   let modrm?(Sized(_, place)) = modrm?(place)
-  let modrm?(place)           = [Field, Either, Loose, X86.Memory, SegmentField].contains?(place)
+  let modrm?(place)           = [Field, RegisterOrMemory, RegisterOrMemory16, X86.Memory, SegmentField].contains?(place)
 
   # The operands read so far, the last one first, and where the next byte is.
   record Reading do
-    code   : Code
-    opcode : Integer
-    where  : Operand?                          # what ModRM names
-    past   : Integer
-    found  : [Found] = []
+    code      : Code
+    opcode    : Integer
+    where     : Operand?                       # what ModRM names
+    past      : Integer
+    arguments : [Argument] = []
   end
 end
 
 make Reading do
   private do
-    read :> Place -> Integer -> Reading
-    foul read(Sized(size, place), _)  = this.read(place, size)
-    foul read(Register, w)            = this.adding(Placed(w, registerOperand(Bits.and(@opcode, 7))))
-    foul read(Condition, _)           = this.adding(Number(Bits.and(@opcode, 15)))
-    foul read(Fixed(index), w)        = this.adding(Placed(w, registerOperand(index)))
-    foul read(Constant(value), _)     = this.adding(Number(value))
-    foul read(Segment(index), _)      = this.adding(Selector(index))
-    foul read(Field, w)               = this.adding(Placed(w, registerOperand(this.field)))
-    foul read(SegmentField, _)        = this.adding(this.field > 5 then Missing else Selector(this.field))
-    foul read(Either, w)              = this.named { |where| Placed(w, where) }
-    foul read(Loose, w)               = this.named { |where| Placed(memory?(where) then 16 else w, where) }
-    foul read(X86.Memory, w)          = this.named { |where| memory?(where) then Placed(w, where) else Missing }
-    foul read(Immediate, w)           = this.taking(w) { |value| Number(value) }
-    foul read(SignedByte, w)          = this.taking(8) { |value| Number(Bits.and(signed(value, 8), ones(w))) }
-    foul read(Relative, w)            = this.taking(w) { |value| Distance(signed(value, w)) }
-    foul read(Pointer, w) do
+    readOperand :> Place -> Integer -> Reading
+    foul readOperand(Sized(size, place), _)  = this.readOperand(place, size)
+    foul readOperand(Register, w)            = this.addArgument(Location(w, registerOperand(Bits.and(@opcode, 7))))
+    foul readOperand(Condition, _)           = this.addArgument(Number(Bits.and(@opcode, 15)))
+    foul readOperand(Fixed(index), w)        = this.addArgument(Location(w, registerOperand(index)))
+    foul readOperand(Constant(value), _)     = this.addArgument(Number(value))
+    foul readOperand(Segment(index), _)      = this.addArgument(Selector(index))
+    foul readOperand(Field, w)               = this.addArgument(Location(w, registerOperand(this.field)))
+    foul readOperand(SegmentField, _)        = this.addArgument(this.field > 5 then Missing else Selector(this.field))
+    foul readOperand(RegisterOrMemory, w)    = this.addFromModrm { |where| Location(w, where) }
+    foul readOperand(RegisterOrMemory16, w)  = this.addFromModrm { |where| Location(memory?(where) then 16 else w, where) }
+    foul readOperand(X86.Memory, w)          = this.addFromModrm { |where| memory?(where) then Location(w, where) else Missing }
+    foul readOperand(Immediate, w)           = this.addImmediate(w) { |value| Number(value) }
+    foul readOperand(SignedByte, w)          = this.addImmediate(8) { |value| Number(Bits.and(signed(value, 8), ones(w))) }
+    foul readOperand(Relative, w)            = this.addImmediate(w) { |value| Distance(signed(value, w)) }
+    foul readOperand(Pointer, w) do
       let offset = immediate(@code, @past, w)
       let selector = immediate(@code, @past + w / 8, 16)
-      Reading { ...this, past: @past + w / 8 + 2, found: [Far(selector, offset) | @found] }
+      Reading { ...this, past: @past + w / 8 + 2, arguments: [FarPointer(selector, offset) | @arguments] }
     end
-    foul read(Direct, w) do
+    foul readOperand(Direct, w) do
       let code = @code
-      this.taking(code.far? then 32 else 16) { |offset| Placed(w, memoryOperand(code, offset)) }
+      this.addImmediate(code.far? then 32 else 16) { |offset| Location(w, memoryOperand(code, offset)) }
     end
 
-    let adding(found: Found) -> Reading = New { found: [found | @found] }
+    let addArgument(arguments: Argument) -> Reading = New { arguments: [arguments | @arguments] }
 
     let field -> Integer = @where.map(&.field).or(0)
 
-    let named(by: Operand -> Found) -> Reading = this.adding(@where.map(by).or(Missing))
+    let addFromModrm(by: Operand -> Argument) -> Reading = this.addArgument(@where.map(by).or(Missing))
 
     # Reads a number of +size+ bits.
-    foul taking(size: Integer, by: Integer -> Found) -> Reading do
+    foul addImmediate(size: Integer, by: Integer -> Argument) -> Reading do
       let value = immediate(@code, @past, size)
-      New { past: @past + size / 8, found: [by(value) | @found] }
+      New { past: @past + size / 8, arguments: [by(value) | @arguments] }
     end
   end
 end

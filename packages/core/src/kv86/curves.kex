@@ -11,37 +11,37 @@ private do
   let PLACES = 160
   let ONE = Bits.shiftLeft(1, PLACES)
 
-  let times(a: Integer, b: Integer) -> Integer = Bits.shiftRight(a * b, PLACES)
-  let over(a: Integer, b: Integer) -> Integer = Bits.shiftLeft(a, PLACES) / b
+  let multiplyFixed(a: Integer, b: Integer) -> Integer = Bits.shiftRight(a * b, PLACES)
+  let divideFixed(a: Integer, b: Integer) -> Integer = Bits.shiftLeft(a, PLACES) / b
 
   # x + x^3 / 3 + x^5 / 5 and so on, with +sign+ -1 for every other one taken
   # away: the inverse hyperbolic tangent, or the arctangent.
-  let inverse(x: Integer, sign: Integer) -> Integer = inverse(x, times(x, x) * sign, 1, 0)
-  let inverse(power: Integer, square: Integer, n: Integer, sofar: Integer) -> Integer do
+  let arctangentSeries(x: Integer, sign: Integer) -> Integer = arctangentSeries(x, multiplyFixed(x, x) * sign, 1, 0)
+  let arctangentSeries(power: Integer, square: Integer, n: Integer, sofar: Integer) -> Integer do
     let term = power / n
-    term == 0 then sofar else inverse(times(power, square), square, n + 2, sofar + term)
+    term == 0 then sofar else arctangentSeries(multiplyFixed(power, square), square, n + 2, sofar + term)
   end
 
   # +term+ and all that follow it: each is the last one times +by+, over the
   # next two numbers.
-  let series(term: Integer, by: Integer, n: Integer, sofar: Integer) -> Integer do
+  let sineSeries(term: Integer, by: Integer, n: Integer, sofar: Integer) -> Integer do
     if term == 0 || term == -1
       sofar
     else
-      series(times(term, by) / ((n + 1) * (n + 2)), by, n + 2, sofar + term)
+      sineSeries(multiplyFixed(term, by) / ((n + 1) * (n + 2)), by, n + 2, sofar + term)
     end
   end
 
-  let sine(x: Integer) -> Integer = series(x, -times(x, x), 1, 0)
-  let cosine(x: Integer) -> Integer = series(ONE, -times(x, x), 0, 0)
+  let sine(x: Integer) -> Integer = sineSeries(x, -multiplyFixed(x, x), 1, 0)
+  let cosine(x: Integer) -> Integer = sineSeries(ONE, -multiplyFixed(x, x), 0, 0)
 
   # e^x - 1.
-  let grown(x: Integer) -> Integer = grown(x, x, 1, 0)
-  let grown(term: Integer, x: Integer, n: Integer, sofar: Integer) -> Integer do
+  let exponentialLessOne(x: Integer) -> Integer = exponentialLessOne(x, x, 1, 0)
+  let exponentialLessOne(term: Integer, x: Integer, n: Integer, sofar: Integer) -> Integer do
     if term == 0 || term == -1
       sofar
     else
-      grown(times(term, x) / (n + 1), x, n + 1, sofar + term)
+      exponentialLessOne(multiplyFixed(term, x) / (n + 1), x, n + 1, sofar + term)
     end
   end
 
@@ -52,11 +52,11 @@ private do
   let half(value: Integer) -> Integer = Bits.shiftRight(value, 1)
 
   # A result that goes on below its last place.
-  let endless(value: Integer) -> RealNumber
+  let inexact(value: Integer) -> RealNumber
     = value == 0 then Zero(0) else Finite(value < 0 then 1 else 0, -PLACES, Bits.or(value.abs, 1))
 
   # The same, a little nearer to zero.
-  let below(number: RealNumber) -> RealNumber do
+  let slightlySmaller(number: RealNumber) -> RealNumber do
     match number do
       Finite(sign, exponent, whole) => Finite(sign, exponent - 80, Bits.shiftLeft(whole, 80) - 1)
       _                             => number
@@ -64,50 +64,50 @@ private do
   end
 
   # +whole+ times 2^+exponent+ in whole numbers of 2^-160.
-  let placed(exponent: Integer, whole: Integer) -> Integer do
+  let toFixed(exponent: Integer, whole: Integer) -> Integer do
     let left = exponent + PLACES
     left >= 0 then Bits.shiftLeft(whole, left) else Bits.shiftRight(whole, -left)
   end
 
   # Where the highest bit is: the number is at least 2 to that, and below 2 to
   # one more.
-  let heightOf(exponent: Integer, whole: Integer) -> Integer = exponent + Bits.width(whole) - 1
+  let highestBit(exponent: Integer, whole: Integer) -> Integer = exponent + Bits.width(whole) - 1
 
   let binaryLogarithm(exponent: Integer, whole: Integer) -> RealNumber do
-    let height = heightOf(exponent, whole)
-    let size = placed(-Bits.width(whole) + 1, whole)
+    let height = highestBit(exponent, whole)
+    let size = toFixed(-Bits.width(whole) + 1, whole)
     # Halved if it is above the root of 2, so that it is near 1.
     let high? = size > ONE * 1414 / 1000
     let near = high? then half(size) else size
     let whole2 = high? then height + 1 else height
     if near == ONE
-      ofInteger(whole2)
+      fromInteger(whole2)
     else
-      endless(whole2 * ONE + over(inverse(over(near - ONE, near + ONE), 1) * 2, LN2))
+      inexact(whole2 * ONE + divideFixed(arctangentSeries(divideFixed(near - ONE, near + ONE), 1) * 2, LN2))
     end
   end
 
-  turned : Integer -> Integer -> Integer -> (Integer, Integer)
-  let turned(0, s, c) = (s, c)
-  let turned(1, s, c) = (c, -s)
-  let turned(2, s, c) = (-s, -c)
-  let turned(_, s, c) = (-c, s)
+  turnQuarters : Integer -> Integer -> Integer -> (Integer, Integer)
+  let turnQuarters(0, s, c) = (s, c)
+  let turnQuarters(1, s, c) = (c, -s)
+  let turnQuarters(2, s, c) = (-s, -c)
+  let turnQuarters(_, s, c) = (-c, s)
 
-  let facing(sign: Integer, value: Integer) -> Integer = sign == 1 then -value else value
+  let applySign(sign: Integer, value: Integer) -> Integer = sign == 1 then -value else value
 
-  let between(y: RealNumber, x: RealNumber, sign: Integer, back?: Bool) -> RealNumber do
+  let angleBetween(y: RealNumber, x: RealNumber, sign: Integer, back?: Bool) -> RealNumber do
     match (y, x) do
       (Finite(_, e, m), Finite(_, f, n)) => do
-        let slope = quotient(y, x, NEAREST)
-        let height = heightOf(e, m) - heightOf(f, n)
+        let slope = divide(y, x, NEAREST)
+        let height = highestBit(e, m) - highestBit(f, n)
         if height < -36 && !back?
-          below(numberOf(slope))
-        elif over?(m, e, n, f)
-          let small = arc(ratio(f, n, e, m))
-          endless(facing(sign, back? then half(PI) + small else half(PI) - small))
+          slightlySmaller(numberOf(slope))
+        elif steeper?(m, e, n, f)
+          let small = arctangent(ratio(f, n, e, m))
+          inexact(applySign(sign, back? then half(PI) + small else half(PI) - small))
         else
-          let small = arc(ratio(e, m, f, n))
-          endless(facing(sign, back? then PI - small else small))
+          let small = arctangent(ratio(e, m, f, n))
+          inexact(applySign(sign, back? then PI - small else small))
         end
       end
       _                                  => y
@@ -115,39 +115,39 @@ private do
   end
 
   # Whether m times 2^e is more than n times 2^f.
-  let over?(m: Integer, e: Integer, n: Integer, f: Integer) -> Bool do
-    let apart = heightOf(e, m) - heightOf(f, n)
+  let steeper?(m: Integer, e: Integer, n: Integer, f: Integer) -> Bool do
+    let apart = highestBit(e, m) - highestBit(f, n)
     apart > 0 || (apart == 0 && Bits.shiftLeft(m, 64 - Bits.width(m)) > Bits.shiftLeft(n, 64 - Bits.width(n)))
   end
 
   # The first over the second, which is not the smaller one, in whole numbers
   # of 2^-160.
   let ratio(e: Integer, m: Integer, f: Integer, n: Integer) -> Integer
-    = placed(e - f - 240, Bits.shiftLeft(m, 240) / n)
+    = toFixed(e - f - 240, Bits.shiftLeft(m, 240) / n)
 
   # The arctangent of 0 to 1, by that of a quarter of the angle.
-  let arc(slope: Integer) -> Integer = inverse(flatter(flatter(slope)), -1) * 4
+  let arctangent(slope: Integer) -> Integer = arctangentSeries(halveAngle(halveAngle(slope)), -1) * 4
 
-  let flatter(slope: Integer) -> Integer do
-    over(slope, ONE + squareRoot(Bits.shiftLeft(ONE + times(slope, slope), PLACES)))
+  let halveAngle(slope: Integer) -> Integer do
+    divideFixed(slope, ONE + squareRoot(Bits.shiftLeft(ONE + multiplyFixed(slope, slope), PLACES)))
   end
 end
 
 compiled do
-  let LN2 = inverse(ONE / 3, 1) * 2
-  let LN10 = inverse(ONE / 3, 1) * 6 + inverse(ONE / 9, 1) * 2
-  let PI = (inverse(ONE / 5, -1) * 4 - inverse(ONE / 239, -1)) * 4
+  let LN2 = arctangentSeries(ONE / 3, 1) * 2
+  let LN10 = arctangentSeries(ONE / 3, 1) * 6 + arctangentSeries(ONE / 9, 1) * 2
+  let PI = (arctangentSeries(ONE / 5, -1) * 4 - arctangentSeries(ONE / 239, -1)) * 4
 end
 
 # The constants of FLD1 and its kin: 1, log2 10, log2 e, pi, log10 2, ln 2, 0.
 let constant(number: Integer) -> RealNumber do
   match number do
     0 => Finite(0, 0, 1)
-    1 => endless(over(LN10, LN2))
-    2 => endless(over(ONE, LN2))
-    3 => endless(PI)
-    4 => endless(over(LN2, LN10))
-    5 => endless(LN2)
+    1 => inexact(divideFixed(LN10, LN2))
+    2 => inexact(divideFixed(ONE, LN2))
+    3 => inexact(PI)
+    4 => inexact(divideFixed(LN2, LN10))
+    5 => inexact(LN2)
     _ => Zero(0)
   end
 end
@@ -156,16 +156,16 @@ end
 let powerLessOne(x: RealNumber) -> Answer do
   match x do
     Finite(sign, exponent, whole) => do
-      let height = heightOf(exponent, whole)
+      let height = highestBit(exponent, whole)
       if height < -70
         (Finite(sign, exponent - PLACES, whole * LN2), 0)
       elif height > 0
         # Beyond what the chip promises anything for.
         (x, 0)
       else
-        let size = placed(exponent, whole)
+        let size = toFixed(exponent, whole)
         return (sign == 1 then Finite(1, -1, 1) else x, 0) if size >= ONE
-        (endless(grown(times(sign == 1 then -size else size, LN2))), 0)
+        (inexact(exponentialLessOne(multiplyFixed(sign == 1 then -size else size, LN2))), 0)
       end
     end
     Infinite(1)                   => (Finite(1, 0, 1), 0)
@@ -180,10 +180,10 @@ let logarithm(x: RealNumber, y: RealNumber) -> Answer do
     Zero(_)                    => do
       let odd? = y == Zero(0) || y == Zero(1)
       let noted = y == Infinite(0) || y == Infinite(1) then 0 else ZERO_DIVIDE
-      odd? then (INDEFINITE, INVALID) else (numberOf(product(Infinite(1), y, NEAREST)), noted)
+      odd? then (INDEFINITE, INVALID) else (numberOf(multiply(Infinite(1), y, NEAREST)), noted)
     end
-    Infinite(0)                => product(Infinite(0), y, NEAREST)
-    Finite(0, exponent, whole) => product(binaryLogarithm(exponent, whole), y, NEAREST)
+    Infinite(0)                => multiply(Infinite(0), y, NEAREST)
+    Finite(0, exponent, whole) => multiply(binaryLogarithm(exponent, whole), y, NEAREST)
     _                          => (INDEFINITE, INVALID)
   end
 end
@@ -191,29 +191,29 @@ end
 # y times the logarithm of x + 1.
 let logarithmOfNext(x: RealNumber, y: RealNumber) -> Answer do
   match x do
-    Finite(sign, exponent, whole) when heightOf(exponent, whole) < -70 =>
-      quotient(numberOf(product(x, y, NEAREST)), Finite(0, -PLACES, LN2), NEAREST)
-    Zero(_)                       => product(x, y, NEAREST)
-    _                             => logarithm(numberOf(added(x, Finite(0, 0, 1), NEAREST)), y)
+    Finite(sign, exponent, whole) when highestBit(exponent, whole) < -70 =>
+      divide(numberOf(multiply(x, y, NEAREST)), Finite(0, -PLACES, LN2), NEAREST)
+    Zero(_)                       => multiply(x, y, NEAREST)
+    _                             => logarithm(numberOf(add(x, Finite(0, 0, 1), NEAREST)), y)
   end
 end
 
 # An angle: its sine and its cosine, or +None+ if it is 2^63 or more.
-let wave(angle: RealNumber) -> (RealNumber, RealNumber)? do
+let sineAndCosine(angle: RealNumber) -> (RealNumber, RealNumber)? do
   match angle do
     Zero(_)                       => Just((angle, Finite(0, 0, 1)))
     Finite(sign, exponent, whole) => do
-      let height = heightOf(exponent, whole)
+      let height = highestBit(exponent, whole)
       if height >= 63
         None
       elif height < -34
-        Just((below(angle), below(Finite(0, 0, 1))))
+        Just((slightlySmaller(angle), slightlySmaller(Finite(0, 0, 1))))
       else
-        let size = placed(exponent, whole)
+        let size = toFixed(exponent, whole)
         let turns = (size + half(QUARTER_TURN)) / QUARTER_TURN
         let rest = size - turns * QUARTER_TURN
-        let (s, c) = turned(turns % 4, sine(rest), cosine(rest))
-        Just((endless(sign == 1 then -s else s), endless(c)))
+        let (s, c) = turnQuarters(turns % 4, sine(rest), cosine(rest))
+        Just((inexact(sign == 1 then -s else s), inexact(c)))
       end
     end
     Infinite(_)                   => Just((INDEFINITE, INDEFINITE))
@@ -222,16 +222,16 @@ let wave(angle: RealNumber) -> (RealNumber, RealNumber)? do
 end
 
 # The angle of the point (x, y), from -pi to pi.
-let angle(y: RealNumber, x: RealNumber) -> RealNumber do
+let angleOf(y: RealNumber, x: RealNumber) -> RealNumber do
   let sign = signOf(y)
   let back? = signOf(x) == 1
   match (y, x) do
-    (Infinite(_), Infinite(_)) => endless(facing(sign, back? then PI * 3 / 4 else PI / 4))
-    (Infinite(_), _)           => endless(facing(sign, half(PI)))
-    (Zero(_), Zero(_))         => back? then endless(facing(sign, PI)) else y
-    (_, Zero(_))               => endless(facing(sign, half(PI)))
-    (_, Infinite(_))           => back? then endless(facing(sign, PI)) else Zero(sign)
-    (Zero(_), _)               => back? then endless(facing(sign, PI)) else y
-    _                          => between(y, x, sign, back?)
+    (Infinite(_), Infinite(_)) => inexact(applySign(sign, back? then PI * 3 / 4 else PI / 4))
+    (Infinite(_), _)           => inexact(applySign(sign, half(PI)))
+    (Zero(_), Zero(_))         => back? then inexact(applySign(sign, PI)) else y
+    (_, Zero(_))               => inexact(applySign(sign, half(PI)))
+    (_, Infinite(_))           => back? then inexact(applySign(sign, PI)) else Zero(sign)
+    (Zero(_), _)               => back? then inexact(applySign(sign, PI)) else y
+    _                          => angleBetween(y, x, sign, back?)
   end
 end

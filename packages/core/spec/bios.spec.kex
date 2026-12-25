@@ -3,7 +3,7 @@ using KV86.Machine, only: [create]
 using KV86.Cells
 using KV86.Memory, only: [flushTlb, physRead, store]
 using KV86.Registers, only: [setReg]
-using KV86.Segments, only: [restore, setReal]
+using KV86.Segments, only: [restoreState, setReal]
 using KV86.Slot, as: Slot
 
 describe("the ROM") do
@@ -37,7 +37,7 @@ describe("a request to the ROM") do
     m.setReg(16, 1, 1)                         # of one character
     m.setReg(16, 5, 0x3000)                    # at 0000:3000
     let result = interrupted(m)
-    m.restore
+    m.restoreState
     assert((result, m.peek(Slot.EIP)) == ((:fault, 14), 0x8130))
   end
 end
