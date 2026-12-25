@@ -4,7 +4,7 @@ module KV86.Machine
 
 using KV86.Cells
 using KV86.Word
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Cpu
 using KV86.Devices
 using KV86.Bios
@@ -94,7 +94,7 @@ make Machine do
     end
 
     foul passTime(pace: Pace, steps: Integer) -> Void do
-      let halted? = any?(this.peek(Slot.ATTN), 4)
+      let halted? = any?(this.peek(Slot.ATTN), Slot.HALTED)
       let clock = this.peek(Slot.CLOCK)
       let due = this.peek(Slot.PIT + Devices.NEXT)
       match pace do

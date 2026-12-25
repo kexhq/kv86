@@ -1,16 +1,16 @@
 # Arithmetic, and the six flags it sets.
 #
 # Every function takes operands already cut to +width+ bits, and answers the
-# result, cut the same way, with the flags after it, in EFLAGS layout: CF 1,
-# PF 4, AF 10h, ZF 40h, SF 80h, OF 800h.
+# result, cut the same way, with the flags after it: see KV86.Flag.
 module KV86.Alu
 
 using KV86.Word
+using KV86.Flag, as: Flag
 
 # A result, and the flags after it.
 type ValueAndFlags = (Integer, Integer)
 
-let carry(flags: Integer) -> Integer = Bits.and(flags, 1)
+let carry(flags: Integer) -> Integer = Bits.and(flags, Flag.CARRY)
 
 let add(width: Integer, a: Integer, b: Integer, extra: Integer) -> ValueAndFlags do
   let sum = a + b + extra
@@ -42,22 +42,22 @@ end
 
 # What a condition, by its number in a Jcc, asks of the flags.
 condition : Integer -> (Integer -> Bool)
-let condition(0)  = { |flags| any?(flags, 0x800) }
-let condition(1)  = { |flags| !any?(flags, 0x800) }
-let condition(2)  = { |flags| any?(flags, 1) }
-let condition(3)  = { |flags| !any?(flags, 1) }
-let condition(4)  = { |flags| any?(flags, 0x40) }
-let condition(5)  = { |flags| !any?(flags, 0x40) }
-let condition(6)  = { |flags| any?(flags, 0x41) }
-let condition(7)  = { |flags| !any?(flags, 0x41) }
-let condition(8)  = { |flags| any?(flags, 0x80) }
-let condition(9)  = { |flags| !any?(flags, 0x80) }
-let condition(10) = { |flags| any?(flags, 4) }
-let condition(11) = { |flags| !any?(flags, 4) }
+let condition(0)  = { |flags| any?(flags, Flag.OVERFLOW) }
+let condition(1)  = { |flags| !any?(flags, Flag.OVERFLOW) }
+let condition(2)  = { |flags| any?(flags, Flag.CARRY) }
+let condition(3)  = { |flags| !any?(flags, Flag.CARRY) }
+let condition(4)  = { |flags| any?(flags, Flag.ZERO) }
+let condition(5)  = { |flags| !any?(flags, Flag.ZERO) }
+let condition(6)  = { |flags| any?(flags, Flag.CARRY + Flag.ZERO) }
+let condition(7)  = { |flags| !any?(flags, Flag.CARRY + Flag.ZERO) }
+let condition(8)  = { |flags| any?(flags, Flag.SIGN) }
+let condition(9)  = { |flags| !any?(flags, Flag.SIGN) }
+let condition(10) = { |flags| any?(flags, Flag.PARITY) }
+let condition(11) = { |flags| !any?(flags, Flag.PARITY) }
 let condition(12) = { |flags| less?(flags) }
 let condition(13) = { |flags| !less?(flags) }
-let condition(14) = { |flags| any?(flags, 0x40) || less?(flags) }
-let condition(_)  = { |flags| !any?(flags, 0x40) && !less?(flags) }
+let condition(14) = { |flags| any?(flags, Flag.ZERO) || less?(flags) }
+let condition(_)  = { |flags| !any?(flags, Flag.ZERO) && !less?(flags) }
 
 # ---------------------------------------------------------------------------
 # Shifts and rotates
@@ -141,7 +141,7 @@ end
 # The flags after a multiplication: carry and overflow say that the product
 # did not fit in +width+ bits.
 let productFlags(width: Integer, result: Integer, fits?: Bool) -> Integer
-  = Bits.or(resultFlags(width, result), fits? then 0 else 0x801)
+  = Bits.or(resultFlags(width, result), fits? then 0 else Flag.CARRY + Flag.OVERFLOW)
 
 let multiplySigned(width: Integer, a: Integer, b: Integer) -> ValueAndFlags do
   let product = signed(a, width) * signed(b, width)
@@ -155,27 +155,27 @@ end
 
 # DAA when +sign+ is 1 and DAS when it is -1: answers the new AL.
 let decimalAdjust(al: Integer, flags: Integer, sign: Integer) -> ValueAndFlags do
-  let half? = Bits.and(al, 15) > 9 || any?(flags, 0x10)
-  let carry? = al > 0x99 || any?(flags, 1)
+  let half? = Bits.and(al, 15) > 9 || any?(flags, Flag.ADJUST)
+  let carry? = al > 0x99 || any?(flags, Flag.CARRY)
   let step = (half? then 6 else 0) + (carry? then 0x60 else 0)
   let result = Bits.and(al + sign * step, 0xFF)
   # DAS also borrows when taking 6 away goes below zero.
   let out? = carry? || (sign < 0 && half? && al < 6)
-  (result, Bits.or(resultFlags(8, result), Bits.or(half? then 0x10 else 0, out? then 1 else 0)))
+  (result, Bits.or(resultFlags(8, result), Bits.or(half? then Flag.ADJUST else 0, out? then Flag.CARRY else 0)))
 end
 
 # AAA when +sign+ is 1 and AAS when it is -1: answers the new AX.
 let asciiAdjust(ax: Integer, flags: Integer, sign: Integer) -> ValueAndFlags do
-  let adjust? = Bits.and(ax, 15) > 9 || any?(flags, 0x10)
+  let adjust? = Bits.and(ax, 15) > 9 || any?(flags, Flag.ADJUST)
   let moved = adjust? then Bits.and(ax + sign * 0x106, 0xFFFF) else ax
   let result = Bits.and(moved, 0xFF0F)
-  (result, Bits.or(resultFlags(8, Bits.and(result, 0xFF)), adjust? then 0x11 else 0))
+  (result, Bits.or(resultFlags(8, Bits.and(result, 0xFF)), adjust? then Flag.ADJUST + Flag.CARRY else 0))
 end
 
 private do
   # The sign, zero and parity flags of a result.
   let resultFlags(width: Integer, result: Integer) -> Integer
-    = Bits.or(sign(width, result), Bits.or(result == 0 then 0x40 else 0, parity(result)))
+    = Bits.or(sign(width, result), Bits.or(result == 0 then Flag.ZERO else 0, parity(result)))
 
   # The top bit, where the sign flag is.
   sign : Integer -> Integer -> Integer
@@ -196,7 +196,7 @@ private do
   let mathFlags(width: Integer, a: Integer, b: Integer, result: Integer, over: Integer, out?: Bool) -> Integer do
     let half = Bits.and(Bits.xor(Bits.xor(a, b), result), 0x10)
     let overflow = Bits.shiftLeft(sign(width, over), 4)
-    Bits.or(Bits.or(out? then 1 else 0, overflow), Bits.or(half, resultFlags(width, result)))
+    Bits.or(Bits.or(out? then Flag.CARRY else 0, overflow), Bits.or(half, resultFlags(width, result)))
   end
 
   let shiftFlags(width: Integer, result: Integer, out: Integer, over: Integer) -> Integer
@@ -204,9 +204,9 @@ private do
 
   # A rotate changes only the carry and the overflow.
   let rotateFlags(flags: Integer, out: Integer, over: Integer) -> Integer
-    = Bits.or(Bits.and(flags, 0xD4), Bits.or(out, Bits.shiftLeft(over, 11)))
+    = Bits.or(Bits.and(flags, Flag.ARITHMETIC - Flag.CARRY - Flag.OVERFLOW), Bits.or(out, Bits.shiftLeft(over, 11)))
 
-  let keepCarry(fresh: Integer, flags: Integer) -> Integer = Bits.or(Bits.and(fresh, 0xFFE), carry(flags))
+  let keepCarry(fresh: Integer, flags: Integer) -> Integer = Bits.or(without(fresh, Flag.CARRY), carry(flags))
 
   let less?(flags: Integer) -> Bool = bit(flags, 11) != bit(flags, 7)
 

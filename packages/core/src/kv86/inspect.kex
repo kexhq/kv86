@@ -5,7 +5,7 @@
 module KV86.Inspect
 
 using KV86.Registers, only: [eflags, protected?, virtual?]
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Cells
 using KV86.Memory
 using KV86.Word
@@ -63,8 +63,8 @@ make Machine do
     CpuState {
       mode: this.cpuMode,
       privilege: this.peek(Slot.CPL),
-      halted?: any?(this.peek(Slot.ATTN), 4),
-      code32?: any?(this.peek(Slot.MODE), 1),
+      halted?: any?(this.peek(Slot.ATTN), Slot.HALTED),
+      code32?: any?(this.peek(Slot.MODE), Slot.WIDE_CODE),
       eax: this.peek(Slot.EAX),
       ebx: this.peek(Slot.EBX),
       ecx: this.peek(Slot.ECX),

@@ -11,7 +11,7 @@ module KV86.Session
 
 using KV86.Cells
 using KV86.Word
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Disk
 using KV86.Inspect
 using KV86.Keys, only: [Stroke, scansFor]

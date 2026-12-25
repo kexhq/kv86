@@ -7,6 +7,8 @@
 # screen while the processor runs.
 module KV86.Cells
 
+using KV86.Fault, as: Fault
+
 # The machine: its slots, in an Erlang +:atomics+ array. The functions of most
 # modules take it first, as +this+. A copy of the record is the same machine.
 record Machine do
@@ -28,4 +30,5 @@ end
 
 # Leaves the instruction with a processor exception. +code+ is the error
 # code, or -1 for the exceptions that push none. The run loop catches it.
-foul fault(vector: Integer, code: Integer) -> Never = BEAM.erlang.throw((:fault, vector, code))
+foul fault(vector: Integer, code: Integer = Fault.NO_CODE) -> Never
+  = BEAM.erlang.throw((:fault, vector, code))

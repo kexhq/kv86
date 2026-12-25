@@ -6,7 +6,7 @@ module KV86.Devices
 using KV86.Cells
 using KV86.Word
 using KV86.Local
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Registers, only: [setAttention]
 using KV86.Memory, only: [flushTlb]
 using KV86.Video
@@ -323,7 +323,7 @@ make Machine do
       let cell = Slot.PIC + REQUEST
       let old = this.peek(cell)
       this.poke(cell, second? then Bits.or(old, 4) else Bits.and(old, 0xFB))
-      this.setAttention(1, this.mostUrgentLine(Slot.PIC) >= 0)
+      this.setAttention(Slot.INTERRUPTED, this.mostUrgentLine(Slot.PIC) >= 0)
     end
 
     foul controllerIn(chip: Integer) -> Integer do

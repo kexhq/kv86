@@ -5,8 +5,9 @@
 module KV86.Operands
 
 using KV86.Cells
+using KV86.Fault, as: Fault
 using KV86.Word
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Memory
 using KV86.Registers
 using KV86.State
@@ -40,7 +41,7 @@ end
 # The byte at +at+ from the start of the instruction.
 foul byte(code: Code, at: Integer) -> Integer do
   # No instruction is longer than 15 bytes, or runs past its segment.
-  fault(13, 0) if at >= code.room || at >= 15
+  fault(Fault.PROTECTION, 0) if at >= code.room || at >= 15
   code.m.rd8(code.user, low32(code.start + at))
 end
 

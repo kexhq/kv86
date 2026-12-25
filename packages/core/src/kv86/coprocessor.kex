@@ -14,7 +14,7 @@ using KV86.Devices, only: [raiseInterrupt]
 using KV86.Floating
 using KV86.Memory
 using KV86.Operands
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.State
 using KV86.Word
 using X87, except: [meaning]

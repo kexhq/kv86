@@ -8,7 +8,7 @@ module KV86.Screen
 using KV86.Cells
 using KV86.Word
 using KV86.Local
-using KV86.Slot
+using KV86.Slot, as: Slot
 
 # Rows of red, green and blue bytes, from the top.
 record Image do

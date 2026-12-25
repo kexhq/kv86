@@ -7,7 +7,7 @@ module KV86.Decoder
 
 using KV86.Cells
 using KV86.Word
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Operands
 using KV86.Extended
 using X86
@@ -26,8 +26,8 @@ private do
       0x3E => decodePrefixes(Code { ...code, segment: 3 }, at + 1)
       0x64 => decodePrefixes(Code { ...code, segment: 4 }, at + 1)
       0x65 => decodePrefixes(Code { ...code, segment: 5 }, at + 1)
-      0x66 => decodePrefixes(Code { ...code, wide?: any?(code.m.peek(Slot.MODE), 1) == false }, at + 1)
-      0x67 => decodePrefixes(Code { ...code, far?: any?(code.m.peek(Slot.MODE), 1) == false }, at + 1)
+      0x66 => decodePrefixes(Code { ...code, wide?: any?(code.m.peek(Slot.MODE), Slot.WIDE_CODE) == false }, at + 1)
+      0x67 => decodePrefixes(Code { ...code, far?: any?(code.m.peek(Slot.MODE), Slot.WIDE_CODE) == false }, at + 1)
       0xF0 => decodePrefixes(Code { ...code, locked?: true }, at + 1)
       0xF2 => decodePrefixes(Code { ...code, repeat: opcode }, at + 1)
       0xF3 => decodePrefixes(Code { ...code, repeat: opcode }, at + 1)

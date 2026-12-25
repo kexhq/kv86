@@ -7,7 +7,7 @@ module KV86.Video
 
 using KV86.Cells
 using KV86.Word
-using KV86.Slot
+using KV86.Slot, as: Slot
 
 # ---------------------------------------------------------------------------
 # Memory, at A0000-BFFFF

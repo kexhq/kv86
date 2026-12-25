@@ -6,8 +6,10 @@
 module KV86.Strings
 
 using KV86.Cells
+using KV86.Flag, as: Flag
+using KV86.Names
 using KV86.Word
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Alu
 using KV86.Memory
 using KV86.Registers
@@ -49,14 +51,14 @@ make Machine do
 
   private do
     foul executeRuns(instruction: StringInstruction, span: Integer, left: Integer) -> Void do
-      let count = this.reg(span, 1)
+      let count = this.reg(span, CX)
       if count == 0
         this.poke(Slot.EIP, this.peek(Slot.EIP) + instruction.length)
       elif left > 0
         let done = this.executeRun(instruction, span, count)
-        this.setReg(span, 1, count - done)
-        let wanted = instruction.repeat == 0xF3 then 0x40 else 0
-        if compares?(instruction) && Bits.and(this.peek(Slot.FLAGS), 0x40) != wanted
+        this.setReg(span, CX, count - done)
+        let wanted = instruction.repeat == 0xF3 then Flag.ZERO else 0
+        if compares?(instruction) && Bits.and(this.peek(Slot.FLAGS), Flag.ZERO) != wanted
           this.poke(Slot.EIP, this.peek(Slot.EIP) + instruction.length)
         else
           this.executeRuns(instruction, span, left - 1)
@@ -70,14 +72,14 @@ make Machine do
       let opcode = instruction.opcode
       let source? = opcode == 0xA4 || opcode == 0xA6 || opcode == 0xAC
       let target? = opcode != 0xAC
-      let backwards? = any?(this.peek(Slot.SYSTEM), 0x400)
+      let backwards? = any?(this.peek(Slot.SYSTEM), Flag.DIRECTION)
       if backwards? || opcode < 0xA4 || count < 2
         this.executeElement(instruction, span)
         1
       else
         let writes? = opcode == 0xA4 || opcode == 0xAA
-        let si = this.reg(span, 6)
-        let di = this.reg(span, 7)
+        let si = this.reg(span, SI)
+        let di = this.reg(span, DI)
         let fromRoom = source? then this.bytesInReach(Slot.READ + instruction.from, si, span) else 4096
         let access = writes? then Slot.WRITE else Slot.READ
         let toRoom = target? then this.bytesInReach(access, di, span) else 4096
@@ -91,8 +93,8 @@ make Machine do
           let source = source? then this.translate(instruction.user, from, 0) else 0
           this.translate(instruction.user, dest, writes? then 1 else 0) if target?
           let done = this.executeElements(instruction, from, dest, fit, video?(source))
-          this.setReg(span, 6, Bits.and(si + done * size, ones(span))) if source?
-          this.setReg(span, 7, Bits.and(di + done * size, ones(span))) if target?
+          this.setReg(span, SI, Bits.and(si + done * size, ones(span))) if source?
+          this.setReg(span, DI, Bits.and(di + done * size, ones(span))) if target?
           done
         end
       end
@@ -105,7 +107,7 @@ make Machine do
       let limit = Bits.shiftRight(packed, 32)
       let inPage = 4096 - Bits.and(index + packed, 4095)
       let inReach = ones(span) - index
-      let inLimit = limit == 0x7FFFFFF then 4096 else limit - index
+      let inLimit = limit == Slot.NO_LIMIT then 4096 else limit - index
       inPage.min(inReach).min(inLimit)
     end
 
@@ -125,7 +127,7 @@ make Machine do
           end
         end
         0xAA => do
-          let value = this.reg(width, 0)
+          let value = this.reg(width, AX)
           if Bits.and(dest, 3) == 0 && fit * size >= 4
             let words = fit * size / 4
             let copies = width == 8 then 0x01010101 else 0x00010001
@@ -138,11 +140,11 @@ make Machine do
           end
         end
         0xAC => do
-          this.setReg(width, 0, this.rd(instruction.user, width, from + (fit - 1) * size))
+          this.setReg(width, AX, this.rd(instruction.user, width, from + (fit - 1) * size))
           fit
         end
         0xA6 => this.compare(instruction, from, dest, fit, 1)
-        _    => this.scan(instruction, dest, this.reg(width, 0), fit, 1)
+        _    => this.scan(instruction, dest, this.reg(width, AX), fit, 1)
       end
     end
 
@@ -192,7 +194,7 @@ make Machine do
     foul executeElement(instruction: StringInstruction, span: Integer) -> Void do
       let width = instruction.width
       let size = width / 8
-      let step = any?(this.peek(Slot.SYSTEM), 0x400) then 0 - size else size
+      let step = any?(this.peek(Slot.SYSTEM), Flag.DIRECTION) then 0 - size else size
       match instruction.opcode do
         0xA4 => do
           let value = this.rd(instruction.user, width, this.sourceAddress(instruction, span))
@@ -208,20 +210,20 @@ make Machine do
           this.advanceIndex(span, 7, step)
         end
         0xAA => do
-          this.wr(instruction.user, width, this.targetAddress(span, Slot.WRITE, size), this.reg(width, 0))
+          this.wr(instruction.user, width, this.targetAddress(span, Slot.WRITE, size), this.reg(width, AX))
           this.advanceIndex(span, 7, step)
         end
         0xAC => do
-          this.setReg(width, 0, this.rd(instruction.user, width, this.sourceAddress(instruction, span)))
+          this.setReg(width, AX, this.rd(instruction.user, width, this.sourceAddress(instruction, span)))
           this.advanceIndex(span, 6, step)
         end
         0xAE => do
           let value = this.rd(instruction.user, width, this.targetAddress(span, Slot.READ, size))
-          this.compareElements(width, this.reg(width, 0), value)
+          this.compareElements(width, this.reg(width, AX), value)
           this.advanceIndex(span, 7, step)
         end
         0x6C => do
-          let port = this.reg(16, 2)
+          let port = this.reg(16, DX)
           this.checkPort(port, size)
           let at = this.targetAddress(span, Slot.WRITE, size)
           this.checkWrite(instruction.user, at, size)
@@ -229,7 +231,7 @@ make Machine do
           this.advanceIndex(span, 7, step)
         end
         _ => do
-          let port = this.reg(16, 2)
+          let port = this.reg(16, DX)
           this.checkPort(port, size)
           this.portOut(width, port, this.rd(instruction.user, width, this.sourceAddress(instruction, span)))
           this.advanceIndex(span, 6, step)
@@ -238,11 +240,11 @@ make Machine do
     end
 
     foul sourceAddress(instruction: StringInstruction, span: Integer) -> Integer do
-      this.linear(Slot.READ + instruction.from, this.reg(span, 6), instruction.width / 8)
+      this.linear(Slot.READ + instruction.from, this.reg(span, SI), instruction.width / 8)
     end
 
     foul targetAddress(span: Integer, cell: Integer, size: Integer) -> Integer do
-      this.linear(cell, this.reg(span, 7), size)
+      this.linear(cell, this.reg(span, DI), size)
     end
 
     foul advanceIndex(span: Integer, index: Integer, step: Integer) -> Void do

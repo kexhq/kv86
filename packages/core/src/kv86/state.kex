@@ -10,8 +10,9 @@
 module KV86.State
 
 using KV86.Cells
+using KV86.Flag, as: Flag
 using KV86.Word
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Registers
 
 record Registers do
@@ -52,8 +53,8 @@ make Registers do
   # Replaces the bits of EFLAGS that +mask+ names.
   foul withEflags(m: Machine, value: Integer, mask: Integer) -> This do
     let all = Bits.or(Bits.and(this.eflags(m), Bits.xor(mask, 0xFFFFFFFF)), Bits.and(value, mask))
-    m.setSystem(Bits.and(all, 0x37700))
-    this.withFlags(Bits.and(all, 0x8D5))
+    m.setSystem(Bits.and(all, Flag.SYSTEM))
+    this.withFlags(Bits.and(all, Flag.ARITHMETIC))
   end
 
   let withFlags(flags: Integer) -> This = New { flags: flags }

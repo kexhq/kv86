@@ -1,0 +1,26 @@
+# The bits of EFLAGS.
+#
+# The six of arithmetic are in +Slot.FLAGS+, or in the registers a block
+# passes along, and the others in +Slot.SYSTEM+.
+module KV86.Flag
+
+let CARRY     = 0x00001
+let PARITY    = 0x00004
+let ADJUST    = 0x00010                      # the carry out of the low four bits
+let ZERO      = 0x00040
+let SIGN      = 0x00080
+let TRAP      = 0x00100                      # interrupt after every instruction
+let INTERRUPT = 0x00200                      # listen to devices
+let DIRECTION = 0x00400                      # string instructions go down
+let OVERFLOW  = 0x00800
+let IO_LEVEL  = 0x03000                      # the outermost ring that may do I/O
+let NESTED    = 0x04000                      # IRET goes back to another task
+let RESUME    = 0x10000
+let VIRTUAL   = 0x20000                      # virtual 8086 mode
+
+let ARITHMETIC = 0x008D5
+let SYSTEM     = 0x37700
+let ALL        = 0x37FD5
+
+# What POPF and IRET may change in any ring.
+let UNPRIVILEGED = 0x04DD5

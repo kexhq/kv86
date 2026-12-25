@@ -3,8 +3,12 @@
 module KV86.Instructions
 
 using KV86.Cells
+using KV86.Cr0, as: Cr0
+using KV86.Fault, as: Fault
+using KV86.Flag, as: Flag
+using KV86.Names
 using KV86.Word
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Alu
 using KV86.Memory
 using KV86.Registers
@@ -46,10 +50,10 @@ make DecodedInstruction do
   # ---------------------------------------------------------------------------
   # Moving
   # ---------------------------------------------------------------------------
-  foul compile(Mov, [Selector(1), _]) = undefined
+  foul compile(Mov, [Selector(CS), _]) = undefined
   foul compile(Mov, [Selector(index), from]) do
     let value = this.readerOf(from)
-    this.effect(index == 2 then HoldInterrupts else Next) { |m, r| m.load(index, value(m, r)) }
+    this.effect(index == SS then HoldInterrupts else Next) { |m, r| m.load(index, value(m, r)) }
   end
   foul compile(Mov, [to, Selector(index)]) = this.store(to) { |m, _| m.peek(Slot.SELECTOR + index) }
   foul compile(Mov, [to, from]) = this.store(to, this.readerOf(from))
@@ -82,7 +86,7 @@ make DecodedInstruction do
     let user = @code.user
     let index = to.index
     let place = readAddress(from, w + 16)
-    this.step(segment == 2 then EndBlockAndCheck else Next) do |m, r|
+    this.step(segment == SS then EndBlockAndCheck else Next) do |m, r|
       let (selector, offset) = m.readFarPointer(user, w, place(m, r))
       m.load(segment, selector)
       r.withReg(w, index, offset)
@@ -94,8 +98,8 @@ make DecodedInstruction do
     let segment = code.segment < 0 then 3 else code.segment
     let user = code.user
     this.simple do |m, r|
-      let offset = Bits.and(r.reg(span, 3) + r.reg(8, 0), ones(span))
-      r.withReg(8, 0, m.rd8(user, m.linear(Slot.READ + segment, offset, 1)))
+      let offset = Bits.and(r.reg(span, BX) + r.reg(8, AL), ones(span))
+      r.withReg(8, AL, m.rd8(user, m.linear(Slot.READ + segment, offset, 1)))
     end
   end
 
@@ -109,7 +113,7 @@ make DecodedInstruction do
   end
   foul compile(Pop, [Selector(index)]) do
     let w = @width
-    this.step(index == 2 then HoldInterrupts else Next) do |m, r|
+    this.step(index == SS then HoldInterrupts else Next) do |m, r|
       # For SS the pointer moves on the old stack, and the new one keeps it.
       let after = r.withoutTop(m, w / 8)
       m.load(index, r.stackTop(m, 16))
@@ -171,13 +175,13 @@ make DecodedInstruction do
       r.withRegAndFlags(w, index, product, flags)
     end
   end
-  foul compile(Cbw, _) = this.withWidth { |_, r, w| r.withReg(w, 0, Bits.and(signed(r.reg(w / 2, 0), w / 2), ones(w))) }
-  foul compile(Cwd, _) = this.withWidth { |_, r, w| r.withReg(w, 2, bit(r.reg(w, 0), w - 1) * ones(w)) }
+  foul compile(Cbw, _) = this.withWidth { |_, r, w| r.withReg(w, AX, Bits.and(signed(r.reg(w / 2, AX), w / 2), ones(w))) }
+  foul compile(Cwd, _) = this.withWidth { |_, r, w| r.withReg(w, DX, bit(r.reg(w, AX), w - 1) * ones(w)) }
   foul compile(Daa, _) = this.adjustAccumulator(8) { |al, flags| decimalAdjust(al, flags, 1) }
   foul compile(Das, _) = this.adjustAccumulator(8) { |al, flags| decimalAdjust(al, flags, -1) }
   foul compile(Aaa, _) = this.adjustAccumulator(16) { |ax, flags| asciiAdjust(ax, flags, 1) }
   foul compile(Aas, _) = this.adjustAccumulator(16) { |ax, flags| asciiAdjust(ax, flags, -1) }
-  foul compile(Aam, [Number(0)]) = this.effect(Next) { |_, _| fault(0, -1) }
+  foul compile(Aam, [Number(0)]) = this.effect(Next) { |_, _| fault(Fault.DIVIDE) }
   foul compile(Aam, [Number(base)]) = this.adjustAccumulator(16) do |ax, _|
     let al = Bits.and(ax, 0xFF)
     let (low, flags) = logic(8, al % base)
@@ -216,17 +220,17 @@ make DecodedInstruction do
   # ---------------------------------------------------------------------------
   # Flags
   # ---------------------------------------------------------------------------
-  foul compile(Cmc, _)  = this.simple { |_, r| r.withFlags(Bits.xor(r.flags, 1)) }
-  foul compile(Clc, _)  = this.simple { |_, r| r.withFlags(Bits.and(r.flags, 0xFFE)) }
-  foul compile(Stc, _)  = this.simple { |_, r| r.withFlags(Bits.or(r.flags, 1)) }
-  foul compile(Cli, _)  = this.effect(Next) { |m, _| m.enableInterrupts(0) }
-  foul compile(Sti, _)  = this.effect(HoldInterrupts) { |m, _| m.enableInterrupts(0x200) }
-  foul compile(Cld, _)  = this.effect(Next) { |m, _| m.poke(Slot.SYSTEM, Bits.and(m.peek(Slot.SYSTEM), 0x3FBFF)) }
-  foul compile(Std, _)  = this.effect(Next) { |m, _| m.poke(Slot.SYSTEM, Bits.or(m.peek(Slot.SYSTEM), 0x400)) }
-  foul compile(Salc, _) = this.simple { |_, r| r.withReg(8, 0, carry(r.flags) * 0xFF) }
-  foul compile(Lahf, _) = this.simple { |_, r| r.withReg(8, 4, Bits.or(Bits.and(r.flags, 0xFF), 2)) }
+  foul compile(Cmc, _)  = this.simple { |_, r| r.withFlags(Bits.xor(r.flags, Flag.CARRY)) }
+  foul compile(Clc, _)  = this.simple { |_, r| r.withFlags(without(r.flags, Flag.CARRY)) }
+  foul compile(Stc, _)  = this.simple { |_, r| r.withFlags(Bits.or(r.flags, Flag.CARRY)) }
+  foul compile(Cli, _)  = this.effect(Next) { |m, _| m.enableInterrupts(false) }
+  foul compile(Sti, _)  = this.effect(HoldInterrupts) { |m, _| m.enableInterrupts(true) }
+  foul compile(Cld, _)  = this.effect(Next) { |m, _| m.poke(Slot.SYSTEM, without(m.peek(Slot.SYSTEM), Flag.DIRECTION)) }
+  foul compile(Std, _)  = this.effect(Next) { |m, _| m.poke(Slot.SYSTEM, Bits.or(m.peek(Slot.SYSTEM), Flag.DIRECTION)) }
+  foul compile(Salc, _) = this.simple { |_, r| r.withReg(8, AL, carry(r.flags) * 0xFF) }
+  foul compile(Lahf, _) = this.simple { |_, r| r.withReg(8, AH, Bits.or(Bits.and(r.flags, 0xFF), 2)) }
   foul compile(Sahf, _)
-    = this.simple { |_, r| r.withFlags(Bits.or(Bits.and(r.flags, 0x800), Bits.and(r.reg(8, 4), 0xD5))) }
+    = this.simple { |_, r| r.withFlags(Bits.or(Bits.and(r.flags, Flag.OVERFLOW), Bits.and(r.reg(8, AH), Flag.ARITHMETIC - Flag.OVERFLOW))) }
 
   # ---------------------------------------------------------------------------
   # Jumps, calls and interrupts
@@ -246,8 +250,8 @@ make DecodedInstruction do
     let mask = ones(@width)
     let span = @code.far? then 32 else 16
     this.jump do |m, r|
-      let count = kind == 3 then r.reg(span, 1) else Bits.and(r.reg(span, 1) - 1, ones(span))
-      let zero? = any?(r.flags, 0x40)
+      let count = kind == 3 then r.reg(span, CX) else Bits.and(r.reg(span, CX) - 1, ones(span))
+      let zero? = any?(r.flags, Flag.ZERO)
       let taken? = match kind do
         0 => count != 0 && !zero?
         1 => count != 0 && zero?
@@ -256,7 +260,7 @@ make DecodedInstruction do
       end
       let following = r.eip + nextOffset
       let target = m.checkJumpTarget(taken? then Bits.and(following + distance, mask) else following)
-      r.withReg(span, 1, count).withEip(target)
+      r.withReg(span, CX, count).withEip(target)
     end
   end
   foul compile(Jmp, [Distance(distance)]) do
@@ -307,12 +311,12 @@ make DecodedInstruction do
     let past = @past
     this.transfer do |m, r|
       let following = r.eip + past
-      any?(r.flags, 0x800) then m.interrupt(4, -1, true, following) else m.poke(Slot.EIP, following)
+      any?(r.flags, Flag.OVERFLOW) then m.interrupt(Fault.OVERFLOW, Fault.NO_CODE, true, following) else m.poke(Slot.EIP, following)
     end
   end
   foul compile(Icebp, _) do
     let past = @past
-    this.transfer { |m, r| m.interrupt(1, -1, false, r.eip + past) }
+    this.transfer { |m, r| m.interrupt(Fault.DEBUG, Fault.NO_CODE, false, r.eip + past) }
   end
   foul compile(Bound, [Location(w, index), Location(_, limits)]) do
     let user = @code.user
@@ -354,17 +358,17 @@ make DecodedInstruction do
   # ---------------------------------------------------------------------------
   foul compile(Nop, _)  = this.simple { |_, r| r }
   foul compile(Hlt, _)  = this.effect(EndBlockAndCheck) { |m, _| m.halt }
-  foul compile(Wait, _) = this.effect(Next) { |m, _| fault(7, -1) if Bits.and(m.peek(Slot.CR0), 10) == 10 }
+  foul compile(Wait, _) = this.effect(Next) { |m, _| fault(Fault.NO_COPROCESSOR) if any?(m.peek(Slot.CR0), Cr0.MONITOR) && any?(m.peek(Slot.CR0), Cr0.TASK_SWITCHED) }
   foul compile(Escape, [Location(_, where)]) do
     let run = compileEscape(@code, @opcode, byte(@code, @at), where)
     this.simple do |m, r|
-      fault(7, -1) if any?(m.peek(Slot.CR0), 12)
+      fault(Fault.NO_COPROCESSOR) if any?(m.peek(Slot.CR0), Cr0.EMULATED + Cr0.TASK_SWITCHED)
       run(m, r)
     end
   end
   foul compile(Clts, _) = this.effect(Next) do |m, _|
     m.requireRing0
-    m.poke(Slot.CR0, Bits.and(m.peek(Slot.CR0), 0xFFFFFFF7))
+    m.poke(Slot.CR0, without(m.peek(Slot.CR0), Cr0.TASK_SWITCHED))
   end
   # Raises a selector's requested level to that of another. A level that stays
   # is not written, even to memory that is read-only.
@@ -388,7 +392,7 @@ make DecodedInstruction do
   foul compile(Smsw, [Location(w, to)]) = this.store(Location(w, to)) { |m, _| Bits.and(m.peek(Slot.CR0), ones(w)) }
   foul compile(Lldt, [from]) = this.withSelector(from) do |m, r, selector|
     m.requireRing0
-    m.loadLocalTable(selector(m, r), 13)
+    m.loadLocalTable(selector(m, r), Fault.PROTECTION)
     r
   end
   foul compile(Ltr, [from]) = this.withSelector(from) do |m, r, selector|
@@ -548,8 +552,8 @@ make DecodedInstruction do
     # Adjusts AL or AX.
     foul adjustAccumulator(w: Integer, how: Integer -> Integer -> ValueAndFlags) -> Step do
       this.simple do |_, r|
-        let (value, flags) = how(r.reg(w, 0), r.flags)
-        r.withRegAndFlags(w, 0, value, flags)
+        let (value, flags) = how(r.reg(w, AX), r.flags)
+        r.withRegAndFlags(w, AX, value, flags)
       end
     end
 
