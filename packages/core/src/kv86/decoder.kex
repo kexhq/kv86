@@ -1,20 +1,17 @@
 # Decoding: from bytes to closures.
 #
-# An instruction becomes one closure over what its encoding says, and a
-# straight run of them a block, which the processor keeps by its address.
+# KV86.Opcodes says which instruction an opcode is and where its operands
+# are. Here they are read, and KV86.Instructions makes the closure. A
+# straight run of them is a block, which the processor keeps by its address.
 module KV86.Decoder
 
 using KV86.Cells
 using KV86.Word
 using KV86.Slot
-using KV86.Alu
-using KV86.Memory
-using KV86.Registers
 using KV86.Operands
-using KV86.Segments
-using KV86.Strings
-using KV86.Devices, only: [portIn, portOut]
 using KV86.Extended
+using KV86.Opcodes
+using KV86.Instructions
 
 # Decodes the instruction at the start of +code+.
 foul instruction(code: Code) -> Step = prefixed(code, 0)
@@ -36,589 +33,95 @@ private do
       0xF3 => prefixed(Code { ...code, repeat: opcode }, at + 1)
       0x0F => do
         let second = byte(code, at + 1)
-        if code.locked? && !lockable?(code, 0x0F00 + second, at + 2)
-          undefined
-        else
-          extended(code, second, at + 2)
-        end
+        meant(code, second, at + 2, extendedMeaning(second))
       end
-      _ => do
-        if code.locked? && !lockable?(code, opcode, at + 1)
-          undefined
-        else
-          opcode < 0x40 then low(code, opcode, at + 1) else general(code, opcode, at + 1)
-        end
-      end
+      _    => meant(code, opcode, at + 1, meaning(opcode))
+    end
+  end
+
+  meant : Code -> Integer -> Integer -> Meaning? -> Step
+  foul meant(code, opcode, at, Just(One(instruction))) = decoded(code, opcode, at, instruction)
+  foul meant(code, opcode, at, Just(Eight(instructions))) do
+    let field = Bits.and(Bits.shiftRight(byte(code, at), 3), 7)
+    meant(code, opcode, at, instructions.at(field).map { |instruction| One(instruction) })
+  end
+  foul meant(_, _, _, None) = undefined
+
+  foul decoded(code: Code, opcode: Integer, at: Integer, instruction: Instruction) -> Step do
+    let places = instruction.operands
+    let where = places.any?(~modrm?) then Just(operand(code, at)) else None
+    # A wrong LOCK comes first: before an instruction that is too long.
+    return undefined if code.locked? && !lockable?(instruction, where)
+    let start = Reading { code: code, opcode: opcode, where: where, past: where.map(&.past).or(at) }
+    let w = instruction.bytes? then 8 else width(code)
+    let reading = places.reduce(start) { |sofar, place| sofar.read(place, w) }
+    let operands = reading.found.reverse
+    if operands.contains?(Missing)
+      undefined
+    else
+      work(Form { code: code, opcode: opcode, at: at, past: reading.past, width: w }, instruction.operation, operands)
     end
   end
 
   # LOCK is only for instructions that change memory.
-  foul lockable?(code: Code, opcode: Integer, at: Integer) -> Bool do
-    let candidate? = if opcode < 0x38
-      Bits.and(opcode, 7) < 2
-    else
-      match opcode do
-        0x80, 0x81, 0x82, 0x83, 0x86, 0x87, 0xF6, 0xF7, 0xFE, 0xFF => true
-        0x0FAB, 0x0FB3, 0x0FBB, 0x0FBA => true
-        _ => false
-      end
-    end
-    if candidate?
-      let modrm = byte(code, at)
-      let field = Bits.and(Bits.shiftRight(modrm, 3), 7)
-      let form? = match opcode do
-        0x80, 0x81, 0x82, 0x83 => field != 7
-        0xF6, 0xF7 => field == 2 || field == 3
-        0xFE, 0xFF => field < 2
-        0x0FBA => field > 4
-        _ => true
-      end
-      modrm < 0xC0 && form?
-    else
-      false
-    end
+  let lockable?(instruction: Instruction, where: Operand?) -> Bool do
+    let first? = [Either, Sized(8, Either)].contains?(instruction.operands.first.or(Register))
+    first? && where.map(~memory?).or(false) && CHANGING.contains?(instruction.operation)
   end
 
-  # ---------------------------------------------------------------------------
-  # 00-3F: arithmetic, and a few that fill the gaps
-  # ---------------------------------------------------------------------------
-  foul low(code: Code, opcode: Integer, at: Integer) -> Step do
-    let form = Bits.and(opcode, 7)
-    if form < 6
-      arithmetic(code, Bits.shiftRight(opcode, 3), form, at)
-    else
-      let segment = Bits.shiftRight(opcode, 3)
-      let w = width(code)
-      match opcode do
-        0x06, 0x0E, 0x16, 0x1E => plain(at) { |m| m.push(w, m.peek(Slot.SELECTOR + segment)) }
-        0x07, 0x17, 0x1F => popSegment(code, segment, at)
-        0x27 => plain(at) { |m| m.setReg(8, 0, m.decimalAdjust(m.reg(8, 0), 1)) }
-        0x2F => plain(at) { |m| m.setReg(8, 0, m.decimalAdjust(m.reg(8, 0), -1)) }
-        0x37 => plain(at) { |m| m.setReg(16, 0, m.asciiAdjust(m.reg(16, 0), 1)) }
-        _    => plain(at) { |m| m.setReg(16, 0, m.asciiAdjust(m.reg(16, 0), -1)) }
-      end
-    end
-  end
+  let CHANGING = [Add, Or, Adc, Sbb, And, Sub, Xor, Inc, Dec, Not, Neg, Xchg, Bts, Btr, Btc]
 
-  foul arithmetic(code: Code, operation: Integer, form: Integer, at: Integer) -> Step do
-    let w = widthOf(code, form)
-    if form >= 4
-      let value = immediate(code, at, w)
-      let past = at + w / 8
-      if operation == 7
-        plain(past) { |m| m.subtract(w, m.reg(w, 0), value, 0) }
-      else
-        plain(past) { |m| m.setReg(w, 0, m.operate(operation, w, m.reg(w, 0), value)) }
-      end
-    else
-      let where = operand(code, at)
-      let index = where.field
-      if form < 2
-        combine(code, operation, w, where, where.past) { |m| m.reg(w, index) }
-      else
-        let from = reader(code, where, w)
-        if operation == 7
-          plain(where.past) { |m| m.subtract(w, m.reg(w, index), from(m), 0) }
-        else
-          plain(where.past) do |m|
-            let value = from(m)
-            m.setReg(w, index, m.operate(operation, w, m.reg(w, index), value))
-          end
-        end
-      end
-    end
-  end
+  modrm? : Place -> Bool
+  let modrm?(Sized(_, place)) = modrm?(place)
+  let modrm?(place)           = [Field, Either, Loose, Opcodes.Memory, SegmentField].contains?(place)
 
-  # An operation on +where+ with whatever +value+ reads.
-  foul combine(
-    code: Code,
-    operation: Integer,
-    w: Integer,
-    where: Operand,
-    past: Integer,
-    value: Machine -> Integer
-  ) -> Step do
-    if operation == 7
-      let from = reader(code, where, w)
-      plain(past) { |m| m.subtract(w, from(m), value(m), 0) }
-    else
-      plain(past, changing(code, where, w) { |m, old| m.operate(operation, w, old, value(m)) })
-    end
-  end
-
-  # ---------------------------------------------------------------------------
-  # 40-FF
-  # ---------------------------------------------------------------------------
-  foul general(code: Code, opcode: Integer, at: Integer) -> Step do
-    match Bits.shiftRight(opcode, 4) do
-      4  => step(code, opcode, at)
-      5  => stackRegister(code, opcode, at)
-      6  => sixties(code, opcode, at)
-      7  => jumpIf(code, Bits.and(opcode, 15), at, 8)
-      8  => eighties(code, opcode, at)
-      9  => nineties(code, opcode, at)
-      10 => tens(code, opcode, at)
-      11 => do
-        let w = opcode < 0xB8 then 8 else width(code)
-        let value = immediate(code, at, w)
-        let index = Bits.and(opcode, 7)
-        plain(at + w / 8) { |m| m.setReg(w, index, value) }
-      end
-      12 => twelves(code, opcode, at)
-      13 => thirteens(code, opcode, at)
-      14 => fourteens(code, opcode, at)
-      _  => fifteens(code, opcode, at)
-    end
-  end
-
-  foul step(code: Code, opcode: Integer, at: Integer) -> Step do
-    let w = width(code)
-    let index = Bits.and(opcode, 7)
-    if opcode < 0x48
-      plain(at) { |m| m.setReg(w, index, m.increment(w, m.reg(w, index))) }
-    else
-      plain(at) { |m| m.setReg(w, index, m.decrement(w, m.reg(w, index))) }
-    end
-  end
-
-  foul stackRegister(code: Code, opcode: Integer, at: Integer) -> Step do
-    let w = width(code)
-    let index = Bits.and(opcode, 7)
-    if opcode < 0x58
-      plain(at) { |m| m.push(w, m.reg(w, index)) }
-    else
-      plain(at) { |m| m.setReg(w, index, m.pop(w)) }
-    end
-  end
-
-  foul sixties(code: Code, opcode: Integer, at: Integer) -> Step do
-    let w = width(code)
-    match opcode do
-      0x60 => plain(at) { |m| m.pushAll(w) }
-      0x61 => plain(at) { |m| m.popAll(w) }
-      0x62 => do
-        let where = operand(code, at)
-        if memory?(where)
-          let from = source(where, w)
-          let user = code.user
-          let index = where.field
-          plain(where.past) { |m| m.bound(user, w, from(m), signed(m.reg(w, index), w)) }
-        else
-          undefined
-        end
-      end
-      0x63 => do
-        let where = operand(code, at)
-        let index = where.field
-        let load = reader(code, where, 16)
-        let save = writer(code, where, 16)
-        plain(where.past) do |m|
-          fault(6, -1) if !m.protected? || m.virtual?
-          let old = load(m)
-          let raised = m.adjustLevel(old, m.reg(16, index))
-          # A level that stays is not written, even to memory that is read-only.
-          save(m, raised) if raised != old
-        end
-      end
-      0x68 => do
-        let value = immediate(code, at, w)
-        plain(at + w / 8) { |m| m.push(w, value) }
-      end
-      0x6A => do
-        let value = Bits.and(signed(immediate(code, at, 8), 8), ones(w))
-        plain(at + 1) { |m| m.push(w, value) }
-      end
-      0x69, 0x6B => do
-        let where = operand(code, at)
-        let from = reader(code, where, w)
-        let size = opcode == 0x69 then w else 8
-        let value = Bits.and(signed(immediate(code, where.past, size), size), ones(w))
-        let index = where.field
-        plain(where.past + size / 8) { |m| m.setReg(w, index, m.multiplySigned(w, from(m), value)) }
-      end
-      0x6C, 0x6D, 0x6E, 0x6F => stringOf(code, opcode, at)
-      _ => undefined
-    end
-  end
-
-  foul stringOf(code: Code, opcode: Integer, at: Integer) -> Step do
-    let work = Strings.decoded(code, opcode, at)
-    if code.repeat == 0
-      plain(at) { |m| m.once(work) }
-    else
-      leaving(at) { |m| m.repeated(work) }
-    end
-  end
-
-  foul eighties(code: Code, opcode: Integer, at: Integer) -> Step do
-    let where = operand(code, at)
-    let index = where.field
-    let w = widthOf(code, opcode)
-    match opcode do
-      0x80, 0x81, 0x82, 0x83 => do
-        let size = opcode == 0x81 then w else 8
-        let value = Bits.and(signed(immediate(code, where.past, size), size), ones(w))
-        combine(code, index, w, where, where.past + size / 8) { |_| value }
-      end
-      0x84, 0x85 => do
-        let from = reader(code, where, w)
-        plain(where.past) { |m| m.logic(w, Bits.and(from(m), m.reg(w, index))) }
-      end
-      0x86, 0x87 => do
-        plain(where.past, changing(code, where, w) { |m, old| m.exchange(w, index, old) })
-      end
-      0x88, 0x89 => do
-        let save = writer(code, where, w)
-        plain(where.past) { |m| save(m, m.reg(w, index)) }
-      end
-      0x8A, 0x8B => do
-        let from = reader(code, where, w)
-        plain(where.past) { |m| m.setReg(w, index, from(m)) }
-      end
-      0x8C => do
-        # To a register it is as wide as the operand; to memory always a word.
-        let save = writer(code, where, memory?(where) then 16 else width(code))
-        if index > 5
-          undefined
-        else
-          plain(where.past) { |m| save(m, m.peek(Slot.SELECTOR + index)) }
-        end
-      end
-      0x8D => do
-        let offset = where.offset
-        let full = width(code)
-        if memory?(where)
-          plain(where.past) { |m| m.setReg(full, index, Bits.and(offset(m), ones(full))) }
-        else
-          undefined
-        end
-      end
-      0x8E => do
-        let from = reader(code, where, 16)
-        if index > 5 || index == 1
-          undefined
-        elif index == 2
-          Step { kind: Masking, length: where.past, run: { |m| m.load(2, from(m)) } }
-        else
-          plain(where.past) { |m| m.load(index, from(m)) }
-        end
-      end
-      _ => do
-        let save = writer(code, where, width(code))
-        let full = width(code)
-        index == 0 then plain(where.past) { |m| m.popInto(full, save) } else undefined
-      end
-    end
-  end
-
-  foul nineties(code: Code, opcode: Integer, at: Integer) -> Step do
-    let w = width(code)
-    let index = Bits.and(opcode, 7)
-    match opcode do
-      0x90 => plain(at) { |_| () }
-      0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97 =>
-        plain(at) { |m| m.setReg(w, 0, m.exchange(w, index, m.reg(w, 0))) }
-      0x98 => plain(at) { |m| m.setReg(w, 0, Bits.and(signed(m.reg(w / 2, 0), w / 2), ones(w))) }
-      0x99 => plain(at) { |m| m.setReg(w, 2, bit(m.reg(w, 0), w - 1) * ones(w)) }
-      0x9A => do
-        let offset = immediate(code, at, w)
-        let selector = immediate(code, at + w / 8, 16)
-        let past = at + w / 8 + 2
-        leaving(past) { |m| m.callFar(w, selector, offset, m.peek(Slot.EIP) + past) }
-      end
-      0x9B => plain(at) { |m| fault(7, -1) if Bits.and(m.peek(Slot.CR0), 10) == 10 }
-      0x9C => plain(at) { |m| m.pushFlags(w) }
-      0x9D => Step { kind: Stopping, length: at, run: { |m| m.popFlags(w) } }
-      0x9E => plain(at) do |m|
-        m.poke(
-          Slot.FLAGS,
-          Bits.or(Bits.and(m.peek(Slot.FLAGS), 0x800), Bits.and(m.reg(8, 4), 0xD5))
-        )
-      end
-      _ => plain(at) { |m| m.setReg(8, 4, Bits.and(m.eflags, 0xFF)) }
-    end
-  end
-
-  foul tens(code: Code, opcode: Integer, at: Integer) -> Step do
-    let w = widthOf(code, opcode)
-    match opcode do
-      0xA0, 0xA1, 0xA2, 0xA3 => do
-        let span = code.far? then 32 else 16
-        let offset = immediate(code, at, span)
-        let segment = code.segment < 0 then 3 else code.segment
-        let user = code.user
-        let past = at + span / 8
-        let size = w / 8
-        if opcode < 0xA2
-          plain(past) do |m|
-            m.setReg(w, 0, m.rd(user, w, m.linear(Slot.READ + segment, offset, size)))
-          end
-        else
-          plain(past) do |m|
-            m.wr(user, w, m.linear(Slot.WRITE + segment, offset, size), m.reg(w, 0))
-          end
-        end
-      end
-      0xA8, 0xA9 => do
-        let value = immediate(code, at, w)
-        plain(at + w / 8) { |m| m.logic(w, Bits.and(m.reg(w, 0), value)) }
-      end
-      _ => stringOf(code, opcode, at)
-    end
-  end
-
-  foul twelves(code: Code, opcode: Integer, at: Integer) -> Step do
-    let w = width(code)
-    match opcode do
-      0xC0, 0xC1 => do
-        let where = operand(code, at)
-        let count = immediate(code, where.past, 8)
-        shifting(code, opcode, where, where.past + 1) { |_| count }
-      end
-      0xC2 => do
-        let extra = immediate(code, at, 16)
-        leaving(at + 2) { |m| m.returnNear(w, extra) }
-      end
-      0xC3 => leaving(at) { |m| m.returnNear(w, 0) }
-      0xC4 => loadPointer(code, 0, at)
-      0xC5 => loadPointer(code, 3, at)
-      0xC6, 0xC7 => do
-        let where = operand(code, at)
-        let size = widthOf(code, opcode)
-        let value = immediate(code, where.past, size)
-        let save = writer(code, where, size)
-        where.field == 0 then plain(where.past + size / 8) { |m| save(m, value) } else undefined
-      end
-      0xC8 => do
-        let bytes = immediate(code, at, 16)
-        let depth = Bits.and(immediate(code, at + 2, 8), 31)
-        plain(at + 3) { |m| m.enterFrame(w, bytes, depth) }
-      end
-      0xC9 => plain(at) { |m| m.leaveFrame(w) }
-      0xCA => do
-        let extra = immediate(code, at, 16)
-        leaving(at + 2) { |m| m.returnFar(w, extra) }
-      end
-      0xCB => leaving(at) { |m| m.returnFar(w, 0) }
-      0xCC => leaving(at) { |m| m.softwareInterrupt(3, at) }
-      0xCD => do
-        let vector = immediate(code, at, 8)
-        leaving(at + 1) { |m| m.softwareInterrupt(vector, at + 1) }
-      end
-      0xCE => leaving(at) do |m|
-        if any?(m.peek(Slot.FLAGS), 0x800)
-          m.interrupt(4, -1, true, m.peek(Slot.EIP) + at)
-        else
-          m.poke(Slot.EIP, m.peek(Slot.EIP) + at)
-        end
-      end
-      _ => leaving(at) { |m| m.returnFromInterrupt(w) }
-    end
-  end
-
-  thirteens : Code -> Integer -> Integer -> Step
-  foul thirteens(code, 0xD4, at) do
-    let base = immediate(code, at, 8)
-    plain(at + 1) do |m|
-      fault(0, -1) if base == 0
-      let al = m.reg(8, 0)
-      m.setReg(16, 0, Bits.or(Bits.shiftLeft(al / base, 8), al % base))
-      m.logic(8, al % base)
-    end
-  end
-  foul thirteens(code, 0xD5, at) do
-    let base = immediate(code, at, 8)
-    plain(at + 1) do |m|
-      let ax = m.reg(16, 0)
-      let al = Bits.and(Bits.shiftRight(ax, 8) * base, 0xFF)
-      m.setReg(16, 0, m.add(8, al, Bits.and(ax, 0xFF), 0))
-    end
-  end
-  foul thirteens(_, 0xD6, at) = plain(at) { |m| m.setReg(8, 0, m.carry * 0xFF) }
-  foul thirteens(code, 0xD7, at) do
-    let span = code.far? then 32 else 16
-    let segment = code.segment < 0 then 3 else code.segment
-    let user = code.user
-    plain(at) do |m|
-      let offset = Bits.and(m.reg(span, 3) + m.reg(8, 0), ones(span))
-      m.setReg(8, 0, m.rd8(user, m.linear(Slot.READ + segment, offset, 1)))
-    end
-  end
-  foul thirteens(code, opcode, at) do
-    let where = operand(code, at)
-    if opcode < 0xD2
-      shifting(code, opcode, where, where.past) { |_| 1 }
-    elif opcode < 0xD4
-      shifting(code, opcode, where, where.past) { |m| m.reg(8, 1) }
-    else
-      # There is no 80387: its instructions do nothing, which is how
-      # software finds out, unless CR0 says to trap them.
-      plain(where.past) { |m| fault(7, -1) if any?(m.peek(Slot.CR0), 12) }
-    end
-  end
-
-  foul fourteens(code: Code, opcode: Integer, at: Integer) -> Step do
-    let w = width(code)
-    match opcode do
-      0xE0, 0xE1, 0xE2, 0xE3 => looping(code, opcode, at)
-      0xE4, 0xE5 => do
-        let port = immediate(code, at, 8)
-        input(widthOf(code, opcode), at + 1) { |_| port }
-      end
-      0xE6, 0xE7 => do
-        let port = immediate(code, at, 8)
-        output(widthOf(code, opcode), at + 1) { |_| port }
-      end
-      0xEC, 0xED => input(widthOf(code, opcode), at) { |m| m.reg(16, 2) }
-      0xEE, 0xEF => output(widthOf(code, opcode), at) { |m| m.reg(16, 2) }
-      0xE8 => do
-        let distance = immediate(code, at, w)
-        let past = at + w / 8
-        leaving(past) do |m|
-          let following = m.peek(Slot.EIP) + past
-          m.callNear(w, following + distance, following)
-        end
-      end
-      0xE9 => do
-        let distance = immediate(code, at, w)
-        let past = at + w / 8
-        leaving(past) { |m| m.jumpNear(Bits.and(m.peek(Slot.EIP) + past + distance, ones(w))) }
-      end
-      0xEA => do
-        let offset = immediate(code, at, w)
-        let selector = immediate(code, at + w / 8, 16)
-        let past = at + w / 8 + 2
-        leaving(past) { |m| m.jumpFar(w, selector, offset, m.peek(Slot.EIP) + past) }
-      end
-      _ => do
-        let distance = signed(immediate(code, at, 8), 8)
-        leaving(at + 1) { |m| m.jumpNear(Bits.and(m.peek(Slot.EIP) + at + 1 + distance, ones(w))) }
-      end
-    end
-  end
-
-  foul input(w: Integer, past: Integer, port: Machine -> Integer) -> Step do
-    plain(past) do |m|
-      let from = port(m)
-      m.checkPort(from, w / 8)
-      m.setReg(w, 0, m.portIn(w, from))
-    end
-  end
-
-  foul output(w: Integer, past: Integer, port: Machine -> Integer) -> Step do
-    Step { kind: Stopping, length: past, run: { |m| m.outputNow(w, port(m)) } }
-  end
-
-  # LOOPNE, LOOPE, LOOP and JCXZ.
-  foul looping(code: Code, opcode: Integer, at: Integer) -> Step do
-    let w = width(code)
-    let span = code.far? then 32 else 16
-    let distance = signed(immediate(code, at, 8), 8) + at + 1
-    leaving(at + 1) do |m|
-      let count = opcode == 0xE3 then m.reg(span, 1) else Bits.and(m.reg(span, 1) - 1, ones(span))
-      let zero? = any?(m.peek(Slot.FLAGS), 0x40)
-      let taken? = match opcode do
-        0xE0 => count != 0 && !zero?
-        0xE1 => count != 0 && zero?
-        0xE2 => count != 0
-        _    => count == 0
-      end
-      let from = m.peek(Slot.EIP)
-      m.jumpNear(taken? then Bits.and(from + distance, ones(w)) else from + at + 1)
-      m.setReg(span, 1, count) if opcode != 0xE3
-    end
-  end
-
-  foul shifting(code: Code, opcode: Integer, where: Operand, past: Integer, count: Machine -> Integer) -> Step do
-    let w = widthOf(code, opcode)
-    let operation = where.field
-    plain(past, changing(code, where, w) { |m, old| m.shift(operation, w, old, count(m)) })
-  end
-
-  fifteens : Code -> Integer -> Integer -> Step
-  foul fifteens(_, 0xF1, at) = leaving(at) { |m| m.interrupt(1, -1, false, m.peek(Slot.EIP) + at) }
-  foul fifteens(_, 0xF4, at) = Step { kind: Stopping, length: at, run: { |m| m.halt } }
-  foul fifteens(_, 0xF5, at) = plain(at) { |m| m.poke(Slot.FLAGS, Bits.xor(m.peek(Slot.FLAGS), 1)) }
-  foul fifteens(_, 0xF8, at) = plain(at) { |m| m.poke(Slot.FLAGS, Bits.and(m.peek(Slot.FLAGS), 0xFFE)) }
-  foul fifteens(_, 0xF9, at) = plain(at) { |m| m.poke(Slot.FLAGS, Bits.or(m.peek(Slot.FLAGS), 1)) }
-  foul fifteens(_, 0xFA, at) = plain(at) { |m| m.enableInterrupts(0) }
-  foul fifteens(_, 0xFB, at) = Step { kind: Masking, length: at, run: { |m| m.enableInterrupts(0x200) } }
-  foul fifteens(_, 0xFC, at) = plain(at) { |m| m.poke(Slot.SYSTEM, Bits.and(m.peek(Slot.SYSTEM), 0x3FBFF)) }
-  foul fifteens(_, 0xFD, at) = plain(at) { |m| m.poke(Slot.SYSTEM, Bits.or(m.peek(Slot.SYSTEM), 0x400)) }
-  # F6, F7, FE and FF.
-  foul fifteens(code, opcode, at)
-    = opcode <= 0xF7 then unary(code, opcode, at) else lastGroup(code, opcode, at)
-
-  # F6 and F7.
-  foul unary(code: Code, opcode: Integer, at: Integer) -> Step do
-    let where = operand(code, at)
-    let w = widthOf(code, opcode)
-    let past = where.past
-    match where.field do
-      0, 1 => do
-        let from = reader(code, where, w)
-        let value = immediate(code, past, w)
-        plain(past + w / 8) { |m| m.logic(w, Bits.and(from(m), value)) }
-      end
-      2 => plain(past, changing(code, where, w) { |_, old| Bits.xor(old, ones(w)) })
-      3 => plain(past, changing(code, where, w) { |m, old| m.subtract(w, 0, old, 0) })
-      _ => do
-        let from = reader(code, where, w)
-        let operation = where.field
-        plain(past) { |m| m.multiplyOrDivide(operation, w, from(m)) }
-      end
-    end
-  end
-
-  # FE and FF.
-  foul lastGroup(code: Code, opcode: Integer, at: Integer) -> Step do
-    let where = operand(code, at)
-    let w = widthOf(code, opcode)
-    let past = where.past
-    let field = where.field
-    if field == 0
-      plain(past, changing(code, where, w) { |m, old| m.increment(w, old) })
-    elif field == 1
-      plain(past, changing(code, where, w) { |m, old| m.decrement(w, old) })
-    elif opcode == 0xFE || field == 7
-      undefined
-    elif field == 3 || field == 5
-      memory?(where) then farThrough(code, where, field == 3) else undefined
-    else
-      let from = reader(code, where, w)
-      match field do
-        2 => leaving(past) { |m| m.callNear(w, from(m), m.peek(Slot.EIP) + past) }
-        4 => leaving(past) { |m| m.jumpNear(from(m)) }
-        _ => plain(past) { |m| m.push(w, from(m)) }
-      end
-    end
-  end
-
-  # A far call or jump through a pointer in memory.
-  foul farThrough(code: Code, where: Operand, call?: Bool) -> Step do
-    let w = width(code)
-    let from = source(where, w + 16)
-    let user = code.user
-    let past = where.past
-    leaving(past) do |m|
-      let at = from(m)
-      let offset = m.rd(user, w, at)
-      let selector = m.rd16(user, low32(at + w / 8))
-      let following = m.peek(Slot.EIP) + past
-      if call?
-        m.callFar(w, selector, offset, following)
-      else
-        m.jumpFar(w, selector, offset, following)
-      end
-    end
+  # The operands read so far, the last one first, and where the next byte is.
+  record Reading do
+    code   : Code
+    opcode : Integer
+    where  : Operand?                          # what ModRM names
+    past   : Integer
+    found  : [Found] = []
   end
 end
 
-make Machine do
+make Reading do
   private do
-    foul outputNow(w: Integer, port: Integer) -> Void do
-      this.checkPort(port, w / 8)
-      this.portOut(w, port, this.reg(w, 0))
+    read :> Place -> Integer -> Reading
+    foul read(Sized(size, place), _)  = this.read(place, size)
+    foul read(Register, w)            = this.adding(Placed(w, registerOperand(Bits.and(@opcode, 7))))
+    foul read(Condition, _)           = this.adding(Number(Bits.and(@opcode, 15)))
+    foul read(Fixed(index), w)        = this.adding(Placed(w, registerOperand(index)))
+    foul read(Constant(value), _)     = this.adding(Number(value))
+    foul read(Segment(index), _)      = this.adding(Selector(index))
+    foul read(Field, w)               = this.adding(Placed(w, registerOperand(this.field)))
+    foul read(SegmentField, _)        = this.adding(this.field > 5 then Missing else Selector(this.field))
+    foul read(Either, w)              = this.named { |where| Placed(w, where) }
+    foul read(Loose, w)               = this.named { |where| Placed(memory?(where) then 16 else w, where) }
+    foul read(Opcodes.Memory, w)      = this.named { |where| memory?(where) then Placed(w, where) else Missing }
+    foul read(Immediate, w)           = this.taking(w) { |value| Number(value) }
+    foul read(SignedByte, w)          = this.taking(8) { |value| Number(Bits.and(signed(value, 8), ones(w))) }
+    foul read(Relative, w)            = this.taking(w) { |value| Distance(signed(value, w)) }
+    foul read(Pointer, w) do
+      let offset = immediate(@code, @past, w)
+      let selector = immediate(@code, @past + w / 8, 16)
+      Reading { ...this, past: @past + w / 8 + 2, found: [Far(selector, offset) | @found] }
+    end
+    foul read(Direct, w) do
+      let code = @code
+      this.taking(code.far? then 32 else 16) { |offset| Placed(w, memoryOperand(code, offset)) }
+    end
+
+    let adding(found: Found) -> Reading = New { found: [found | @found] }
+
+    let field -> Integer = @where.map(&.field).or(0)
+
+    let named(by: Operand -> Found) -> Reading = this.adding(@where.map(by).or(Missing))
+
+    # Reads a number of +size+ bits.
+    foul taking(size: Integer, by: Integer -> Found) -> Reading do
+      let value = immediate(@code, @past, size)
+      New { past: @past + size / 8, found: [by(value) | @found] }
     end
   end
 end

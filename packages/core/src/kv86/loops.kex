@@ -1,15 +1,6 @@
-# Loops with a position in them. Unlike with +times+ and +eachIndexed+, the
+# A loop over numbers with their positions. Unlike with +eachIndexed+, the
 # checker knows here that the position is an Integer.
 module KV86.Loops
-
-# Calls +act+ with 0 up to but not including +count+.
-foul repeat(count: Integer, act: Integer -> Void) -> Void do
-  var i = 0
-  while i < count do
-    act(i)
-    i += 1
-  end
-end
 
 # Calls +act+ with each value and its position.
 foul numbered(values: [Integer], act: Integer -> Integer -> Void) -> Void

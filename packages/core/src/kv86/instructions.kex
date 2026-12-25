@@ -1,0 +1,591 @@
+# What each instruction does: a closure over its operands, which KV86.Decoder
+# has read. Whatever is known while decoding is settled outside the closure.
+module KV86.Instructions
+
+using KV86.Cells
+using KV86.Word
+using KV86.Slot
+using KV86.Alu
+using KV86.Memory
+using KV86.Registers
+using KV86.Operands
+using KV86.Segments
+using KV86.Strings
+using KV86.Devices, only: [portIn, portOut]
+using KV86.Bios
+using KV86.Extended
+using KV86.Opcodes
+
+# An operand that has been read.
+type Found = Placed(Integer, Operand)          # so many bits, in a register or memory
+           | Number(Integer)
+           | Distance(Integer)                 # from the next instruction
+           | Selector(Integer)                 # a segment register
+           | Far(Integer, Integer)             # a selector and an offset
+           | Missing                           # not allowed here
+
+# The instruction around the operands.
+record Form do
+  code   : Code
+  opcode : Integer
+  at     : Integer                             # where the byte after the opcode is
+  past   : Integer                             # where the next instruction is
+  width  : Integer
+end
+
+work : Form -> Operation -> [Found] -> Step
+
+# ---------------------------------------------------------------------------
+# Moving
+# ---------------------------------------------------------------------------
+foul work(form, Mov, [Selector(1), _]) = undefined
+foul work(form, Mov, [Selector(index), from]) do
+  let value = form.value(from)
+  Step { kind: (index == 2 then Masking else Plain), length: form.past, run: { |m| m.load(index, value(m)) } }
+end
+foul work(form, Mov, [to, Selector(index)]) do
+  let save = form.saving(to)
+  form.plain { |m| save(m, m.peek(Slot.SELECTOR + index)) }
+end
+foul work(form, Mov, [to, Number(value)]) do
+  let save = form.saving(to)
+  form.plain { |m| save(m, value) }
+end
+foul work(form, Mov, [to, from]) do
+  let save = form.saving(to)
+  let value = form.value(from)
+  form.plain { |m| save(m, value(m)) }
+end
+foul work(form, Movzx, [to, from]) = work(form, Mov, [to, from])
+foul work(form, Movsx, [Placed(w, to), Placed(size, from)]) do
+  let save = form.saving(Placed(w, to))
+  let value = form.value(Placed(size, from))
+  form.plain { |m| save(m, Bits.and(signed(value(m), size), ones(w))) }
+end
+foul work(form, Xchg, [Placed(w, to), Placed(_, from)]) do
+  let index = from.index
+  form.change(Placed(w, to)) { |m, old| m.exchange(w, index, old) }
+end
+foul work(form, Lea, [Placed(w, to), Placed(_, from)]) do
+  let index = to.index
+  let offset = from.offset
+  form.plain { |m| m.setReg(w, index, Bits.and(offset(m), ones(w))) }
+end
+foul work(form, LoadPointer, [Selector(segment), Placed(w, to), Placed(_, from)]) do
+  let user = form.code.user
+  let index = to.index
+  let place = source(from, w + 16)
+  let kind = segment == 2 then Stopping else Plain
+  Step { kind: kind, length: form.past, run: { |m| m.loadPointerNow(user, w, segment, index, place(m)) } }
+end
+foul work(form, Xlat, _) do
+  let code = form.code
+  let span = code.far? then 32 else 16
+  let segment = code.segment < 0 then 3 else code.segment
+  let user = code.user
+  form.plain do |m|
+    let offset = Bits.and(m.reg(span, 3) + m.reg(8, 0), ones(span))
+    m.setReg(8, 0, m.rd8(user, m.linear(Slot.READ + segment, offset, 1)))
+  end
+end
+
+# ---------------------------------------------------------------------------
+# The stack
+# ---------------------------------------------------------------------------
+foul work(form, Push, [Selector(index)]) do
+  let w = form.width
+  form.plain { |m| m.push(w, m.peek(Slot.SELECTOR + index)) }
+end
+foul work(form, Push, [from]) do
+  let w = form.width
+  let value = form.value(from)
+  form.plain { |m| m.push(w, value(m)) }
+end
+foul work(form, Pop, [Selector(index)]) do
+  let w = form.width
+  Step { kind: (index == 2 then Masking else Plain), length: form.past, run: { |m| m.popSegmentNow(w, index) } }
+end
+foul work(form, Pop, [Placed(w, to)]) do
+  let save = form.saving(Placed(w, to))
+  if memory?(to)
+    form.plain { |m| m.popInto(w, save) }
+  else
+    form.plain { |m| save(m, m.pop(w)) }
+  end
+end
+foul work(form, Pusha, _) = form.sized { |m, w| m.pushAll(w) }
+foul work(form, Popa, _)  = form.sized { |m, w| m.popAll(w) }
+foul work(form, Pushf, _) = form.sized { |m, w| m.pushFlags(w) }
+foul work(form, Leave, _) = form.sized { |m, w| m.leaveFrame(w) }
+foul work(form, Popf, _) do
+  let w = form.width
+  form.stopping { |m| m.popFlags(w) }
+end
+foul work(form, Enter, [Number(bytes), Number(depth)])
+  = form.sized { |m, w| m.enterFrame(w, bytes, Bits.and(depth, 31)) }
+
+# ---------------------------------------------------------------------------
+# Arithmetic
+# ---------------------------------------------------------------------------
+foul work(form, Add, [to, from]) = form.arithmetic(0, to, from)
+foul work(form, Or, [to, from])  = form.arithmetic(1, to, from)
+foul work(form, Adc, [to, from]) = form.arithmetic(2, to, from)
+foul work(form, Sbb, [to, from]) = form.arithmetic(3, to, from)
+foul work(form, And, [to, from]) = form.arithmetic(4, to, from)
+foul work(form, Sub, [to, from]) = form.arithmetic(5, to, from)
+foul work(form, Xor, [to, from]) = form.arithmetic(6, to, from)
+foul work(form, Cmp, [Placed(w, a), Number(b)]) do
+  let first = form.value(Placed(w, a))
+  form.plain { |m| m.subtract(w, first(m), b, 0) }
+end
+foul work(form, Cmp, [Placed(w, a), b]) do
+  let first = form.value(Placed(w, a))
+  let second = form.value(b)
+  form.plain { |m| m.subtract(w, first(m), second(m), 0) }
+end
+foul work(form, Test, [Placed(w, a), b]) do
+  let first = form.value(Placed(w, a))
+  let second = form.value(b)
+  form.plain { |m| m.logic(w, Bits.and(first(m), second(m))) }
+end
+foul work(form, Inc, [Placed(w, to)]) = form.change(Placed(w, to)) { |m, old| m.increment(w, old) }
+foul work(form, Dec, [Placed(w, to)]) = form.change(Placed(w, to)) { |m, old| m.decrement(w, old) }
+foul work(form, Not, [Placed(w, to)]) = form.change(Placed(w, to)) { |_, old| Bits.xor(old, ones(w)) }
+foul work(form, Neg, [Placed(w, to)]) = form.change(Placed(w, to)) { |m, old| m.subtract(w, 0, old, 0) }
+foul work(form, Rol, [to, by]) = form.shifting(0, to, by)
+foul work(form, Ror, [to, by]) = form.shifting(1, to, by)
+foul work(form, Rcl, [to, by]) = form.shifting(2, to, by)
+foul work(form, Rcr, [to, by]) = form.shifting(3, to, by)
+foul work(form, Shl, [to, by]) = form.shifting(4, to, by)
+foul work(form, Shr, [to, by]) = form.shifting(5, to, by)
+foul work(form, Sal, [to, by]) = form.shifting(6, to, by)
+foul work(form, Sar, [to, by]) = form.shifting(7, to, by)
+foul work(form, Shld, [Placed(w, to), from, by]) do
+  let other = form.value(from)
+  let count = form.value(by)
+  form.change(Placed(w, to)) { |m, old| m.shiftLeftDouble(w, old, other(m), count(m)) }
+end
+foul work(form, Shrd, [Placed(w, to), from, by]) do
+  let other = form.value(from)
+  let count = form.value(by)
+  form.change(Placed(w, to)) { |m, old| m.shiftRightDouble(w, old, other(m), count(m)) }
+end
+foul work(form, Mul, [by])  = form.multiplying(4, by)
+foul work(form, Imul, [by]) = form.multiplying(5, by)
+foul work(form, Div, [by])  = form.multiplying(6, by)
+foul work(form, Idiv, [by]) = form.multiplying(7, by)
+foul work(form, Imul, [Placed(w, to), from, by]) do
+  let save = form.saving(Placed(w, to))
+  let a = form.value(from)
+  let b = form.value(by)
+  form.plain { |m| save(m, m.multiplySigned(w, a(m), b(m))) }
+end
+foul work(form, Cbw, _) = form.sized { |m, w| m.setReg(w, 0, Bits.and(signed(m.reg(w / 2, 0), w / 2), ones(w))) }
+foul work(form, Cwd, _) = form.sized { |m, w| m.setReg(w, 2, bit(m.reg(w, 0), w - 1) * ones(w)) }
+foul work(form, Daa, _) = form.plain { |m| m.setReg(8, 0, m.decimalAdjust(m.reg(8, 0), 1)) }
+foul work(form, Das, _) = form.plain { |m| m.setReg(8, 0, m.decimalAdjust(m.reg(8, 0), -1)) }
+foul work(form, Aaa, _) = form.plain { |m| m.setReg(16, 0, m.asciiAdjust(m.reg(16, 0), 1)) }
+foul work(form, Aas, _) = form.plain { |m| m.setReg(16, 0, m.asciiAdjust(m.reg(16, 0), -1)) }
+foul work(form, Aam, [Number(base)]) = form.plain do |m|
+  fault(0, -1) if base == 0
+  let al = m.reg(8, 0)
+  m.setReg(16, 0, Bits.or(Bits.shiftLeft(al / base, 8), al % base))
+  m.logic(8, al % base)
+end
+foul work(form, Aad, [Number(base)]) = form.plain do |m|
+  let ax = m.reg(16, 0)
+  let al = Bits.and(Bits.shiftRight(ax, 8) * base, 0xFF)
+  m.setReg(16, 0, m.add(8, al, Bits.and(ax, 0xFF), 0))
+end
+
+# ---------------------------------------------------------------------------
+# Bits
+# ---------------------------------------------------------------------------
+foul work(form, Bt, [to, index])  = form.bitTest(0, to, index)
+foul work(form, Bts, [to, index]) = form.bitTest(1, to, index)
+foul work(form, Btr, [to, index]) = form.bitTest(2, to, index)
+foul work(form, Btc, [to, index]) = form.bitTest(3, to, index)
+foul work(form, Bsf, [to, from])  = form.scanning(to, from, true)
+foul work(form, Bsr, [to, from])  = form.scanning(to, from, false)
+foul work(form, SetIf, [Number(condition), to]) do
+  let save = form.saving(to)
+  form.plain { |m| save(m, m.holds?(condition) then 1 else 0) }
+end
+
+# ---------------------------------------------------------------------------
+# Flags
+# ---------------------------------------------------------------------------
+foul work(form, Cmc, _) = form.plain { |m| m.poke(Slot.FLAGS, Bits.xor(m.peek(Slot.FLAGS), 1)) }
+foul work(form, Clc, _) = form.plain { |m| m.poke(Slot.FLAGS, Bits.and(m.peek(Slot.FLAGS), 0xFFE)) }
+foul work(form, Stc, _) = form.plain { |m| m.poke(Slot.FLAGS, Bits.or(m.peek(Slot.FLAGS), 1)) }
+foul work(form, Cli, _) = form.plain { |m| m.enableInterrupts(0) }
+foul work(form, Sti, _) = Step { kind: Masking, length: form.past, run: { |m| m.enableInterrupts(0x200) } }
+foul work(form, Cld, _) = form.plain { |m| m.poke(Slot.SYSTEM, Bits.and(m.peek(Slot.SYSTEM), 0x3FBFF)) }
+foul work(form, Std, _) = form.plain { |m| m.poke(Slot.SYSTEM, Bits.or(m.peek(Slot.SYSTEM), 0x400)) }
+foul work(form, Salc, _) = form.plain { |m| m.setReg(8, 0, m.carry * 0xFF) }
+foul work(form, Lahf, _) = form.plain { |m| m.setReg(8, 4, Bits.and(m.eflags, 0xFF)) }
+foul work(form, Sahf, _) = form.plain do |m|
+  m.poke(Slot.FLAGS, Bits.or(Bits.and(m.peek(Slot.FLAGS), 0x800), Bits.and(m.reg(8, 4), 0xD5)))
+end
+
+# ---------------------------------------------------------------------------
+# Jumps, calls and interrupts
+# ---------------------------------------------------------------------------
+foul work(form, JumpIf, [Number(condition), Distance(distance)]) do
+  let past = form.past
+  let mask = ones(form.width)
+  form.leaving do |m|
+    let from = m.peek(Slot.EIP) + past
+    if m.holds?(condition)
+      m.jumpNear(Bits.and(from + distance, mask))
+    else
+      m.poke(Slot.EIP, from)
+    end
+  end
+end
+# LOOPNE, LOOPE, LOOP and JCXZ.
+foul work(form, LoopIf, [Number(way), Distance(distance)]) do
+  let past = form.past
+  let mask = ones(form.width)
+  let span = form.code.far? then 32 else 16
+  form.leaving do |m|
+    let count = way == 3 then m.reg(span, 1) else Bits.and(m.reg(span, 1) - 1, ones(span))
+    let zero? = any?(m.peek(Slot.FLAGS), 0x40)
+    let taken? = match way do
+      0 => count != 0 && !zero?
+      1 => count != 0 && zero?
+      2 => count != 0
+      _ => count == 0
+    end
+    let from = m.peek(Slot.EIP) + past
+    m.jumpNear(taken? then Bits.and(from + distance, mask) else from)
+    m.setReg(span, 1, count) if way != 3
+  end
+end
+foul work(form, Jmp, [Distance(distance)]) do
+  let ahead = form.past + distance
+  let mask = ones(form.width)
+  form.leaving { |m| m.jumpNear(Bits.and(m.peek(Slot.EIP) + ahead, mask)) }
+end
+foul work(form, Jmp, [aim]) do
+  let offset = form.value(aim)
+  form.leaving { |m| m.jumpNear(offset(m)) }
+end
+foul work(form, Call, [Distance(distance)]) do
+  let past = form.past
+  let w = form.width
+  form.leaving do |m|
+    let following = m.peek(Slot.EIP) + past
+    m.callNear(w, following + distance, following)
+  end
+end
+foul work(form, Call, [aim]) do
+  let past = form.past
+  let w = form.width
+  let offset = form.value(aim)
+  form.leaving { |m| m.callNear(w, offset(m), m.peek(Slot.EIP) + past) }
+end
+foul work(form, JmpFar, [aim])  = form.farTo(aim) { |m, w, selector, offset, following| m.jumpFar(w, selector, offset, following) }
+foul work(form, CallFar, [aim]) = form.farTo(aim) { |m, w, selector, offset, following| m.callFar(w, selector, offset, following) }
+foul work(form, Ret, [])  = work(form, Ret, [Number(0)])
+foul work(form, Ret, [Number(extra)]) do
+  let w = form.width
+  form.leaving { |m| m.returnNear(w, extra) }
+end
+foul work(form, Retf, []) = work(form, Retf, [Number(0)])
+foul work(form, Retf, [Number(extra)]) do
+  let w = form.width
+  form.leaving { |m| m.returnFar(w, extra) }
+end
+foul work(form, Iret, _) do
+  let w = form.width
+  form.leaving { |m| m.returnFromInterrupt(w) }
+end
+foul work(form, Int, [Number(vector)]) do
+  let past = form.past
+  form.leaving { |m| m.softwareInterrupt(vector, past) }
+end
+foul work(form, Into, _) do
+  let past = form.past
+  form.leaving do |m|
+    if any?(m.peek(Slot.FLAGS), 0x800)
+      m.interrupt(4, -1, true, m.peek(Slot.EIP) + past)
+    else
+      m.poke(Slot.EIP, m.peek(Slot.EIP) + past)
+    end
+  end
+end
+foul work(form, Icebp, _) do
+  let past = form.past
+  form.leaving { |m| m.interrupt(1, -1, false, m.peek(Slot.EIP) + past) }
+end
+foul work(form, Bound, [Placed(w, index), Placed(_, limits)]) do
+  let user = form.code.user
+  let value = form.value(Placed(w, index))
+  let place = source(limits, w)
+  form.plain { |m| m.bound(user, w, place(m), signed(value(m), w)) }
+end
+
+# ---------------------------------------------------------------------------
+# Strings and ports
+# ---------------------------------------------------------------------------
+foul work(form, Movs, _) = form.string
+foul work(form, Cmps, _) = form.string
+foul work(form, Stos, _) = form.string
+foul work(form, Lods, _) = form.string
+foul work(form, Scas, _) = form.string
+foul work(form, Ins, _)  = form.string
+foul work(form, Outs, _) = form.string
+foul work(form, In, [Placed(w, _), port]) do
+  let number = form.value(port)
+  form.plain do |m|
+    let from = number(m)
+    m.checkPort(from, w / 8)
+    m.setReg(w, 0, m.portIn(w, from))
+  end
+end
+foul work(form, Out, [port, Placed(w, _)]) do
+  let number = form.value(port)
+  form.stopping do |m|
+    let to = number(m)
+    m.checkPort(to, w / 8)
+    m.portOut(w, to, m.reg(w, 0))
+  end
+end
+
+# ---------------------------------------------------------------------------
+# The system
+# ---------------------------------------------------------------------------
+foul work(form, Nop, _)  = form.plain { |_| () }
+foul work(form, Hlt, _)  = form.stopping { |m| m.halt }
+foul work(form, Wait, _) = form.plain { |m| fault(7, -1) if Bits.and(m.peek(Slot.CR0), 10) == 10 }
+# There is no 80387: its instructions do nothing, which is how software finds
+# out, unless CR0 says to trap them.
+foul work(form, Escape, _) = form.plain { |m| fault(7, -1) if any?(m.peek(Slot.CR0), 12) }
+foul work(form, Clts, _) = form.plain do |m|
+  m.privileged
+  m.poke(Slot.CR0, Bits.and(m.peek(Slot.CR0), 0xFFFFFFF7))
+end
+# A level that stays is not written, even to memory that is read-only.
+foul work(form, Arpl, [to, from]) do
+  let value = form.value(to)
+  let save = form.saving(to)
+  let other = form.value(from)
+  form.plain do |m|
+    m.protectedOnly
+    let old = value(m)
+    let raised = m.adjustLevel(old, other(m))
+    save(m, raised) if raised != old
+  end
+end
+foul work(form, Sldt, [to]) = form.storing(to) { |m| m.protectedCell(Slot.LDT) }
+foul work(form, Str, [to])  = form.storing(to) { |m| m.protectedCell(Slot.TASK) }
+foul work(form, Smsw, [Placed(w, to)]) = form.storing(Placed(w, to)) { |m| Bits.and(m.peek(Slot.CR0), ones(w)) }
+foul work(form, Lldt, [from]) = form.selecting(from) do |m, selector|
+  m.privileged
+  m.loadTable(selector(m), 13)
+end
+foul work(form, Ltr, [from]) = form.selecting(from) do |m, selector|
+  m.privileged
+  m.loadTaskRegister(selector(m))
+end
+foul work(form, Verr, [from]) = form.selecting(from) { |m, selector| m.setZero(m.verified?(selector(m), false)) }
+foul work(form, Verw, [from]) = form.selecting(from) { |m, selector| m.setZero(m.verified?(selector(m), true)) }
+foul work(form, Lar, [Placed(w, to), from]) do
+  let index = to.index
+  form.selecting(from) { |m, selector| m.showRights(w, index, selector(m)) }
+end
+foul work(form, Lsl, [Placed(w, to), from]) do
+  let index = to.index
+  form.selecting(from) { |m, selector| m.showLimit(w, index, selector(m)) }
+end
+foul work(form, Sgdt, [to])   = form.storingTable(Slot.GDT_BASE, to)
+foul work(form, Sidt, [to])   = form.storingTable(Slot.IDT_BASE, to)
+foul work(form, Lgdt, [from]) = form.loadingTable(Slot.GDT_BASE, from)
+foul work(form, Lidt, [from]) = form.loadingTable(Slot.IDT_BASE, from)
+foul work(form, Lmsw, [from]) do
+  let value = form.value(from)
+  form.stopping { |m| m.loadStatusWord(value(m)) }
+end
+# To and from control, debug and test registers.
+foul work(form, MovSpecial, _) do
+  let modrm = byte(form.code, form.at)
+  let opcode = form.opcode
+  let index = Bits.and(modrm, 7)
+  let which = Bits.and(Bits.shiftRight(modrm, 3), 7)
+  let bank = any?(opcode, 4) then 2 else Bits.and(opcode, 1)
+  if bank == 0 && ![0, 2, 3].contains?(which)
+    undefined
+  else
+    let write? = any?(opcode, 2)
+    Step { kind: Stopping, length: form.at + 1, run: { |m| m.specialNow(bank, which, index, write?) } }
+  end
+end
+# The BIOS asking for a service, which only its ROM can.
+foul work(form, Service, [Number(number)]) do
+  let past = form.past
+  if form.code.start >= 0xF0000 && form.code.start < 0x100000
+    form.leaving { |m| m.serve(number, m.peek(Slot.EIP) + past) }
+  else
+    undefined
+  end
+end
+foul work(_, _, _) = undefined
+
+make Form do
+  private do
+    # -----------------------------------------------------------------------
+    # How it goes on, as in KV86.Extended.Kind
+    # -----------------------------------------------------------------------
+    let plain(run: Machine -> Void) -> Step = Step { kind: Plain, length: @past, run: run }
+    let leaving(run: Machine -> Void) -> Step = Step { kind: Final, length: @past, run: run }
+    let stopping(run: Machine -> Void) -> Step = Step { kind: Stopping, length: @past, run: run }
+
+    # With the width of the operands.
+    let sized(run: Machine -> Integer -> Void) -> Step do
+      let w = @width
+      this.plain { |m| run(m, w) }
+    end
+
+    # -----------------------------------------------------------------------
+    # Operands
+    # -----------------------------------------------------------------------
+    value :> Found -> (Machine -> Integer)
+    foul value(Placed(w, where)) = reader(@code, where, w)
+    foul value(Number(number))   = { |_| number }
+    foul value(_)                = { |_| 0 }
+
+    saving :> Found -> (Machine -> Integer -> Void)
+    foul saving(Placed(w, where)) = writer(@code, where, w)
+    foul saving(_)                = { |_, _| () }
+
+    # Replaces an operand by +by+ of it.
+    change :> Found -> (Machine -> Integer -> Integer) -> Step
+    foul change(Placed(w, where), by) = this.plain(changing(@code, where, w, by))
+    foul change(_, _)                 = undefined
+
+    # -----------------------------------------------------------------------
+    # Instructions of a kind
+    # -----------------------------------------------------------------------
+    arithmetic :> Integer -> Found -> Found -> Step
+    foul arithmetic(kind, Placed(w, to), Number(number))
+      = this.change(Placed(w, to)) { |m, old| m.operate(kind, w, old, number) }
+    foul arithmetic(kind, Placed(w, to), from) do
+      let value = this.value(from)
+      this.change(Placed(w, to)) { |m, old| m.operate(kind, w, old, value(m)) }
+    end
+    foul arithmetic(_, _, _) = undefined
+
+    shifting :> Integer -> Found -> Found -> Step
+    foul shifting(kind, Placed(w, to), by) do
+      let count = this.value(by)
+      this.change(Placed(w, to)) { |m, old| m.shift(kind, w, old, count(m)) }
+    end
+    foul shifting(_, _, _) = undefined
+
+    multiplying :> Integer -> Found -> Step
+    foul multiplying(kind, Placed(w, by)) do
+      let value = this.value(Placed(w, by))
+      this.plain { |m| m.multiplyOrDivide(kind, w, value(m)) }
+    end
+    foul multiplying(_, _) = undefined
+
+    # BT, BTS, BTR and BTC. A bit number in a register reaches beyond the
+    # operand if that is memory.
+    bitTest :> Integer -> Found -> Found -> Step
+    foul bitTest(way, Placed(w, to), Number(number)) = this.bitAt(way, Placed(w, to)) { |_| Bits.and(number, w - 1) }
+    foul bitTest(way, Placed(w, to), Placed(_, from)) do
+      let index = from.index
+      let where = memory?(to) then reaching(@code, to, index) else to
+      this.bitAt(way, Placed(w, where)) { |m| Bits.and(m.reg(w, index), w - 1) }
+    end
+    foul bitTest(_, _, _) = undefined
+
+    foul bitAt(way: Integer, to: Found, index: Machine -> Integer) -> Step do
+      if way == 0
+        let value = this.value(to)
+        this.plain { |m| m.bitChange(0, value(m), index(m)) }
+      else
+        this.change(to) { |m, old| m.bitChange(way, old, index(m)) }
+      end
+    end
+
+    scanning :> Found -> Found -> Bool -> Step
+    foul scanning(Placed(w, to), from, low?) do
+      let index = to.index
+      let value = this.value(from)
+      this.plain { |m| m.scanBits(w, index, value(m), low?) }
+    end
+    foul scanning(_, _, _) = undefined
+
+    # A far call or jump, to an address in the instruction or in memory.
+    farTo :> Found -> (Machine -> Integer -> Integer -> Integer -> Integer -> Void) -> Step
+    foul farTo(Far(selector, offset), go) do
+      let past = @past
+      let w = @width
+      this.leaving { |m| go(m, w, selector, offset, m.peek(Slot.EIP) + past) }
+    end
+    foul farTo(Placed(w, where), go) do
+      let past = @past
+      let user = @code.user
+      let place = source(where, w + 16)
+      this.leaving do |m|
+        let at = place(m)
+        let offset = m.rd(user, w, at)
+        go(m, w, m.rd16(user, low32(at + w / 8)), offset, m.peek(Slot.EIP) + past)
+      end
+    end
+    foul farTo(_, _) = undefined
+
+    foul string -> Step do
+      let work = Strings.decoded(@code, @opcode, @past)
+      if @code.repeat == 0
+        this.plain { |m| m.once(work) }
+      else
+        this.leaving { |m| m.repeated(work) }
+      end
+    end
+
+    foul storing(to: Found, value: Machine -> Integer) -> Step do
+      let save = this.saving(to)
+      this.plain { |m| save(m, value(m)) }
+    end
+
+    # Something about a selector, in protected mode.
+    foul selecting(from: Found, run: Machine -> (Machine -> Integer) -> Void) -> Step do
+      let selector = this.value(from)
+      this.plain do |m|
+        m.protectedOnly
+        run(m, selector)
+      end
+    end
+
+    storingTable :> Integer -> Found -> Step
+    foul storingTable(cell, Placed(_, to)) do
+      let user = @code.user
+      let mask = @code.wide? then 0xFFFFFFFF else 0xFFFFFF
+      let place = target(to, 48)
+      this.plain do |m|
+        let at = place(m)
+        m.wr(user, 16, at, m.peek(cell + 1))
+        m.wr(user, 32, low32(at + 2), Bits.and(m.peek(cell), mask))
+      end
+    end
+    foul storingTable(_, _) = undefined
+
+    loadingTable :> Integer -> Found -> Step
+    foul loadingTable(cell, Placed(_, from)) do
+      let user = @code.user
+      let mask = @code.wide? then 0xFFFFFFFF else 0xFFFFFF
+      let place = source(from, 48)
+      this.plain do |m|
+        m.privileged
+        let at = place(m)
+        let limit = m.rd16(user, at)
+        m.poke(cell, Bits.and(m.rd32(user, low32(at + 2)), mask))
+        m.poke(cell + 1, limit)
+      end
+    end
+    foul loadingTable(_, _) = undefined
+  end
+end

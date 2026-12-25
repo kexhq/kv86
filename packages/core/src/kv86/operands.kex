@@ -56,6 +56,10 @@ record Operand do
   past   : Integer                            # where the next byte is
 end
 
+# Register number +index+ as an operand.
+let registerOperand(index: Integer) -> Operand
+  = Operand { field: 0, index: index, offset: { |_| 0 }, segment: 3, past: 0 }
+
 let memory?(operand: Operand) -> Bool = operand.index < 0
 
 # Decodes the ModRM byte at +at+ and all that belongs to it.
@@ -69,6 +73,25 @@ foul operand(code: Code, at: Integer) -> Operand do
   else
     address16(code, at + 1, Bits.shiftRight(modrm, 6), Bits.and(modrm, 7), field)
   end
+end
+
+# The operand in memory that has its offset in the instruction.
+foul memoryOperand(code: Code, offset: Integer) -> Operand
+  = Operand { field: 0, index: -1, offset: { |_| offset }, segment: (code.segment < 0 then 3 else code.segment), past: 0 }
+
+# The operand in memory that the bit number in register +index+ picks: it
+# reaches beyond the one at +where+, either way.
+foul reaching(code: Code, where: Operand, index: Integer) -> Operand do
+  let w = width(code)
+  let offset = where.offset
+  let span = code.far? then 32 else 16
+  Operand {
+    ...where,
+    offset: do |m|
+      let words = Bits.shiftRight(signed(m.reg(w, index), w), (w == 32 then 5 else 4))
+      Bits.and(offset(m) + words * (w / 8), ones(span))
+    end
+  }
 end
 
 private do

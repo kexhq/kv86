@@ -1,0 +1,433 @@
+# The opcode map: which instruction each opcode is, and where its operands
+# are. It is only data, made while Kex compiles. KV86.Decoder reads the bytes
+# that it says are there, and KV86.Instructions knows what each one does.
+module KV86.Opcodes
+
+# Where an operand is. It is as wide as the instruction's operands, unless it
+# is +Sized+.
+type Place = Register                          # the opcode's low three bits
+           | Condition                         # the opcode's low four bits, a number
+           | Field                             # the register that ModRM names
+           | Either                            # the register or the memory that ModRM names
+           | Loose                             # the same, but a word if it is memory
+           | Memory                            # the same, but a register is undefined
+           | SegmentField                      # the segment register that ModRM names
+           | Segment(Integer)
+           | Fixed(Integer)                    # this register
+           | Constant(Integer)
+           | Immediate
+           | SignedByte                        # a byte, extended with its sign
+           | Direct                            # memory, by an address after the opcode
+           | Pointer                           # an offset and a selector
+           | Relative                          # a distance from the next instruction
+           | Sized(Integer, Place)             # so many bits
+
+type Operation = Add | Or | Adc | Sbb | And | Sub | Xor | Cmp | Rol | Ror | Rcl | Rcr | Shl
+               | Shr | Sal | Sar | Inc | Dec | Not | Neg | Mul | Imul | Div | Idiv | Push | Pop
+               | Call | CallFar | Jmp | JmpFar | Int | Aam | Aad | Escape | Sldt | Str | Lldt
+               | Ltr | Verr | Verw | Sgdt | Sidt | Lgdt | Lidt | Smsw | Lmsw | Service | Test
+               | Xchg | Mov | Lea | Bound | Arpl | Enter | In | Out | JumpIf | LoopIf | SetIf
+               | Lar | Lsl | Bt | Bts | Btr | Btc | Movzx | Movsx | Bsf | Bsr | LoadPointer
+               | Shld | Shrd | Ret | Retf | Daa | Das | Aaa | Aas | Pusha | Popa | Nop | Cbw
+               | Cwd | Wait | Pushf | Popf | Sahf | Lahf | Leave | Salc | Xlat | Icebp | Hlt
+               | Cmc | Clc | Stc | Cli | Sti | Cld | Std | Iret | Into | Clts | Movs | Cmps
+               | Stos | Lods | Scas | Ins | Outs | MovSpecial | Undefined
+
+record Instruction do
+  operation : Operation
+  operands  : [Place] = []
+  bytes?    : Bool    = false                  # the operands are bytes
+end
+
+# An opcode is an instruction, or eight, by the middle bits of ModRM.
+type Meaning = One(Instruction) | Eight([Instruction])
+
+private do
+  type Row = | Row(Integer, Meaning)
+
+  # ---------------------------------------------------------------------------
+  # Operands
+  # ---------------------------------------------------------------------------
+  let register -> Place = Register
+  let condition -> Place = Condition
+  let field -> Place = Field
+  let operand -> Place = Either
+  let looseOperand -> Place = Loose
+  let memory -> Place = Memory
+  let segmentField -> Place = SegmentField
+  let immediate -> Place = Immediate
+  let signedByte -> Place = SignedByte
+  let direct -> Place = Direct
+  let pointer -> Place = Pointer
+  let near -> Place = Relative
+  let short -> Place = Sized(8, Relative)
+  let accumulator -> Place = Fixed(0)
+  let cl -> Place = Sized(8, Fixed(1))
+  let dx -> Place = Sized(16, Fixed(2))
+  let es -> Place = Segment(0)
+  let cs -> Place = Segment(1)
+  let ss -> Place = Segment(2)
+  let ds -> Place = Segment(3)
+  let fs -> Place = Segment(4)
+  let gs -> Place = Segment(5)
+  let constant(value: Integer) -> Place = Constant(value)
+  let byte(place: Place) -> Place = Sized(8, place)
+  let word(place: Place) -> Place = Sized(16, place)
+
+  # ---------------------------------------------------------------------------
+  # Instructions
+  # ---------------------------------------------------------------------------
+  let of(operation: Operation, operands: [Place]) -> Instruction
+    = Instruction { operation: operation, operands: operands }
+
+  let inc(to: Place) -> Instruction = of(Inc, [to])
+  let dec(to: Place) -> Instruction = of(Dec, [to])
+  let not(to: Place) -> Instruction = of(Not, [to])
+  let neg(to: Place) -> Instruction = of(Neg, [to])
+  let mul(by: Place) -> Instruction = of(Mul, [by])
+  let imul(by: Place) -> Instruction = of(Imul, [by])
+  let div(by: Place) -> Instruction = of(Div, [by])
+  let idiv(by: Place) -> Instruction = of(Idiv, [by])
+  let push(from: Place) -> Instruction = of(Push, [from])
+  let pop(to: Place) -> Instruction = of(Pop, [to])
+  let call(aim: Place) -> Instruction = of(Call, [aim])
+  let callFar(aim: Place) -> Instruction = of(CallFar, [aim])
+  let jmp(aim: Place) -> Instruction = of(Jmp, [aim])
+  let jmpFar(aim: Place) -> Instruction = of(JmpFar, [aim])
+  let int(vector: Place) -> Instruction = of(Int, [vector])
+  let aam(base: Place) -> Instruction = of(Aam, [base])
+  let aad(base: Place) -> Instruction = of(Aad, [base])
+  let escape(operand: Place) -> Instruction = of(Escape, [operand])
+  let sldt(to: Place) -> Instruction = of(Sldt, [to])
+  let str(to: Place) -> Instruction = of(Str, [to])
+  let lldt(from: Place) -> Instruction = of(Lldt, [from])
+  let ltr(from: Place) -> Instruction = of(Ltr, [from])
+  let verr(selector: Place) -> Instruction = of(Verr, [selector])
+  let verw(selector: Place) -> Instruction = of(Verw, [selector])
+  let sgdt(to: Place) -> Instruction = of(Sgdt, [to])
+  let sidt(to: Place) -> Instruction = of(Sidt, [to])
+  let lgdt(from: Place) -> Instruction = of(Lgdt, [from])
+  let lidt(from: Place) -> Instruction = of(Lidt, [from])
+  let smsw(to: Place) -> Instruction = of(Smsw, [to])
+  let lmsw(from: Place) -> Instruction = of(Lmsw, [from])
+  let service(number: Place) -> Instruction = of(Service, [number])
+  let test(a: Place, b: Place) -> Instruction = of(Test, [a, b])
+  let xchg(to: Place, from: Place) -> Instruction = of(Xchg, [to, from])
+  let mov(to: Place, from: Place) -> Instruction = of(Mov, [to, from])
+  let lea(to: Place, from: Place) -> Instruction = of(Lea, [to, from])
+  let bound(index: Place, limits: Place) -> Instruction = of(Bound, [index, limits])
+  let arpl(to: Place, from: Place) -> Instruction = of(Arpl, [to, from])
+  let enter(bytes: Place, depth: Place) -> Instruction = of(Enter, [bytes, depth])
+  let in(to: Place, port: Place) -> Instruction = of(In, [to, port])
+  let out(port: Place, from: Place) -> Instruction = of(Out, [port, from])
+  let jumpIf(condition: Place, aim: Place) -> Instruction = of(JumpIf, [condition, aim])
+  let loopIf(condition: Place, aim: Place) -> Instruction = of(LoopIf, [condition, aim])
+  let setIf(condition: Place, to: Place) -> Instruction = of(SetIf, [condition, to])
+  let lar(to: Place, selector: Place) -> Instruction = of(Lar, [to, selector])
+  let lsl(to: Place, selector: Place) -> Instruction = of(Lsl, [to, selector])
+  let bt(to: Place, index: Place) -> Instruction = of(Bt, [to, index])
+  let bts(to: Place, index: Place) -> Instruction = of(Bts, [to, index])
+  let btr(to: Place, index: Place) -> Instruction = of(Btr, [to, index])
+  let btc(to: Place, index: Place) -> Instruction = of(Btc, [to, index])
+  let movzx(to: Place, from: Place) -> Instruction = of(Movzx, [to, from])
+  let movsx(to: Place, from: Place) -> Instruction = of(Movsx, [to, from])
+  let bsf(to: Place, from: Place) -> Instruction = of(Bsf, [to, from])
+  let bsr(to: Place, from: Place) -> Instruction = of(Bsr, [to, from])
+  let imul(to: Place, from: Place, by: Place) -> Instruction = of(Imul, [to, from, by])
+  let loadPointer(segment: Place, to: Place, from: Place) -> Instruction = of(LoadPointer, [segment, to, from])
+  let shld(to: Place, from: Place, by: Place) -> Instruction = of(Shld, [to, from, by])
+  let shrd(to: Place, from: Place, by: Place) -> Instruction = of(Shrd, [to, from, by])
+  let ret -> Instruction = of(Ret, [])
+  let ret(extra: Place) -> Instruction = of(Ret, [extra])
+  let retf -> Instruction = of(Retf, [])
+  let retf(extra: Place) -> Instruction = of(Retf, [extra])
+  let daa -> Instruction = of(Daa, [])
+  let das -> Instruction = of(Das, [])
+  let aaa -> Instruction = of(Aaa, [])
+  let aas -> Instruction = of(Aas, [])
+  let pusha -> Instruction = of(Pusha, [])
+  let popa -> Instruction = of(Popa, [])
+  let nop -> Instruction = of(Nop, [])
+  let cbw -> Instruction = of(Cbw, [])
+  let cwd -> Instruction = of(Cwd, [])
+  let wait -> Instruction = of(Wait, [])
+  let pushf -> Instruction = of(Pushf, [])
+  let popf -> Instruction = of(Popf, [])
+  let sahf -> Instruction = of(Sahf, [])
+  let lahf -> Instruction = of(Lahf, [])
+  let leave -> Instruction = of(Leave, [])
+  let salc -> Instruction = of(Salc, [])
+  let xlat -> Instruction = of(Xlat, [])
+  let icebp -> Instruction = of(Icebp, [])
+  let hlt -> Instruction = of(Hlt, [])
+  let cmc -> Instruction = of(Cmc, [])
+  let clc -> Instruction = of(Clc, [])
+  let stc -> Instruction = of(Stc, [])
+  let cli -> Instruction = of(Cli, [])
+  let sti -> Instruction = of(Sti, [])
+  let cld -> Instruction = of(Cld, [])
+  let std -> Instruction = of(Std, [])
+  let iret -> Instruction = of(Iret, [])
+  let into -> Instruction = of(Into, [])
+  let clts -> Instruction = of(Clts, [])
+  let movs -> Instruction = of(Movs, [])
+  let cmps -> Instruction = of(Cmps, [])
+  let stos -> Instruction = of(Stos, [])
+  let lods -> Instruction = of(Lods, [])
+  let scas -> Instruction = of(Scas, [])
+  let ins -> Instruction = of(Ins, [])
+  let outs -> Instruction = of(Outs, [])
+  let movSpecial -> Instruction = of(MovSpecial, [])
+  let undefined -> Instruction = of(Undefined, [])
+
+  let ARITHMETIC = [Add, Or, Adc, Sbb, And, Sub, Xor, Cmp]
+  let SHIFTS = [Rol, Ror, Rcl, Rcr, Shl, Shr, Sal, Sar]
+
+  # The eight of a kind, on the same operands.
+  let every(operations: [Operation], operands: [Place]) -> [Instruction]
+    = operations.map { |operation| of(operation, operands) }
+
+  # ---------------------------------------------------------------------------
+  # Rows
+  # ---------------------------------------------------------------------------
+  let opcode(number: Integer, instruction: Block<Instruction>) -> [Row] = [Row(number, One(instruction()))]
+
+  # Opcodes that carry a part of the instruction in their low bits.
+  let opcodes(numbers: Range<Integer>, instruction: Block<Instruction>) -> [Row]
+    = numbers.map { |number| Row(number, One(instruction())) }
+
+  # An opcode for bytes, and the next one for words.
+  let pair(number: Integer, instruction: Block<Instruction>) -> [Row] do
+    let found = instruction()
+    [Row(number, One(Instruction { ...found, bytes?: true })), Row(number + 1, One(found))]
+  end
+
+  let group(number: Integer, eight: Block<[Instruction]>) -> [Row] = group(number, eight())
+  let group(number: Integer, eight: [Instruction]) -> [Row] = [Row(number, Eight(eight))]
+
+  # The same for bytes, and the next opcode for words.
+  let groupPair(number: Integer, eight: Block<[Instruction]>) -> [Row] = groupPair(number, eight())
+  let groupPair(number: Integer, eight: [Instruction]) -> [Row] do
+    let small = eight.map { |each| Instruction { ...each, bytes?: true } }
+    [Row(number, Eight(small)), Row(number + 1, Eight(eight))]
+  end
+
+  # The six ways to write an operation of two operands.
+  let arithmetic(number: Integer, operation: Operation) -> [Row] do
+    [
+      ...pair(number) { of(operation, [operand, field]) },
+      ...pair(number + 2) { of(operation, [field, operand]) },
+      ...pair(number + 4) { of(operation, [accumulator, immediate]) }
+    ]
+  end
+
+  let table(rows: Block<[[Row]]>) -> Map<Integer, Meaning>
+    = Map.from(rows().flatten.map(~entry))
+
+  let entry(row: Row) -> (Integer, Meaning) do
+    let Row(number, meaning) = row
+    (number, meaning)
+  end
+end
+
+compiled do
+  let OPCODES = table do
+    arithmetic(0x00, Add)
+    arithmetic(0x08, Or)
+    arithmetic(0x10, Adc)
+    arithmetic(0x18, Sbb)
+    arithmetic(0x20, And)
+    arithmetic(0x28, Sub)
+    arithmetic(0x30, Xor)
+    arithmetic(0x38, Cmp)
+    opcode(0x06)        { push(es) }
+    opcode(0x07)        { pop(es) }
+    opcode(0x0E)        { push(cs) }
+    opcode(0x16)        { push(ss) }
+    opcode(0x17)        { pop(ss) }
+    opcode(0x1E)        { push(ds) }
+    opcode(0x1F)        { pop(ds) }
+    opcode(0x27)        { daa }
+    opcode(0x2F)        { das }
+    opcode(0x37)        { aaa }
+    opcode(0x3F)        { aas }
+
+    opcodes(0x40..0x47) { inc(register) }
+    opcodes(0x48..0x4F) { dec(register) }
+    opcodes(0x50..0x57) { push(register) }
+    opcodes(0x58..0x5F) { pop(register) }
+    opcode(0x60)        { pusha }
+    opcode(0x61)        { popa }
+    opcode(0x62)        { bound(field, memory) }
+    opcode(0x63)        { arpl(word(operand), word(field)) }
+    opcode(0x68)        { push(immediate) }
+    opcode(0x69)        { imul(field, operand, immediate) }
+    opcode(0x6A)        { push(signedByte) }
+    opcode(0x6B)        { imul(field, operand, signedByte) }
+    pair(0x6C)          { ins }
+    pair(0x6E)          { outs }
+    opcodes(0x70..0x7F) { jumpIf(condition, short) }
+
+    groupPair(0x80, every(ARITHMETIC, [operand, immediate]))
+    group(0x82, every(ARITHMETIC, [byte(operand), byte(immediate)]))
+    group(0x83, every(ARITHMETIC, [operand, signedByte]))
+    pair(0x84)          { test(operand, field) }
+    pair(0x86)          { xchg(operand, field) }
+    pair(0x88)          { mov(operand, field) }
+    pair(0x8A)          { mov(field, operand) }
+    opcode(0x8C)        { mov(looseOperand, segmentField) }
+    opcode(0x8D)        { lea(field, memory) }
+    opcode(0x8E)        { mov(segmentField, word(operand)) }
+    group(0x8F)         { pop(operand) }
+
+    opcode(0x90)        { nop }
+    opcodes(0x91..0x97) { xchg(register, accumulator) }
+    opcode(0x98)        { cbw }
+    opcode(0x99)        { cwd }
+    opcode(0x9A)        { callFar(pointer) }
+    opcode(0x9B)        { wait }
+    opcode(0x9C)        { pushf }
+    opcode(0x9D)        { popf }
+    opcode(0x9E)        { sahf }
+    opcode(0x9F)        { lahf }
+    pair(0xA0)          { mov(accumulator, direct) }
+    pair(0xA2)          { mov(direct, accumulator) }
+    pair(0xA4)          { movs }
+    pair(0xA6)          { cmps }
+    pair(0xA8)          { test(accumulator, immediate) }
+    pair(0xAA)          { stos }
+    pair(0xAC)          { lods }
+    pair(0xAE)          { scas }
+    opcodes(0xB0..0xB7) { mov(byte(register), byte(immediate)) }
+    opcodes(0xB8..0xBF) { mov(register, immediate) }
+
+    groupPair(0xC0, every(SHIFTS, [operand, byte(immediate)]))
+    opcode(0xC2)        { ret(word(immediate)) }
+    opcode(0xC3)        { ret }
+    opcode(0xC4)        { loadPointer(es, field, memory) }
+    opcode(0xC5)        { loadPointer(ds, field, memory) }
+    groupPair(0xC6)     { mov(operand, immediate) }
+    opcode(0xC8)        { enter(word(immediate), byte(immediate)) }
+    opcode(0xC9)        { leave }
+    opcode(0xCA)        { retf(word(immediate)) }
+    opcode(0xCB)        { retf }
+    opcode(0xCC)        { int(constant(3)) }
+    opcode(0xCD)        { int(byte(immediate)) }
+    opcode(0xCE)        { into }
+    opcode(0xCF)        { iret }
+    groupPair(0xD0, every(SHIFTS, [operand, constant(1)]))
+    groupPair(0xD2, every(SHIFTS, [operand, cl]))
+    opcode(0xD4)        { aam(byte(immediate)) }
+    opcode(0xD5)        { aad(byte(immediate)) }
+    opcode(0xD6)        { salc }
+    opcode(0xD7)        { xlat }
+    opcodes(0xD8..0xDF) { escape(operand) }
+
+    opcodes(0xE0..0xE3) { loopIf(condition, short) }
+    pair(0xE4)          { in(accumulator, byte(immediate)) }
+    pair(0xE6)          { out(byte(immediate), accumulator) }
+    opcode(0xE8)        { call(near) }
+    opcode(0xE9)        { jmp(near) }
+    opcode(0xEA)        { jmpFar(pointer) }
+    opcode(0xEB)        { jmp(short) }
+    pair(0xEC)          { in(accumulator, dx) }
+    pair(0xEE)          { out(dx, accumulator) }
+
+    opcode(0xF1)        { icebp }
+    opcode(0xF4)        { hlt }
+    opcode(0xF5)        { cmc }
+    groupPair(0xF6) do
+      test(operand, immediate)
+      test(operand, immediate)
+      not(operand)
+      neg(operand)
+      mul(operand)
+      imul(operand)
+      div(operand)
+      idiv(operand)
+    end
+    opcode(0xF8)        { clc }
+    opcode(0xF9)        { stc }
+    opcode(0xFA)        { cli }
+    opcode(0xFB)        { sti }
+    opcode(0xFC)        { cld }
+    opcode(0xFD)        { std }
+    group(0xFE) do
+      inc(byte(operand))
+      dec(byte(operand))
+    end
+    group(0xFF) do
+      inc(operand)
+      dec(operand)
+      call(operand)
+      callFar(memory)
+      jmp(operand)
+      jmpFar(memory)
+      push(operand)
+    end
+  end
+
+  # The opcodes after 0F.
+  let EXTENDED = table do
+    group(0x00) do
+      sldt(looseOperand)
+      str(looseOperand)
+      lldt(word(operand))
+      ltr(word(operand))
+      verr(word(operand))
+      verw(word(operand))
+    end
+    group(0x01) do
+      sgdt(memory)
+      sidt(memory)
+      lgdt(memory)
+      lidt(memory)
+      smsw(looseOperand)
+      undefined
+      lmsw(word(operand))
+    end
+    opcode(0x02)        { lar(field, word(operand)) }
+    opcode(0x03)        { lsl(field, word(operand)) }
+    opcode(0x06)        { clts }
+    opcodes(0x20..0x24) { movSpecial }
+    opcode(0x26)        { movSpecial }
+    opcode(0x3F)        { service(byte(immediate)) }
+    opcodes(0x80..0x8F) { jumpIf(condition, near) }
+    opcodes(0x90..0x9F) { setIf(condition, byte(operand)) }
+    opcode(0xA0)        { push(fs) }
+    opcode(0xA1)        { pop(fs) }
+    opcode(0xA3)        { bt(operand, field) }
+    opcode(0xA4)        { shld(operand, field, byte(immediate)) }
+    opcode(0xA5)        { shld(operand, field, cl) }
+    opcode(0xA8)        { push(gs) }
+    opcode(0xA9)        { pop(gs) }
+    opcode(0xAB)        { bts(operand, field) }
+    opcode(0xAC)        { shrd(operand, field, byte(immediate)) }
+    opcode(0xAD)        { shrd(operand, field, cl) }
+    opcode(0xAF)        { imul(field, field, operand) }
+    opcode(0xB2)        { loadPointer(ss, field, memory) }
+    opcode(0xB3)        { btr(operand, field) }
+    opcode(0xB4)        { loadPointer(fs, field, memory) }
+    opcode(0xB5)        { loadPointer(gs, field, memory) }
+    opcode(0xB6)        { movzx(field, byte(operand)) }
+    opcode(0xB7)        { movzx(field, word(operand)) }
+    group(0xBA) do
+      undefined
+      undefined
+      undefined
+      undefined
+      bt(operand, byte(immediate))
+      bts(operand, byte(immediate))
+      btr(operand, byte(immediate))
+      btc(operand, byte(immediate))
+    end
+    opcode(0xBB)        { btc(operand, field) }
+    opcode(0xBC)        { bsf(field, operand) }
+    opcode(0xBD)        { bsr(field, operand) }
+    opcode(0xBE)        { movsx(field, byte(operand)) }
+    opcode(0xBF)        { movsx(field, word(operand)) }
+  end
+end
+
+let meaning(opcode: Integer) -> Meaning? = OPCODES.get(opcode)
+let extendedMeaning(opcode: Integer) -> Meaning? = EXTENDED.get(opcode)

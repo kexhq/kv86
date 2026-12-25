@@ -2,7 +2,7 @@ package "kv86" do
   version("0.1.0")
   description("A 386 PC in a window: runs DOS and protected-mode software from disk images")
   license("MIT")
-  kex(">= 0.4.0-rc.6")
+  kex(">= 0.4.0-rc.7")
 
   tey("kv86-core", workspace: true)
   tey("rodolfo", git: "https://github.com/kexhq/rodolfo", ref: "a236f2a8f618008ad86d97a7baf718ee61c50a25")
