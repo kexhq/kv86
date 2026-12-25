@@ -59,7 +59,8 @@ private do
     if operands.contains?(Missing)
       undefined
     else
-      work(Form { code: code, opcode: opcode, at: at, past: reading.past, width: w }, instruction.operation, operands)
+      let form = Form { code: code, opcode: opcode, at: at, past: reading.past, width: w }
+      form.work(instruction.operation, operands)
     end
   end
 
