@@ -8,12 +8,14 @@
 module KV86.Adapter
 
 using KV86.Cells
+using KV86.Flag, as: Flag
+using KV86.Names
 using KV86.Word
 using KV86.Local
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Registers, only: [virtual?, setReg]
 using KV86.Segments, only: [setReal]
-using KV86.Video, only: [closePages]
+using KV86.Video, only: [unmapPages]
 
 # What the ROM is asked to do. +Write+ has a port and a value, +Read+ a port,
 # +Fill+ a segment, a number of words and their value. +Copy+ has a segment and
@@ -58,7 +60,7 @@ make Machine do
     if this.virtual?
       PENDING.keep([...PENDING.value.or([]), ...writesFor(cell, value)])
     else
-      this.closePages
+      this.unmapPages
       this.poke(cell, value)
       this.poke(Slot.VGA_FLIP, 0) if cell == Slot.VGA_INDEX + 3
     end
@@ -68,44 +70,44 @@ make Machine do
   # the flags. Carry ends, zero reads, sign copies, parity fills, none writes.
   foul nextStep -> Void do
     match PENDING.value.or([]) do
-      [] => this.poke(Slot.FLAGS, 1)
+      [] => this.poke(Slot.FLAGS, Flag.CARRY)
       [step | rest] => do
         PENDING.keep(rest)
-        this.poke(Slot.FLAGS, this.ready(step))
+        this.poke(Slot.FLAGS, this.prepareStep(step))
       end
     end
   end
 
   private do
-    ready :> Step -> Integer
-    foul ready(Write(port, value)) do
-      this.setReg(16, 2, port)
-      this.setReg(8, 0, Bits.and(value, 0xFF))
+    prepareStep :> Step -> Integer
+    foul prepareStep(Write(port, value)) do
+      this.setReg(16, DX, port)
+      this.setReg(8, AL, Bits.and(value, 0xFF))
       0
     end
-    foul ready(Read(port)) do
-      this.setReg(16, 2, port)
+    foul prepareStep(Read(port)) do
+      this.setReg(16, DX, port)
       0x40
     end
-    foul ready(Fill(segment, words, value)) do
-      this.setReal(0, segment)
-      this.setReg(16, 7, 0)
-      this.setReg(16, 1, words)
-      this.setReg(16, 0, value)
+    foul prepareStep(Fill(segment, words, value)) do
+      this.setReal(ES, segment)
+      this.setReg(16, DI, 0)
+      this.setReg(16, CX, words)
+      this.setReg(16, AX, value)
       0x04
     end
-    foul ready(Copy(segment, from, place, bytes)) do
-      this.setReal(3, segment)
-      this.setReal(0, 0xA000)
-      this.setReg(16, 6, from)
-      this.setReg(16, 7, place)
-      this.setReg(16, 1, bytes)
+    foul prepareStep(Copy(segment, from, place, bytes)) do
+      this.setReal(DS, segment)
+      this.setReal(ES, 0xA000)
+      this.setReg(16, SI, from)
+      this.setReg(16, DI, place)
+      this.setReg(16, CX, bytes)
       0x80
     end
   end
 end
 
-foul waiting? -> Bool = !PENDING.value.or([]).empty?
+foul stepsWaiting? -> Bool = !PENDING.value.or([]).empty?
 
 # Leaves +steps+ to the ROM.
-foul leave(steps: [Step]) -> Void = PENDING.keep([...PENDING.value.or([]), ...steps])
+foul queueSteps(steps: [Step]) -> Void = PENDING.keep([...PENDING.value.or([]), ...steps])

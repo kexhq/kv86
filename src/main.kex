@@ -61,28 +61,28 @@ end
 let FOREVER = 4294967295
 
 # Puts the images that the options name in the drives.
-foul inserted(session: Server<Session>, options: ParsedOptions) -> Integer or! String do
+foul insertDisks(session: Server<Session>, options: ParsedOptions) -> Integer or! String do
   let images = [("fda", 0), ("fdb", 1), ("hda", 0x80), ("hdb", 0x81)]
     .map { |name, number| (options.value(name, ""), number) }
     .reject { |path, _| path.empty? }
   images.each do |path, number|
     match session.insert(number, path, options.flagEnabled?("scratch")) do
       Ok(_)                           => ()
-      Error(SlotError.Refused(error)) => return Error(explained(error))
+      Error(SlotError.Refused(error)) => return Error(describeError(error))
       Error(SlotError.Failed(_))      => return Error("the machine stopped")
     end
   end
   Ok(images.count)
 end
 
-foul assembled(options: ParsedOptions, date: DateTime.DateTime, post?: Bool) -> Machine do
+foul createMachine(options: ParsedOptions, date: DateTime.DateTime, post?: Bool) -> Machine do
   create(options.integerValue("memory").or(16).clamp(2, 64), date, post?)
 end
 
 foul inWindow(options: ParsedOptions) -> Integer do
-  let machine = assembled(options, DateTime.now, !options.flagEnabled?("quick"))
+  let machine = createMachine(options, DateTime.now, !options.flagEnabled?("quick"))
   let session = Session.open(machine, Real)
-  match inserted(session, options) do
+  match insertDisks(session, options) do
     Error(message) => do
       IO.printError(message)
       1
@@ -103,9 +103,9 @@ foul inWindow(options: ParsedOptions) -> Integer do
 end
 
 foul headless(options: ParsedOptions) -> Integer do
-  let machine = assembled(options, SOME_DAY, options.flagEnabled?("post"))
+  let machine = createMachine(options, SOME_DAY, options.flagEnabled?("post"))
   let session = Session.open(machine).within(FOREVER)
-  match inserted(session, options) do
+  match insertDisks(session, options) do
     Error(message) => do
       IO.printError(message)
       1
@@ -115,7 +115,7 @@ foul headless(options: ParsedOptions) -> Integer do
       let begun = Time.monotonicNanos
       session.pass(time)
       options.list("type").each do |text|
-        perform(session, text)
+        sendInput(session, text)
         session.pass(time)
       end
       let spent = (Time.monotonicNanos - begun) / 1000000
@@ -151,7 +151,7 @@ foul mcp(options: ParsedOptions) -> Integer do
 end
 
 # Types +text+, or for "@dx,dy,buttons" moves the mouse with those buttons down.
-foul perform(session: Server<Session>, text: String) -> Void do
+foul sendInput(session: Server<Session>, text: String) -> Void do
   if text.startsWith?("@")
     let numbers = text.drop(1).split(",").map { |part| Integer.parse(part).or(0) }
     session.mouse(numbers.at(0).or(0), numbers.at(1).or(0), numbers.at(2).or(0))
@@ -161,6 +161,6 @@ foul perform(session: Server<Session>, text: String) -> Void do
   end
 end
 
-explained : DiskError -> String
-let explained(CannotOpen(path)) = "cannot open ${path}"
-let explained(NotAnImage(path)) = "${path} is too small to be a disk image"
+describeError : DiskError -> String
+let describeError(CannotOpen(path)) = "cannot open ${path}"
+let describeError(NotAnImage(path)) = "${path} is too small to be a disk image"

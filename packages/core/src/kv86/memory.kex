@@ -9,14 +9,27 @@
 module KV86.Memory
 
 using KV86.Cells
+using KV86.Access, as: Access
+using KV86.Cr0, as: Cr0
+using KV86.Fault, as: Fault
+using KV86.Names
 using KV86.Word
 using KV86.Local
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Video
 
 # ---------------------------------------------------------------------------
 # Segments
 # ---------------------------------------------------------------------------
+
+private do
+  # The bits of a page table's entry, and of a page fault's error code.
+  let PAGE_PRESENT  = 0x01
+  let PAGE_WRITABLE = 0x02
+  let PAGE_USER     = 0x04
+  let PAGE_USED     = 0x20
+  let PAGE_WRITTEN  = 0x40
+end
 
 make Machine do
   # The linear address of +size+ bytes at +offset+ in the segment whose packed
@@ -24,7 +37,7 @@ make Machine do
   foul linear(cell: Integer, offset: Integer, size: Integer) -> Integer do
     let packed = this.peek(cell)
     let limit = Bits.shiftRight(packed, 32)
-    if offset + size <= limit || limit == 0x7FFFFFF
+    if offset + size <= limit || limit == Slot.NO_LIMIT
       Bits.and(offset + packed, 0xFFFFFFFF)
     else
       this.linearChecked(cell, offset, size)
@@ -110,7 +123,7 @@ make Machine do
   # The physical address behind +at+, or a page fault. +write+ is 0 or 1. The
   # TLB learns the page when it is plain memory.
   foul translate(user: Integer, at: Integer, write: Integer) -> Integer do
-    let physical = any?(this.peek(Slot.CR0), 0x80000000) then this.walk(user, at, write) else at
+    let physical = any?(this.peek(Slot.CR0), Cr0.PAGING) then this.walkPageTables(user, at, write) else at
     let address = Bits.and(physical, this.peek(Slot.A20))
     this.rememberPage(user, at, address, write)
     address
@@ -124,7 +137,7 @@ make Machine do
       i -= 1
     end
     this.poke(Slot.LOGGED, 0)
-    this.closePages
+    this.unmapPages
   end
 
   # ---------------------------------------------------------------------------
@@ -210,17 +223,17 @@ make Machine do
     foul linearChecked(cell: Integer, offset: Integer, size: Integer) -> Integer do
       let write? = cell >= Slot.WRITE
       let segment = write? then cell - Slot.WRITE else cell - Slot.READ
-      let vector = segment == 2 then 12 else 13
+      let vector = segment == SS then Fault.STACK else Fault.PROTECTION
       let access = this.peek(Slot.ACCESS + segment)
       let limit = this.peek(Slot.LIMIT + segment)
-      let data? = Bits.and(access, 8) == 0
+      let data? = !any?(access, Access.CODE)
       let last = offset + size - 1
-      let allowed? = write? then data? && any?(access, 2) else data? || any?(access, 2)
+      let allowed? = write? then data? && any?(access, Access.WRITABLE) else data? || any?(access, Access.READABLE)
       let usable? = access != 0 && allowed?
       if !usable?
-        fault(13, 0)
-      elif data? && any?(access, 4)
-        let top = any?(access, 0x4000) then 0xFFFFFFFF else 0xFFFF
+        fault(Fault.PROTECTION, 0)
+      elif data? && any?(access, Access.EXPAND_DOWN)
+        let top = any?(access, Access.WIDE) then 0xFFFFFFFF else 0xFFFF
         offset > limit && last <= top then low32(offset + this.peek(Slot.BASE + segment)) else fault(vector, 0)
       else
         last <= limit then low32(offset + this.peek(Slot.BASE + segment)) else fault(vector, 0)
@@ -269,49 +282,49 @@ make Machine do
       end
     end
 
-    foul walk(user: Integer, at: Integer, write: Integer) -> Integer do
-      let code = Bits.shiftLeft(write, 1) + (user == 0 then 0 else 4)
+    foul walkPageTables(user: Integer, at: Integer, write: Integer) -> Integer do
+      let code = (write == 1 then PAGE_WRITABLE else 0) + (user == 0 then 0 else PAGE_USER)
       let table = Bits.and(this.peek(Slot.CR3), 0xFFFFF000)
       let directoryAt = table + Bits.shiftLeft(Bits.shiftRight(at, 22), 2)
       let directory = this.physRead(32, directoryAt)
-      this.pageFault(at, code) if Bits.and(directory, 1) == 0
+      this.pageFault(at, code) if !any?(directory, PAGE_PRESENT)
       let page = Bits.and(Bits.shiftRight(at, 12), 1023)
       let entryAt = Bits.and(directory, 0xFFFFF000) + Bits.shiftLeft(page, 2)
       let entry = this.physRead(32, entryAt)
-      this.pageFault(at, code) if Bits.and(entry, 1) == 0
+      this.pageFault(at, code) if !any?(entry, PAGE_PRESENT)
       # A 386 supervisor may write any page: there is no CR0.WP.
       let rights = Bits.and(directory, entry)
-      if user != 0 && (Bits.and(rights, 4) == 0 || (write == 1 && Bits.and(rights, 2) == 0))
-        this.pageFault(at, code + 1)
+      if user != 0 && (!any?(rights, PAGE_USER) || (write == 1 && !any?(rights, PAGE_WRITABLE)))
+        this.pageFault(at, code + PAGE_PRESENT)
       end
-      this.physWrite(32, directoryAt, Bits.or(directory, 0x20)) if Bits.and(directory, 0x20) == 0
-      let used = Bits.or(entry, 0x20 + Bits.shiftLeft(write, 6))
+      this.physWrite(32, directoryAt, Bits.or(directory, PAGE_USED)) if !any?(directory, PAGE_USED)
+      let used = Bits.or(entry, PAGE_USED + (write == 1 then PAGE_WRITTEN else 0))
       this.physWrite(32, entryAt, used) if used != entry
       Bits.and(entry, 0xFFFFF000) + Bits.and(at, 4095)
     end
 
     foul pageFault(at: Integer, code: Integer) -> Integer do
       this.poke(Slot.CR2, at)
-      fault(14, code)
+      fault(Fault.PAGE, code)
     end
 
     foul rememberPage(user: Integer, at: Integer, address: Integer, write: Integer) -> Void do
       let page = Bits.shiftRight(address, 12)
       if address < this.peek(Slot.RAM_TOP) && (page < 0xA0 || page >= 0xC0)
         let cell = Slot.RAM + Bits.shiftLeft(page, 10)
-        this.learn(Bits.shiftRight(at, 12) + user + Slot.TLB_READ, cell)
+        this.addTlbEntry(Bits.shiftRight(at, 12) + user + Slot.TLB_READ, cell)
         if write == 1 && (page < 0xA0 || page >= 0x100) && this.peek(Slot.CODE_MAP + page) == 0
-          this.learn(Bits.shiftRight(at, 12) + user + Slot.TLB_WRITE, cell)
+          this.addTlbEntry(Bits.shiftRight(at, 12) + user + Slot.TLB_WRITE, cell)
         end
       elif page >= 0xA0 && page < 0xB0
-        let cell = this.openPage(address)
+        let cell = this.directPage(address)
         let table = write == 1 then Slot.TLB_WRITE else Slot.TLB_READ
         let entry = Bits.shiftRight(at, 12) + user + table
-        this.openTo(entry, cell) if cell != 0 && this.peek(entry) == 0
+        this.mapPage(entry, cell) if cell != 0 && this.peek(entry) == 0
       end
     end
 
-    foul learn(entry: Integer, cell: Integer) -> Void do
+    foul addTlbEntry(entry: Integer, cell: Integer) -> Void do
       if this.peek(entry) == 0
         this.flushTlb if this.peek(Slot.LOGGED) >= 4096
         let count = this.peek(Slot.LOGGED)
@@ -342,13 +355,13 @@ make Machine do
         eachChunk(at, at + size) do |chunk|
           let listed = blocksIn(chunk).value.or([])
           let gone = listed.filter { |_, from, stop| from < at + size && stop > at }
-          gone.each { |key, from, stop| this.forget(key, from, stop) }
+          gone.each { |key, from, stop| this.forgetCode(key, from, stop) }
         end
       end
     end
 
     # Drops one block, from every chunk that lists it.
-    foul forget(key: Integer, from: Integer, stop: Integer) -> Void do
+    foul forgetCode(key: Integer, from: Integer, stop: Integer) -> Void do
       BEAM.erlang.erase(key)
       eachChunk(from, stop) do |chunk|
         let kept = blocksIn(chunk).value.or([]).reject { |other, _, _| other == key }

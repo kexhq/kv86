@@ -89,7 +89,7 @@ private do
     = eight.mapIndexed { |instruction, i| registers(opcode, 0xC0 + i * 8, instruction) }.flatten
 
   # One instruction for this ModRM byte only.
-  let only(both: Integer, instruction: Instruction) -> [Row] = [Row(both, instruction)]
+  let registerForm(both: Integer, instruction: Instruction) -> [Row] = [Row(both, instruction)]
 
   let NOP = [Fnop]
   let SIGNS = [Fchs, Fabs]
@@ -101,7 +101,7 @@ private do
   let CONTROLS = [Fnop, Fnop, Fclex, Finit, Fnop]
 
   # Instructions without operands, from +modrm+ on.
-  let plain(opcode: Integer, modrm: Integer, operations: [Operation]) -> [Row]
+  let withoutOperands(opcode: Integer, modrm: Integer, operations: [Operation]) -> [Row]
     = operations.mapIndexed { |operation, i| Row(opcode * 256 + modrm + i, of(operation, [])) }
 
   let table(rows: Block<[[Row]]>) -> Map<Integer, Instruction>
@@ -128,22 +128,22 @@ compiled do
     registers(0xD9, 0xC0, fld(stacked))
     registers(0xD9, 0xC8, fxch(stacked))
     registers(0xD9, 0xD8, fstp(stacked))
-    plain(0xD9, 0xD0, NOP)
-    plain(0xD9, 0xE0, SIGNS)
-    plain(0xD9, 0xE4, TESTS)
-    plain(0xD9, 0xE8, CONSTANTS)
-    plain(0xD9, 0xF0, CURVES)
-    plain(0xD9, 0xF8, ROUNDINGS)
+    withoutOperands(0xD9, 0xD0, NOP)
+    withoutOperands(0xD9, 0xE0, SIGNS)
+    withoutOperands(0xD9, 0xE4, TESTS)
+    withoutOperands(0xD9, 0xE8, CONSTANTS)
+    withoutOperands(0xD9, 0xF0, CURVES)
+    withoutOperands(0xD9, 0xF8, ROUNDINGS)
 
     memory(0xDA, arithmetic(whole(32)))
-    only(0xDAE9, popping(2, fucom(stacked)))
+    registerForm(0xDAE9, popping(2, fucom(stacked)))
 
     memory(0xDB, 0, fld(whole(32)))
     memory(0xDB, 2, fst(whole(32)))
     memory(0xDB, 3, fstp(whole(32)))
     memory(0xDB, 5, fld(real(80)))
     memory(0xDB, 7, fstp(real(80)))
-    plain(0xDB, 0xE0, CONTROLS)
+    withoutOperands(0xDB, 0xE0, CONTROLS)
 
     memory(0xDC, arithmetic(real(64)))
     registers(0xDC, reversed)
@@ -164,7 +164,7 @@ compiled do
     memory(0xDE, arithmetic(whole(16)))
     # Here the row of FCOMP has only FCOMPP, and FCOM is FCOMP by another name.
     registers(0xDE, reversed.map(~popping).take(3))
-    only(0xDED9, popping(2, fcom(stacked)))
+    registerForm(0xDED9, popping(2, fcom(stacked)))
     reversed.map(~popping).drop(4).mapIndexed { |instruction, i| registers(0xDE, 0xE0 + i * 8, instruction) }.flatten
 
     memory(0xDF, 0, fld(whole(16)))
@@ -174,7 +174,7 @@ compiled do
     memory(0xDF, 5, fld(whole(64)))
     memory(0xDF, 6, fstp(decimal))
     memory(0xDF, 7, fstp(whole(64)))
-    only(0xDFE0, fstsw(ax))
+    registerForm(0xDFE0, fstsw(ax))
   end
 end
 

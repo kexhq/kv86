@@ -2,19 +2,19 @@ using KV86.Keys
 
 describe("typed") do
   it("gives scan code and character") do
-    assert(typed(0x1E, 0, false) == 0x1E61)
-    assert(typed(0x1E, 2, false) == 0x1E41)
+    assert(biosKey(0x1E, 0, false) == 0x1E61)
+    assert(biosKey(0x1E, 2, false) == 0x1E41)
   end
 
   it("turns shift round under caps lock, for letters only") do
-    assert(typed(0x1E, 0x42, false) == 0x1E61)
-    assert(typed(0x02, 0x40, false) == 0x0231)
+    assert(biosKey(0x1E, 0x42, false) == 0x1E61)
+    assert(biosKey(0x02, 0x40, false) == 0x0231)
   end
 
   it("knows control, alt and function keys") do
-    assert(typed(0x2E, 4, false) == 0x2E03)
-    assert(typed(0x1E, 8, false) == 0x1E00)
-    assert(typed(0x3B, 0, false) == 0x3B00)
+    assert(biosKey(0x2E, 4, false) == 0x2E03)
+    assert(biosKey(0x1E, 8, false) == 0x1E00)
+    assert(biosKey(0x3B, 0, false) == 0x3B00)
   end
 end
 

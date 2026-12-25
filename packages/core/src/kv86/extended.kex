@@ -3,8 +3,13 @@
 module KV86.Extended
 
 using KV86.Cells
+using KV86.Access, as: Access
+using KV86.Cr0, as: Cr0
+using KV86.Fault, as: Fault
+using KV86.Flag, as: Flag
+using KV86.Names
 using KV86.Word
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Alu
 using KV86.Memory
 using KV86.Registers
@@ -13,41 +18,54 @@ using KV86.Operands
 using KV86.Segments
 using KV86.Bios
 
-# Plain goes on to the next instruction. Final sets EIP itself and ends the
-# block. Stopping ends it too, so that a changed mode or an interrupt is
-# noticed. After Masking comes exactly one more instruction, which nothing
-# may interrupt.
-type Kind = Plain | Final | Stopping | Masking
+private do
+  let TASKS = [
+    Access.TASK16, Access.TASK16 + Access.BUSY, Access.TASK32, Access.TASK32 + Access.BUSY
+  ]
 
-# How an instruction works. Most are quick: from registers to registers. The
-# others have the machine hold the registers: an outside one changes them
-# there, and an away one sets EIP there too. One that crosses between segments is quick in real mode,
-# and away in protected mode.
-type Way = Quick(Action) | Outside(Machine -> Void) | Away(Leaving) | Crossing(Action, Leaving)
-
-# It is passed the registers that the machine holds, with EIP at itself.
-type Leaving = Machine -> Registers -> Void
-
-record Step do
-  kind   : Kind
-  length : Integer
-  way    : Way
+  # The types that LSL and LAR answer for, besides segments.
+  let WITH_LIMIT = [Access.TABLE, ...TASKS]
+  let WITH_RIGHTS = [Access.CALL16, Access.TASK_GATE, Access.CALL32, ...WITH_LIMIT]
 end
 
-foul undefined -> Step = Step { kind: Final, length: 0, way: Quick({ |_, _| fault(6, -1) }) }
+# What comes after an instruction. EndBlock is for one that sets EIP itself.
+# EndBlockAndCheck goes on behind it, but in a new block, so that a changed
+# mode or an interrupt is noticed. After HoldInterrupts comes exactly one more
+# instruction, which nothing may interrupt.
+type Continuation = Next | EndBlock | EndBlockAndCheck | HoldInterrupts
+
+# How an instruction is executed. Most go from registers to registers. The
+# others have the machine hold the registers: OnMachine changes them there,
+# and Transfer sets EIP there too. ByMode goes from registers to registers in
+# real mode, and is a transfer in protected mode.
+type Execution = OnRegisters(Action)
+               | OnMachine(Machine -> Void)
+               | Transfer(MachineAction)
+               | ByMode(Action, MachineAction)
+
+# It is passed the registers that the machine holds, with EIP at itself.
+type MachineAction = Machine -> Registers -> Void
+
+record Step do
+  continuation : Continuation
+  length       : Integer
+  execution    : Execution
+end
+
+foul undefined -> Step = Step { continuation: EndBlock, length: 0, execution: OnRegisters({ |_, _| fault(Fault.INVALID_OPCODE) }) }
 
 # ---------------------------------------------------------------------------
-# Work of quick instructions
+# Instructions from registers to registers
 # ---------------------------------------------------------------------------
 make Registers do
   foul call(m: Machine, w: Integer, offset: Integer, following: Integer) -> This do
-    let aim = m.near(Bits.and(offset, ones(w)))
-    this.push(m, w, Bits.and(following, ones(w))).going(aim)
+    let target = m.checkJumpTarget(Bits.and(offset, ones(w)))
+    this.push(m, w, Bits.and(following, ones(w))).withEip(target)
   end
 
   foul returnNear(m: Machine, w: Integer, extra: Integer) -> This do
-    let aim = m.near(this.top(m, w))
-    this.dropped(m, w / 8 + extra).going(aim)
+    let target = m.checkJumpTarget(this.stackTop(m, w))
+    this.withoutTop(m, w / 8 + extra).withEip(target)
   end
 
   foul pushAll(m: Machine, w: Integer) -> This
@@ -55,112 +73,112 @@ make Registers do
 
   foul popAll(m: Machine, w: Integer) -> This do
     let size = w / 8
-    let values = (0..7).map { |i| (7 - i, m.stackFrom(@esp, w, i * size)) }
+    let values = (0..7).map { |i| (7 - i, m.readStackAt(@esp, w, i * size)) }
     # The image of ESP is not loaded: only the half above SP is, by mistake,
     # when POPAD works on a small stack.
-    let image = w == 32 && !m.bigStack? then Bits.and(m.stackFrom(@esp, 32, 12), 0xFFFF0000) else -1
-    let popped = values.reject { |index, _| index == 4 }.reduce(this) { |sofar, (index, value)| sofar.with(w, index, value) }
-    let after = popped.dropped(m, w)
-    image < 0 then after else after.stacked(Bits.or(image, Bits.and(after.esp, 0xFFFF)))
+    let image = w == 32 && !m.bigStack? then Bits.and(m.readStackAt(@esp, 32, 12), 0xFFFF0000) else -1
+    let popped = values.reject { |index, _| index == 4 }.reduce(this) { |sofar, (index, value)| sofar.withReg(w, index, value) }
+    let after = popped.withoutTop(m, w)
+    image < 0 then after else after.withEsp(Bits.or(image, Bits.and(after.esp, 0xFFFF)))
   end
 
   foul enter(m: Machine, w: Integer, bytes: Integer, depth: Integer) -> This do
     let size = w / 8
     let mask = m.stackMask
-    let begun = this.push(m, w, this.reg(w, 5))
+    let begun = this.push(m, w, this.reg(w, BP))
     let frame = Bits.and(begun.esp, ones(w))
     let outer = (1..31).take((depth - 1).max(0)).reduce(begun) do |sofar, i|
-      let from = m.linear(Slot.READ + 2, Bits.and(@ebp - i * size, mask), size)
+      let from = m.linear(Slot.READ + SS, Bits.and(@ebp - i * size, mask), size)
       sofar.push(m, w, m.rd(m.user, w, from))
     end
     let linked = depth > 0 then outer.push(m, w, frame) else outer
-    let after = linked.dropped(m, -bytes)
+    let after = linked.withoutTop(m, -bytes)
     # The new top must be writable, though nothing is written there yet.
-    m.checkWrite(m.user, m.linear(Slot.WRITE + 2, Bits.and(after.esp, mask), size), size)
-    after.with(w, 5, frame)
+    m.checkWrite(m.user, m.linear(Slot.WRITE + SS, Bits.and(after.esp, mask), size), size)
+    after.withReg(w, BP, frame)
   end
 
   foul leave(m: Machine, w: Integer) -> This do
     let mask = m.stackMask
-    let from = this.stacked(Bits.or(Bits.and(@esp, Bits.xor(mask, 0xFFFFFFFF)), Bits.and(@ebp, mask)))
-    from.dropped(m, w / 8).with(w, 5, from.top(m, w))
+    let from = this.withEsp(Bits.or(Bits.and(@esp, Bits.xor(mask, 0xFFFFFFFF)), Bits.and(@ebp, mask)))
+    from.withoutTop(m, w / 8).withReg(w, BP, from.stackTop(m, w))
   end
 
   foul pushFlags(m: Machine, w: Integer) -> This do
-    fault(13, 0) if m.virtual? && m.ioLevel < 3
-    this.push(m, w, Bits.and(Bits.and(this.eflags(m), 0xFCFFFF), ones(w)))
+    fault(Fault.PROTECTION, 0) if m.virtual? && m.ioLevel < 3
+    this.push(m, w, Bits.and(without(this.eflags(m), Flag.RESUME + Flag.VIRTUAL), ones(w)))
   end
 
   foul popFlags(m: Machine, w: Integer) -> This do
     let real? = !m.protected?
     let cpl = m.peek(Slot.CPL)
-    fault(13, 0) if !real? && m.virtual? && m.ioLevel < 3
-    let io = real? || cpl == 0 then 0x3000 else 0
-    let enable = real? || cpl <= m.ioLevel then 0x200 else 0
-    this.dropped(m, w / 8).withEflags(m, this.top(m, w), Bits.or(0x4DD5, Bits.or(io, enable)))
+    fault(Fault.PROTECTION, 0) if !real? && m.virtual? && m.ioLevel < 3
+    let io = real? || cpl == 0 then Flag.IO_LEVEL else 0
+    let enable = real? || cpl <= m.ioLevel then Flag.INTERRUPT else 0
+    this.withoutTop(m, w / 8).withEflags(m, this.stackTop(m, w), Flag.UNPRIVILEGED + io + enable)
   end
 
   # MUL and IMUL into AX, DX:AX or EDX:EAX.
-  let multiplied(w: Integer, by: Integer) -> This do
-    let product = this.reg(w, 0) * by
+  let multiplyAccumulator(w: Integer, by: Integer) -> This do
+    let product = this.reg(w, AX) * by
     let flags = productFlags(w, Bits.and(product, ones(w)), Bits.shiftRight(product, w) == 0)
-    this.withPair(w, product).flagged(flags)
+    this.withAccumulatorPair(w, product).withFlags(flags)
   end
 
-  let multipliedSigned(w: Integer, by: Integer) -> This do
-    let product = signed(this.reg(w, 0), w) * signed(by, w)
+  let multiplyAccumulatorSigned(w: Integer, by: Integer) -> This do
+    let product = signed(this.reg(w, AX), w) * signed(by, w)
     let low = Bits.and(product, ones(w))
-    this.withPair(w, product).flagged(productFlags(w, low, signed(low, w) == product))
+    this.withAccumulatorPair(w, product).withFlags(productFlags(w, low, signed(low, w) == product))
   end
 
-  foul divided(w: Integer, by: Integer) -> This do
-    fault(0, -1) if by == 0
-    let number = this.pair(w)
+  foul divideAccumulator(w: Integer, by: Integer) -> This do
+    fault(Fault.DIVIDE) if by == 0
+    let number = this.accumulatorPair(w)
     let quotient = number / by
-    fault(0, -1) if quotient > ones(w)
+    fault(Fault.DIVIDE) if quotient > ones(w)
     this.withQuotient(w, quotient, number % by)
   end
 
-  foul dividedSigned(w: Integer, by: Integer) -> This do
-    fault(0, -1) if by == 0
-    let number = this.pair(w)
+  foul divideAccumulatorSigned(w: Integer, by: Integer) -> This do
+    fault(Fault.DIVIDE) if by == 0
+    let number = this.accumulatorPair(w)
     let whole = number - Bits.shiftLeft(Bits.and(number, Bits.shiftLeft(1, 2 * w - 1)), 1)
     let quotient = whole / signed(by, w)
-    fault(0, -1) if quotient != signed(quotient, w)
+    fault(Fault.DIVIDE) if quotient != signed(quotient, w)
     this.withQuotient(w, Bits.and(quotient, ones(w)), Bits.and(whole % signed(by, w), ones(w)))
   end
 
   # BSF and BSR. The destination keeps its value when no bit is set.
-  let scanned(w: Integer, index: Integer, value: Integer, low?: Bool) -> This do
+  let scanBits(w: Integer, index: Integer, value: Integer, low?: Bool) -> This do
     if value == 0
-      this.zero(true)
+      this.withZeroFlag(true)
     else
       let one = low? then Bits.and(value, 0 - value) else value
-      this.with(w, index, Bits.width(one) - 1).zero(false)
+      this.withReg(w, index, Bits.width(one) - 1).withZeroFlag(false)
     end
   end
 
   # With the zero flag set or cleared.
-  let zero(on?: Bool) -> This
-    = this.flagged(on? then Bits.or(@flags, 0x40) else Bits.and(@flags, 0xFBF))
+  let withZeroFlag(on?: Bool) -> This
+    = this.withFlags(on? then Bits.or(@flags, Flag.ZERO) else without(@flags, Flag.ZERO))
 
   # LAR and LSL.
-  foul rights(m: Machine, w: Integer, index: Integer, selector: Integer) -> This
-    = this.shown(w, index, m.shown(selector, [1, 2, 3, 4, 5, 9, 11, 12])) { |found| Bits.and(found.high, 0x00FFFF00) }
+  foul loadAccessRights(m: Machine, w: Integer, index: Integer, selector: Integer) -> This
+    = this.loadFromDescriptor(w, index, m.visibleDescriptor(selector, WITH_RIGHTS)) { |found| Bits.and(found.high, 0x00FFFF00) }
 
-  foul limit(m: Machine, w: Integer, index: Integer, selector: Integer) -> This
-    = this.shown(w, index, m.shown(selector, [1, 2, 3, 9, 11]), &.limit)
+  foul loadSegmentLimit(m: Machine, w: Integer, index: Integer, selector: Integer) -> This
+    = this.loadFromDescriptor(w, index, m.visibleDescriptor(selector, WITH_LIMIT), &.limit)
 
   # To and from control, debug and test registers.
-  foul special(m: Machine, bank: Integer, which: Integer, index: Integer, write?: Bool) -> This do
-    m.privileged
+  foul moveSpecialRegister(m: Machine, bank: Integer, which: Integer, index: Integer, write?: Bool) -> This do
+    m.requireRing0
     let cell = match bank do
       0 => which == 0 then Slot.CR0 else Slot.CR2 + which - 2
       1 => Slot.DEBUG + which
       _ => Slot.TEST + which
     end
     if !write?
-      this.with(32, index, m.peek(cell))
+      this.withReg(32, index, m.peek(cell))
     else
       let value = this.reg(32, index)
       bank == 0 then m.setControl(which, value) else m.poke(cell, value)
@@ -169,93 +187,94 @@ make Registers do
   end
 
   private do
-    let pair(w: Integer) -> Integer
-      = w == 8 then this.reg(16, 0) else Bits.or(Bits.shiftLeft(this.reg(w, 2), w), this.reg(w, 0))
+    let accumulatorPair(w: Integer) -> Integer
+      = w == 8 then this.reg(16, AX) else Bits.or(Bits.shiftLeft(this.reg(w, DX), w), this.reg(w, AX))
 
-    let withPair(w: Integer, value: Integer) -> This do
+    let withAccumulatorPair(w: Integer, value: Integer) -> This do
       if w == 8
-        this.with(16, 0, Bits.and(value, 0xFFFF))
+        this.withReg(16, AX, Bits.and(value, 0xFFFF))
       else
-        this.with(w, 0, Bits.and(value, ones(w))).with(w, 2, Bits.and(Bits.shiftRight(value, w), ones(w)))
+        this.withReg(w, AX, Bits.and(value, ones(w))).withReg(w, DX, Bits.and(Bits.shiftRight(value, w), ones(w)))
       end
     end
 
     # The remainder of a byte goes to AH.
     let withQuotient(w: Integer, quotient: Integer, rest: Integer) -> This
-      = this.with(w, 0, quotient).with(w, (w == 8 then 4 else 2), rest)
+      = this.withReg(w, AX, quotient).withReg(w, (w == 8 then AH else DX), rest)
 
     # Something of a descriptor in a register, if there is one. The zero flag
     # says whether there was.
-    shown :> Integer -> Integer -> Descriptor? -> (Descriptor -> Integer) -> This
-    let shown(w, index, Just(found), what) = this.with(w, index, Bits.and(what(found), ones(w))).zero(true)
-    let shown(_, _, None, _)               = this.zero(false)
+    loadFromDescriptor :> Integer -> Integer -> Descriptor? -> (Descriptor -> Integer) -> This
+    let loadFromDescriptor(w, index, Just(found), what) = this.withReg(w, index, Bits.and(what(found), ones(w))).withZeroFlag(true)
+    let loadFromDescriptor(_, _, None, _)               = this.withZeroFlag(false)
   end
 end
 
 # Bit +index+ of +value+ goes to the carry. BT, BTS, BTR and BTC then keep it,
 # set it, clear it or turn it.
 let bitFlags(value: Integer, index: Integer, flags: Integer) -> Integer
-  = Bits.or(Bits.and(flags, 0xFFE), bit(value, index))
+  = Bits.or(without(flags, Flag.CARRY), bit(value, index))
 
 # ---------------------------------------------------------------------------
 # What concerns the rest of the machine
 # ---------------------------------------------------------------------------
 make Machine do
   # Raises #GP outside ring 0.
-  foul privileged -> Void do
-    fault(13, 0) if this.peek(Slot.CPL) != 0
+  foul requireRing0 -> Void do
+    fault(Fault.PROTECTION, 0) if this.peek(Slot.CPL) != 0
   end
 
   # +offset+, if it is within the code segment.
-  foul near(offset: Integer) -> Integer do
+  foul checkJumpTarget(offset: Integer) -> Integer do
     let limit = Bits.shiftRight(this.peek(Slot.EXEC), 32)
-    offset >= limit && limit != 0x7FFFFFF then fault(13, 0) else offset
+    offset >= limit && limit != Slot.NO_LIMIT then fault(Fault.PROTECTION, 0) else offset
   end
 
   # The selector and the offset of the far pointer at +at+.
-  foul pointer(user: Integer, w: Integer, at: Integer) -> (Integer, Integer) do
+  foul readFarPointer(user: Integer, w: Integer, at: Integer) -> (Integer, Integer) do
     let offset = this.rd(user, w, at)
     (this.rd16(user, low32(at + w / 8)), offset)
   end
 
-  foul bound(user: Integer, w: Integer, at: Integer, index: Integer) -> Void do
+  foul checkBounds(user: Integer, w: Integer, at: Integer, index: Integer) -> Void do
     let low = signed(this.rd(user, w, at), w)
     let high = signed(this.rd(user, w, low32(at + w / 8)), w)
-    fault(5, -1) if index < low || index > high
+    fault(Fault.BOUND) if index < low || index > high
   end
 
   # CLI and STI.
-  foul enableInterrupts(on: Integer) -> Void do
-    fault(13, 0) if this.protected? && this.peek(Slot.CPL) > this.ioLevel
-    this.poke(Slot.SYSTEM, Bits.or(Bits.and(this.peek(Slot.SYSTEM), 0x3FDFF), on))
+  foul enableInterrupts(on?: Bool) -> Void do
+    fault(Fault.PROTECTION, 0) if this.protected? && this.peek(Slot.CPL) > this.ioLevel
+    let system = without(this.peek(Slot.SYSTEM), Flag.INTERRUPT)
+    this.poke(Slot.SYSTEM, on? then system + Flag.INTERRUPT else system)
   end
 
   foul halt -> Void do
-    this.privileged
-    this.attend(4, true)
+    this.requireRing0
+    this.setAttention(Slot.HALTED, true)
   end
 
   foul softwareInterrupt(vector: Integer, length: Integer) -> Void do
-    fault(13, 0) if this.protected? && this.virtual? && this.ioLevel < 3 && vector != 3
+    fault(Fault.PROTECTION, 0) if this.protected? && this.virtual? && this.ioLevel < 3 && vector != 3
     this.interrupt(vector, -1, true, this.peek(Slot.EIP) + length)
   end
 
   # ---------------------------------------------------------------------------
   # System instructions
   # ---------------------------------------------------------------------------
-  foul protectedOnly -> Void do
-    fault(6, -1) if !this.protected? || this.virtual?
+  foul requireProtectedMode -> Void do
+    fault(Fault.INVALID_OPCODE) if !this.protected? || this.virtual?
   end
 
   foul verified?(selector: Integer, write?: Bool) -> Bool do
-    match this.lookedUp(selector) do
+    match this.findDescriptor(selector) do
       None => false
       Just(found) => do
         let access = found.access
         let right? = if write?
-          Bits.and(access, 0x1A) == 0x12
+          any?(access, Access.SEGMENT) && !any?(access, Access.CODE) && any?(access, Access.WRITABLE)
         else
-          any?(access, 0x10) && (!any?(access, 8) || any?(access, 2))
+          any?(access, Access.SEGMENT) && (!any?(access, Access.CODE) || any?(access, Access.READABLE))
         end
         right? && this.reachable?(selector, access)
       end
@@ -264,25 +283,25 @@ make Machine do
 
   # LMSW can turn protection on, but not off.
   foul loadStatusWord(value: Integer) -> Void do
-    this.privileged
+    this.requireRing0
     let old = this.peek(Slot.CR0)
     this.setControl(0, Bits.or(Bits.and(old, 0xFFFFFFF1), Bits.and(value, 15)))
   end
 
   # The descriptor a selector names, if it is one of +kinds+ or a segment, and
   # in reach.
-  foul shown(selector: Integer, kinds: [Integer]) -> Descriptor? do
-    this.lookedUp(selector).filter do |each|
-      (any?(each.access, 0x10) || kinds.contains?(Bits.and(each.access, 15))) && this.reachable?(selector, each.access)
+  foul visibleDescriptor(selector: Integer, kinds: [Integer]) -> Descriptor? do
+    this.findDescriptor(selector).filter do |each|
+      (any?(each.access, Access.SEGMENT) || kinds.contains?(Bits.and(each.access, 15))) && this.reachable?(selector, each.access)
     end
   end
 
   setControl :> Integer -> Integer -> Void
   foul setControl(0, value) do
-    fault(13, 0) if Bits.and(value, 0x80000001) == 0x80000000
+    fault(Fault.PROTECTION, 0) if any?(value, Cr0.PAGING) && !any?(value, Cr0.PROTECTED)
     let old = this.peek(Slot.CR0)
-    this.poke(Slot.CR0, Bits.or(Bits.and(value, 0x8000000F), 0x10))
-    this.flushTlb if Bits.and(Bits.xor(old, value), 0x80000001) != 0
+    this.poke(Slot.CR0, Bits.or(Bits.and(value, Cr0.PAGING + 0xF), Cr0.EXTENSION))
+    this.flushTlb if any?(Bits.xor(old, value), Cr0.PAGING + Cr0.PROTECTED)
   end
   foul setControl(2, value) = this.poke(Slot.CR2, value)
   foul setControl(_, value) do
@@ -291,21 +310,21 @@ make Machine do
   end
 
   # A cell that only protected mode shows.
-  foul protectedCell(cell: Integer) -> Integer do
-    this.protectedOnly
+  foul readProtectedCell(cell: Integer) -> Integer do
+    this.requireProtectedMode
     this.peek(cell)
   end
 
   private do
     # The descriptor a selector names, or None: for the instructions that ask
     # without wanting an exception.
-    foul lookedUp(selector: Integer) -> Descriptor? do
+    foul findDescriptor(selector: Integer) -> Descriptor? do
       let local? = any?(selector, 4)
       let limit = local? then this.peek(Slot.LDT_LIMIT) else this.peek(Slot.GDT_LIMIT)
       if Bits.and(selector, 0xFFFC) == 0 || Bits.and(selector, 0xFFF8) + 7 > limit
         None
       else
-        Just(this.descriptor(selector, 13))
+        Just(this.descriptor(selector, Fault.PROTECTION))
       end
     end
 

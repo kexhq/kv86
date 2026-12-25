@@ -7,6 +7,9 @@ module KV86.Word
 # Whether any of the bits of +mask+ is set in +a+.
 let any?(a: Integer, mask: Integer) -> Bool = Bits.and(a, mask) != 0
 
+# +a+ with every bit of +mask+ cleared.
+let without(a: Integer, mask: Integer) -> Integer = Bits.and(a, Bits.xor(mask, -1))
+
 # Bit +index+ of +a+, 0 or 1.
 let bit(a: Integer, index: Integer) -> Integer = Bits.and(Bits.shiftRight(a, index), 1)
 

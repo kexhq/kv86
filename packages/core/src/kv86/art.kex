@@ -11,23 +11,23 @@ end
 
 private do
   # Every pixel of +art+ is +size+ by +size+ of the screen's.
-  let drawn(size: Integer, art: String) -> Picture do
+  let parsePicture(size: Integer, art: String) -> Picture do
     let rows = art.trim.lines
-      .map { |line| enlarged(line.trim.chars.map(~colourOf), size) }
+      .map { |line| enlargeRow(line.trim.chars.map(~colourOf), size) }
       .into { |row| (1..size).map { |_| row } }
     Picture {
       across: rows.first.or([]).count / 8,
       down: rows.count,
-      planes: (0..3).map { |plane| rows.map { |row| packed(row, plane) }.flatten }.flatten
+      planes: (0..3).map { |plane| rows.map { |row| packPlane(row, plane) }.flatten }.flatten
     }
   end
 
   let colourOf(letter: Char) -> Integer = Integer.parse(letter.to(String).or(""), 16).or(0)
 
-  let enlarged(row: [Integer], size: Integer) -> [Integer] = row.into { |colour| (1..size).map { |_| colour } }
+  let enlargeRow(row: [Integer], size: Integer) -> [Integer] = row.into { |colour| (1..size).map { |_| colour } }
 
   # One bit of each of the colours in a row, eight to a byte.
-  let packed(row: [Integer], plane: Integer) -> [Integer] do
+  let packPlane(row: [Integer], plane: Integer) -> [Integer] do
     row.slices(8).map do |eight|
       eight.reduce(0) { |byte, colour| byte * 2 + Bits.and(Bits.shiftRight(colour, plane), 1) }
     end
@@ -35,7 +35,7 @@ private do
 end
 
 compiled do
-  let BISCUIT = drawn(2, `
+  let BISCUIT = parsePicture(2, `
     ........................................................................................
     ..................................................................662...................
     ..........................................................6622..6644462.................
@@ -90,7 +90,7 @@ compiled do
     ....222.................................................................................
   `)
 
-  let BADGE = drawn(2, `
+  let BADGE = parsePicture(2, `
     ................................................................................
     ................................................................................
     ..........................................................f.....................

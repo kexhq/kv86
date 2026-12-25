@@ -3,8 +3,11 @@
 module KV86.Registers
 
 using KV86.Cells
+using KV86.Cr0, as: Cr0
+using KV86.Flag, as: Flag
+using KV86.Names
 using KV86.Word
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Memory
 
 make Machine do
@@ -30,26 +33,26 @@ make Machine do
   # Replaces the bits of EFLAGS that +mask+ names.
   foul setEflags(value: Integer, mask: Integer) -> Void do
     let flags = Bits.or(Bits.and(this.eflags, Bits.xor(mask, 0xFFFFFFFF)), Bits.and(value, mask))
-    this.poke(Slot.FLAGS, Bits.and(flags, 0x8D5))
-    this.setSystem(Bits.and(flags, 0x37700))
+    this.poke(Slot.FLAGS, Bits.and(flags, Flag.ARITHMETIC))
+    this.setSystem(Bits.and(flags, Flag.SYSTEM))
   end
 
   foul setSystem(value: Integer) -> Void do
     this.poke(Slot.SYSTEM, value)
     # Single stepping needs a look between instructions.
-    this.attend(2, any?(value, 0x100))
+    this.setAttention(Slot.STEPPING, any?(value, Flag.TRAP))
   end
 
-  # Sets or clears a reason to look before the next block: 1 for an interrupt
-  # request, 2 for single stepping, 4 for a halt.
-  foul attend(reason: Integer, on?: Bool) -> Void do
+  # Sets or clears a reason to look before the next block:
+  # +Slot.INTERRUPTED+, +Slot.STEPPING+ or +Slot.HALTED+.
+  foul setAttention(reason: Integer, on?: Bool) -> Void do
     let old = this.peek(Slot.ATTN)
     let fresh = on? then Bits.or(old, reason) else Bits.and(old, Bits.xor(reason, 0xFF))
     this.poke(Slot.ATTN, fresh) if fresh != old
   end
 
-  foul protected? -> Bool = Bits.and(this.peek(Slot.CR0), 1) == 1
-  foul virtual? -> Bool = any?(this.peek(Slot.SYSTEM), 0x20000)
+  foul protected? -> Bool = any?(this.peek(Slot.CR0), Cr0.PROTECTED)
+  foul virtual? -> Bool = any?(this.peek(Slot.SYSTEM), Flag.VIRTUAL)
   foul ioLevel -> Integer = Bits.and(Bits.shiftRight(this.peek(Slot.SYSTEM), 12), 3)
 
   # ---------------------------------------------------------------------------
@@ -59,26 +62,26 @@ make Machine do
   # +Slot.USER+ in ring 3, else 0: whose half of the TLB to use.
   foul user -> Integer = userOf(this.peek(Slot.MODE))
 
-  foul bigStack? -> Bool = any?(this.peek(Slot.MODE), 2)
+  foul bigStack? -> Bool = any?(this.peek(Slot.MODE), Slot.WIDE_STACK)
 
   # Pushes a value on the stack that ESP is the top of. Answers the new ESP.
-  foul pushOn(esp: Integer, width: Integer, value: Integer) -> Integer do
+  foul pushAt(esp: Integer, width: Integer, value: Integer) -> Integer do
     let mode = this.peek(Slot.MODE)
     let size = width / 8
     let mask = stackReach(mode)
     let top = Bits.and(esp - size, mask)
-    this.wr(userOf(mode), width, this.linear(Slot.WRITE + 2, top, size), value)
+    this.wr(userOf(mode), width, this.linear(Slot.WRITE + SS, top, size), value)
     Bits.or(Bits.and(esp, Bits.xor(mask, 0xFFFFFFFF)), top)
   end
 
   # Reads that stack +offset+ bytes above its top.
-  foul stackFrom(esp: Integer, width: Integer, offset: Integer) -> Integer do
+  foul readStackAt(esp: Integer, width: Integer, offset: Integer) -> Integer do
     let mode = this.peek(Slot.MODE)
-    this.rd(userOf(mode), width, this.linear(Slot.READ + 2, Bits.and(esp + offset, stackReach(mode)), width / 8))
+    this.rd(userOf(mode), width, this.linear(Slot.READ + SS, Bits.and(esp + offset, stackReach(mode)), width / 8))
   end
 
   # ESP with +bytes+ dropped from that stack.
-  foul stackPast(esp: Integer, bytes: Integer) -> Integer do
+  foul espPast(esp: Integer, bytes: Integer) -> Integer do
     let mask = this.stackMask
     Bits.or(Bits.and(esp, Bits.xor(mask, 0xFFFFFFFF)), Bits.and(esp + bytes, mask))
   end
@@ -87,21 +90,21 @@ make Machine do
   foul stackMask -> Integer = stackReach(this.peek(Slot.MODE))
 
   foul push(width: Integer, value: Integer) -> Void
-    = this.poke(Slot.ESP, this.pushOn(this.peek(Slot.ESP), width, value))
+    = this.poke(Slot.ESP, this.pushAt(this.peek(Slot.ESP), width, value))
 
   foul pop(width: Integer) -> Integer do
-    let value = this.stackAt(width, 0)
-    this.release(width / 8)
+    let value = this.readStack(width, 0)
+    this.dropStack(width / 8)
     value
   end
 
-  foul stackAt(width: Integer, offset: Integer) -> Integer = this.stackFrom(this.peek(Slot.ESP), width, offset)
+  foul readStack(width: Integer, offset: Integer) -> Integer = this.readStackAt(this.peek(Slot.ESP), width, offset)
 
-  foul release(bytes: Integer) -> Void = this.poke(Slot.ESP, this.stackPast(this.peek(Slot.ESP), bytes))
+  foul dropStack(bytes: Integer) -> Void = this.poke(Slot.ESP, this.espPast(this.peek(Slot.ESP), bytes))
 end
 
 # +Slot.USER+ if a mode is that of ring 3, else 0.
 let userOf(mode: Integer) -> Integer = Bits.shiftLeft(Bits.and(mode, 4), 19)
 
 # What a stack pointer can reach in a mode.
-let stackReach(mode: Integer) -> Integer = any?(mode, 2) then 0xFFFFFFFF else 0xFFFF
+let stackReach(mode: Integer) -> Integer = any?(mode, Slot.WIDE_STACK) then 0xFFFFFFFF else 0xFFFF

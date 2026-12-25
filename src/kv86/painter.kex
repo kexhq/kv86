@@ -31,15 +31,15 @@ private do
   # What the screen shows, read until two readings agree: a program may be half
   # way through drawing it, and the window would show the seam. +last+ is what
   # was there before. A picture that never rests is taken as it is.
-  foul steady(machine: Machine, cursor?: Bool, last: Image?, readings: Integer) -> Image do
+  foul steadyImage(machine: Machine, cursor?: Bool, last: Image?, readings: Integer) -> Image do
     let image = machine.render(cursor?)
     let done? = last == Just(image) || readings <= 1
-    done? then image else steady(machine, cursor?, Just(image), readings - 1)
+    done? then image else steadyImage(machine, cursor?, Just(image), readings - 1)
   end
 
   # Lays the texture over the viewport, with its first row at +top+: 1 is
   # upwards.
-  foul lay(top: Float) -> Void do
+  foul drawTexture(top: Float) -> Void do
     BEAM.gl.begin(QUADS)
     [(0.0, -1.0), (1.0, 1.0)].each do |s, x|
       let (first, last) = s == 0.0 then (0.0, 1.0) else (1.0, 0.0)
@@ -53,7 +53,7 @@ private do
   end
 
   # The texture to draw with from now on, and how it is enlarged.
-  foul use(texture: Integer, enlarged: Integer) -> Void do
+  foul selectTexture(texture: Integer, enlarged: Integer) -> Void do
     BEAM.gl.bindTexture(TEXTURE, texture)
     BEAM.gl.texParameteri(TEXTURE, 10241, LINEAR)
     BEAM.gl.texParameteri(TEXTURE, 10240, enlarged)
@@ -67,23 +67,23 @@ private do
     BEAM.wxGLCanvas.setCurrent(painter.canvas, painter.context)
     let (width, height) = BEAM.wxWindow.getClientSize(painter.canvas)
     let scale: Float = BEAM.wxWindow.getContentScaleFactor(painter.canvas)
-    let (left, bottom, across, up) = fitted((width * scale).round, (height * scale).round)
+    let (left, bottom, across, up) = fitScreen((width * scale).round, (height * scale).round)
     let wide = across / image.width * image.width
     let tall = up / image.height * image.height
     BEAM.gl.clearColor(0.0, 0.0, 0.0, 1.0)
     BEAM.gl.enable(TEXTURE)
     BEAM.gl.pixelStorei(3317, 1)
-    use(PICTURE, NEAREST)
+    selectTexture(PICTURE, NEAREST)
     BEAM.gl.texImage2D(TEXTURE, 0, RGB, image.width, image.height, 0, RGB, BYTES, image.pixels)
     if wide > 0 && tall > 0 && (wide, tall) != (across, up)
       BEAM.gl.viewport(0, 0, wide, tall)
-      lay(-1.0)
-      use(ENLARGED, LINEAR)
+      drawTexture(-1.0)
+      selectTexture(ENLARGED, LINEAR)
       BEAM.gl.copyTexImage2D(TEXTURE, 0, RGB, 0, 0, wide, tall, 0)
     end
     BEAM.gl.clear(COLOUR_BIT)
     BEAM.gl.viewport(left, bottom, across, up)
-    lay(1.0)
+    drawTexture(1.0)
     BEAM.wxGLCanvas.swapBuffers(painter.canvas)
     ()
   end
@@ -100,7 +100,7 @@ end
 
 # The largest 4 by 3 rectangle in the middle: the shape of the monitor,
 # whatever the pixels of the mode are.
-let fitted(width: Integer, height: Integer) -> (Integer, Integer, Integer, Integer) do
+let fitScreen(width: Integer, height: Integer) -> (Integer, Integer, Integer, Integer) do
   let across = width.min(height * 4 / 3).max(1)
   let up = (across * 3 / 4).max(1)
   ((width - across) / 2, (height - up) / 2, across, up)
@@ -116,7 +116,7 @@ serving Painter do
   # second in case the window was covered or resized.
   foul async slot paint do
     let begun = now
-    let image = steady(@machine, begun.abs / BLINK % 2 == 0, @shown, READINGS)
+    let image = steadyImage(@machine, begun.abs / BLINK % 2 == 0, @shown, READINGS)
     let same? = @shown == Just(image)
     if !same? || begun - @drawn > 1000
       drawImage(this, image)

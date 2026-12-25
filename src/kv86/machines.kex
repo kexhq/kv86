@@ -108,7 +108,7 @@ end
 # -----------------------------------------------------------------------------
 
 # What a session answers, unless its machine has crashed.
-let alive(result: X or! MessageError) -> X or! Refusal = result.mapError { |_| Crashed }
+let unlessCrashed(result: X or! MessageError) -> X or! Refusal = result.mapError { |_| Crashed }
 
 let reason(stop: Stop) -> String do
   match stop do
@@ -120,14 +120,14 @@ let reason(stop: Stop) -> String do
 end
 
 # Starts the machine that +fields+ describe, standing still.
-foul started(machines: Server<Machines>, fields: Fields) -> Running or! Refusal do
+foul startMachine(machines: Server<Machines>, fields: Fields) -> Running or! Refusal do
   let megabytes = integerIn(fields, "memory", 16).try
   let scratch? = flagIn(fields, "scratch", true).try
   let pace = flagIn(fields, "realTime", false).try then Real else Counted
   return Error(Invalid("\"memory\" is 2 to 64")) if megabytes != megabytes.clamp(2, 64)
-  let images = imagesIn(fields, alive(machines.folder).try, DRIVES).try
-  let it = alive(machines.add(megabytes, pace)).try
-  match inserted(it.session, scratch?, images) do
+  let images = imagesIn(fields, unlessCrashed(machines.folder).try, DRIVES).try
+  let it = unlessCrashed(machines.add(megabytes, pace)).try
+  match insertImages(it.session, scratch?, images) do
     Ok(_)          => Ok(it)
     Error(refusal) => do
       discard(machines, it)
@@ -142,8 +142,8 @@ foul discard(machines: Server<Machines>, it: Running) -> Void do
 end
 
 # Presses each of +chords+ in turn, its keys held down together for +hold+.
-foul pressed(it: Running, chords: [String], hold: Duration) -> Stop or! Refusal do
-  alive(it.session.strike(strokesOf(chords, hold.wholeNanoseconds).try))
+foul pressChords(it: Running, chords: [String], hold: Duration) -> Stop or! Refusal do
+  unlessCrashed(it.session.strike(strokesOf(chords, hold.wholeNanoseconds).try))
 end
 
 private do
@@ -164,11 +164,11 @@ private do
     Ok([(drive, imagePath(folder, textIn(fields, name).try).try) | others])
   end
 
-  inserted : Server<Session> -> Bool -> [(Integer, String)] -> Void or! Refusal
-  foul inserted(_, _, []) = Ok(())
-  foul inserted(session, scratch?, [(drive, path) | rest]) do
+  insertImages : Server<Session> -> Bool -> [(Integer, String)] -> Void or! Refusal
+  foul insertImages(_, _, []) = Ok(())
+  foul insertImages(session, scratch?, [(drive, path) | rest]) do
     match session.insert(drive, path, scratch?) do
-      Ok(_)    => inserted(session, scratch?, rest)
+      Ok(_)    => insertImages(session, scratch?, rest)
       Error(_) => do
         let name = FS.Path.basename(path)
         Error(Invalid("\"${name}\" is no disk image, or cannot be opened"))

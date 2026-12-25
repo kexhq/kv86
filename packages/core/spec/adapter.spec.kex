@@ -14,7 +14,7 @@ describe("the video BIOS in virtual 8086 mode") do
     assert((m.peek(Slot.EDX), m.peek(Slot.EAX)) == (0x3D4, 9))
     m.nextStep
     assert((m.peek(Slot.EDX), m.peek(Slot.EAX)) == (0x3D5, 0x4F))
-    assert(!waiting?)
+    assert(!stepsWaiting?)
     m.nextStep
     assert(m.peek(Slot.FLAGS) == 1)
   end

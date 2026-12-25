@@ -1,0 +1,9 @@
+# The bits of CR0.
+module KV86.Cr0
+
+let PROTECTED     = 0x00000001
+let MONITOR       = 0x00000002               # WAIT minds TASK_SWITCHED
+let EMULATED      = 0x00000004               # there is no coprocessor
+let TASK_SWITCHED = 0x00000008               # since the coprocessor was last used
+let EXTENSION     = 0x00000010               # it is a 387: always set
+let PAGING        = 0x80000000

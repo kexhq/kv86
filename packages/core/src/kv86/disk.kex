@@ -38,7 +38,7 @@ private do
     Local { key: (:chunk, drive.number, index) }
   end
 
-  let driveAt(number: Integer) -> Local<Drive> = Local { key: (:drive, number) }
+  let driveSlot(number: Integer) -> Local<Drive> = Local { key: (:drive, number) }
 
   # Cylinders, heads and sectors in a track of a floppy, by its size in sectors.
   floppyGeometry : Integer -> (Integer, Integer, Integer)
@@ -107,7 +107,7 @@ serving ImageFile do
   end
 
   # Answers once everything sent before it is in the file.
-  slot settled -> Bool = true
+  slot flushed -> Bool = true
 end
 
 # Puts the image at +path+ in drive +number+.
@@ -129,18 +129,18 @@ foul insert(number: Integer, path: String, scratch?: Bool) -> Drive or! DiskErro
     let geometry = number < 0x80 then floppyGeometry(sectors) else hardDiskGeometry(plain)
     let (cylinders, heads, track) = geometry
     let drive = Drive { ...plain, cylinders: cylinders, heads: heads, track: track }
-    driveAt(number).keep(drive)
+    driveSlot(number).keep(drive)
     Ok(drive)
   end
 end
 
-foul inserted(number: Integer) -> Drive? = driveAt(number).value
+foul driveNumbered(number: Integer) -> Drive? = driveSlot(number).value
 
 # Waits until everything written is in the files.
-foul settle -> Void do
+foul flushDisks -> Void do
   [0, 1, 0x80, 0x81].each do |number|
-    if let Just(drive) = inserted(number)
-      drive.image.settled
+    if let Just(drive) = driveNumbered(number)
+      drive.image.flushed
       ()
     end
   end

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "workspace": {"members": {"kv86": ".", "kv86-core": "packages/core", "x86": "packages/x86", "x86-assembler": "packages/assembler"}, "manifest_fingerprint": "e2e72009abe40e1794e4018924dcf8dc4db5a65c4fe255f7fa4a914c2498a0ca"},
+  "workspace": {"members": {"kv86": ".", "kv86-core": "packages/core", "x86": "packages/x86", "x86-assembler": "packages/assembler"}, "manifest_fingerprint": "5a665be8cc1efd49dc25bdceabb053676a0bba18a57011ba6aaa5bcd58a9939f"},
   "toolchain": {"kex": "0.4.0", "kex_requirement": ">= 0.4.0-rc.7", "otp": 29, "otp_requirement": ""},
   "packages": {
     "kv86": {"version": "0.1.0", "source": "workspace", "git": "", "resolved": "", "commit": "", "subdir": "", "path": ".", "sha256": "", "groups": [], "dependencies": ["kv86-core", "rodolfo"], "plugins": {}, "workspace": true},

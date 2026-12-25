@@ -68,43 +68,43 @@ let withSign(number: RealNumber, sign: Integer) -> RealNumber do
   end
 end
 
-let ofInteger(value: Integer) -> RealNumber
+let fromInteger(value: Integer) -> RealNumber
   = value == 0 then Zero(0) else Finite(value < 0 then 1 else 0, 0, value.abs)
 
 # ---------------------------------------------------------------------------
 # Rounding
 # ---------------------------------------------------------------------------
-rounded : Precision -> Integer -> RealNumber -> Answer
-let rounded(precision, way, Finite(sign, exponent, whole)) do
+roundTo : Precision -> Integer -> RealNumber -> Answer
+let roundTo(precision, rounding, Finite(sign, exponent, whole)) do
   let top = Bits.width(whole) + exponent
   let last = (top - precision.bits).max(precision.least - precision.bits + 1)
-  let (kept, noted) = cut(sign, whole, last - exponent, way)
+  let (kept, noted) = dropBits(sign, whole, last - exponent, rounding)
   let place = last.max(exponent)
   if Bits.width(kept) + place > precision.most + 1
-    overflowed(precision, way, sign)
+    overflowed(precision, rounding, sign)
   elif noted != 0 && Bits.width(kept) + place <= precision.least
-    (sized(sign, place, kept), Bits.or(noted, UNDERFLOW))
+    (finiteOrZero(sign, place, kept), Bits.or(noted, UNDERFLOW))
   else
-    (sized(sign, place, kept), noted)
+    (finiteOrZero(sign, place, kept), noted)
   end
 end
-let rounded(_, _, number) = (number, 0)
+let roundTo(_, _, number) = (number, 0)
 
 # The number rounded to a whole one.
-wholly : RealNumber -> Integer -> Answer
-let wholly(Nan(sign, bits), _) = (quiet(Nan(sign, bits)), signal(bits))
-let wholly(Finite(sign, exponent, whole), way) do
-  let (kept, noted) = cut(sign, whole, -exponent, way)
-  (sized(sign, exponent.max(0), kept), noted)
+roundToWhole : RealNumber -> Integer -> Answer
+let roundToWhole(Nan(sign, bits), _) = (quiet(Nan(sign, bits)), invalidIfSignalling(bits))
+let roundToWhole(Finite(sign, exponent, whole), rounding) do
+  let (kept, noted) = dropBits(sign, whole, -exponent, rounding)
+  (finiteOrZero(sign, exponent.max(0), kept), noted)
 end
-let wholly(number, _) = (number, 0)
+let roundToWhole(number, _) = (number, 0)
 
 # ---------------------------------------------------------------------------
 # Numbers in memory
 # ---------------------------------------------------------------------------
 
 # The number that the bits of a single or a double mean.
-let decoded(precision: Precision, bits: Integer) -> RealNumber do
+let decodeFloat(precision: Precision, bits: Integer) -> RealNumber do
   let below = precision.bits - 1
   let high = Bits.shiftRight(bits, below)
   let fraction = bits - Bits.shiftLeft(high, below)
@@ -115,14 +115,14 @@ let decoded(precision: Precision, bits: Integer) -> RealNumber do
     let shifted = Bits.shiftLeft(fraction, 64 - precision.bits)
     fraction == 0 then Infinite(sign) else Nan(sign, Bits.or(0x8000000000000000, shifted))
   elif biased == 0
-    sized(sign, precision.least - below, fraction)
+    finiteOrZero(sign, precision.least - below, fraction)
   else
     Finite(sign, biased - precision.most - below, fraction + Bits.shiftLeft(1, below))
   end
 end
 
 # The bits of a number that is rounded to +format+ already.
-let encoded(precision: Precision, number: RealNumber) -> Integer do
+let encodeFloat(precision: Precision, number: RealNumber) -> Integer do
   let below = precision.bits - 1
   let span = precision.most * 2 + 1
   let found = match number do
@@ -135,10 +135,10 @@ let encoded(precision: Precision, number: RealNumber) -> Integer do
     Finite(_, exponent, whole) => do
       let biased = exponent + Bits.width(whole) - 1 + precision.most
       if biased < 1
-        moved(whole, exponent - precision.least + below)
+        shiftBits(whole, exponent - precision.least + below)
       else
         # The highest bit is not written: it adds the last 1 of the exponent.
-        Bits.shiftLeft(biased - 1, below) + moved(whole, precision.bits - Bits.width(whole))
+        Bits.shiftLeft(biased - 1, below) + shiftBits(whole, precision.bits - Bits.width(whole))
       end
     end
   end
@@ -146,7 +146,7 @@ let encoded(precision: Precision, number: RealNumber) -> Integer do
 end
 
 # An extended number is written with its highest bit: as 80 bits.
-let decoded80(bits: Integer) -> RealNumber do
+let decodeExtended(bits: Integer) -> RealNumber do
   let high = Bits.shiftRight(bits, 64)
   let whole = bits - Bits.shiftLeft(high, 64)
   let sign = Bits.shiftRight(high, 15)
@@ -154,11 +154,11 @@ let decoded80(bits: Integer) -> RealNumber do
   if biased == 0x7FFF
     Bits.and(whole, 0x7FFFFFFFFFFFFFFF) == 0 then Infinite(sign) else Nan(sign, whole)
   else
-    sized(sign, biased.max(1) - 16446, whole)
+    finiteOrZero(sign, biased.max(1) - 16446, whole)
   end
 end
 
-let encoded80(number: RealNumber) -> Integer do
+let encodeExtended(number: RealNumber) -> Integer do
   let (biased, whole) = match number do
     Zero(_)                    => (0, 0)
     Infinite(_)                => (0x7FFF, 0x8000000000000000)
@@ -167,9 +167,9 @@ let encoded80(number: RealNumber) -> Integer do
       let width = Bits.width(whole)
       let biased = exponent + width + 16382
       if biased < 1
-        (0, moved(whole, exponent + 16445))
+        (0, shiftBits(whole, exponent + 16445))
       else
-        (biased, moved(whole, 64 - width))
+        (biased, shiftBits(whole, 64 - width))
       end
     end
   end
@@ -177,13 +177,13 @@ let encoded80(number: RealNumber) -> Integer do
 end
 
 # 18 digits, two to a byte, and the sign on top.
-let decodedDecimal(bits: Integer) -> RealNumber do
+let decodeDecimal(bits: Integer) -> RealNumber do
   let whole = (0..17).reduce(0) { |sofar, i| sofar * 10 + Bits.and(Bits.shiftRight(bits, 68 - i * 4), 15) }
-  sized(bit(bits, 79), 0, whole)
+  finiteOrZero(bit(bits, 79), 0, whole)
 end
 
-let encodedDecimal(number: RealNumber, way: Integer) -> (Integer, Integer) do
-  let (whole, noted) = wholly(number, way)
+let encodeDecimal(number: RealNumber, rounding: Integer) -> (Integer, Integer) do
+  let (whole, noted) = roundToWhole(number, rounding)
   match integerOf(whole) do
     Just(value) when value.abs < 1000000000000000000 => do
       let digits = value.abs.digits.reverse.reduce(0) { |sofar, digit| sofar * 16 + digit }
@@ -194,8 +194,8 @@ let encodedDecimal(number: RealNumber, way: Integer) -> (Integer, Integer) do
 end
 
 # A signed whole number of +width+ bits, if it fits.
-let encodedWhole(number: RealNumber, width: Integer, way: Integer) -> (Integer, Integer) do
-  let (whole, noted) = wholly(number, way)
+let encodeInteger(number: RealNumber, width: Integer, rounding: Integer) -> (Integer, Integer) do
+  let (whole, noted) = roundToWhole(number, rounding)
   let edge = Bits.shiftLeft(1, width - 1)
   match integerOf(whole) do
     Just(value) when value >= -edge && value < edge => (Bits.and(value, edge * 2 - 1), noted)
@@ -211,7 +211,7 @@ let integerOf(Finite(sign, exponent, whole)) do
   if exponent > 128
     None
   else
-    let size = moved(whole, exponent)
+    let size = shiftBits(whole, exponent)
     Just(sign == 1 then -size else size)
   end
 end
@@ -222,20 +222,20 @@ let integerOf(_) = None
 # ---------------------------------------------------------------------------
 
 # An operation on two numbers, passed how a sum of nothing is to be rounded.
-type Exact = RealNumber -> RealNumber -> Integer -> Answer
+type Arithmetic = RealNumber -> RealNumber -> Integer -> Answer
 
-exactly : RealNumber -> RealNumber -> Integer -> Exact -> Answer
-let exactly(Nan(sign, bits), Nan(other, more), _, _)
-  = (quiet(bits >= more then Nan(sign, bits) else Nan(other, more)), Bits.or(signal(bits), signal(more)))
-let exactly(Nan(sign, bits), _, _, _) = (quiet(Nan(sign, bits)), signal(bits))
-let exactly(_, Nan(sign, bits), _, _) = (quiet(Nan(sign, bits)), signal(bits))
-let exactly(a, b, way, how) do
-  let (number, noted) = how(a, b, way)
+calculate : RealNumber -> RealNumber -> Integer -> Arithmetic -> Answer
+let calculate(Nan(sign, bits), Nan(other, more), _, _)
+  = (quiet(bits >= more then Nan(sign, bits) else Nan(other, more)), Bits.or(invalidIfSignalling(bits), invalidIfSignalling(more)))
+let calculate(Nan(sign, bits), _, _, _) = (quiet(Nan(sign, bits)), invalidIfSignalling(bits))
+let calculate(_, Nan(sign, bits), _, _) = (quiet(Nan(sign, bits)), invalidIfSignalling(bits))
+let calculate(a, b, rounding, how) do
+  let (number, noted) = how(a, b, rounding)
   (number, noted == 0 && (denormal?(a) || denormal?(b)) then DENORMAL else noted)
 end
 
-added : RealNumber -> RealNumber -> Integer -> Answer
-let added(Finite(s, e, m), Finite(t, f, n), way) do
+add : RealNumber -> RealNumber -> Integer -> Answer
+let add(Finite(s, e, m), Finite(t, f, n), rounding) do
   let apart = e + Bits.width(m) - f - Bits.width(n)
   if apart > 200
     (Finite(s, e - 130, Bits.shiftLeft(m, 130) + (s == t then 1 else -1)), 0)
@@ -246,54 +246,54 @@ let added(Finite(s, e, m), Finite(t, f, n), way) do
     let first = Bits.shiftLeft(m, e - low)
     let second = Bits.shiftLeft(n, f - low)
     let total = (s == 1 then -first else first) + (t == 1 then -second else second)
-    total == 0 then (Zero(way == DOWN then 1 else 0), 0) else (Finite(total < 0 then 1 else 0, low, total.abs), 0)
+    total == 0 then (Zero(rounding == DOWN then 1 else 0), 0) else (Finite(total < 0 then 1 else 0, low, total.abs), 0)
   end
 end
-let added(Infinite(s), Infinite(t), _)  = s == t then (Infinite(s), 0) else (INDEFINITE, INVALID)
-let added(Infinite(s), _, _)            = (Infinite(s), 0)
-let added(_, Infinite(t), _)            = (Infinite(t), 0)
-let added(Zero(s), Zero(t), way)        = (Zero(s == t then s else (way == DOWN then 1 else 0)), 0)
-let added(Zero(_), b, _)                = (b, 0)
-let added(a, _, _)                      = (a, 0)
+let add(Infinite(s), Infinite(t), _)  = s == t then (Infinite(s), 0) else (INDEFINITE, INVALID)
+let add(Infinite(s), _, _)            = (Infinite(s), 0)
+let add(_, Infinite(t), _)            = (Infinite(t), 0)
+let add(Zero(s), Zero(t), rounding)   = (Zero(s == t then s else (rounding == DOWN then 1 else 0)), 0)
+let add(Zero(_), b, _)                = (b, 0)
+let add(a, _, _)                      = (a, 0)
 
-let subtracted(a: RealNumber, b: RealNumber, way: Integer) -> Answer = added(a, withSign(b, 1 - signOf(b)), way)
+let subtract(a: RealNumber, b: RealNumber, rounding: Integer) -> Answer = add(a, withSign(b, 1 - signOf(b)), rounding)
 
-product : RealNumber -> RealNumber -> Integer -> Answer
-let product(Finite(s, e, m), Finite(t, f, n), _) = (Finite(Bits.xor(s, t), e + f, m * n), 0)
-let product(Infinite(_), Zero(_), _)             = (INDEFINITE, INVALID)
-let product(Zero(_), Infinite(_), _)             = (INDEFINITE, INVALID)
-let product(Infinite(s), b, _)                   = (Infinite(Bits.xor(s, signOf(b))), 0)
-let product(a, Infinite(t), _)                   = (Infinite(Bits.xor(signOf(a), t)), 0)
-let product(a, b, _)                             = (Zero(Bits.xor(signOf(a), signOf(b))), 0)
+multiply : RealNumber -> RealNumber -> Integer -> Answer
+let multiply(Finite(s, e, m), Finite(t, f, n), _) = (Finite(Bits.xor(s, t), e + f, m * n), 0)
+let multiply(Infinite(_), Zero(_), _)             = (INDEFINITE, INVALID)
+let multiply(Zero(_), Infinite(_), _)             = (INDEFINITE, INVALID)
+let multiply(Infinite(s), b, _)                   = (Infinite(Bits.xor(s, signOf(b))), 0)
+let multiply(a, Infinite(t), _)                   = (Infinite(Bits.xor(signOf(a), t)), 0)
+let multiply(a, b, _)                             = (Zero(Bits.xor(signOf(a), signOf(b))), 0)
 
-quotient : RealNumber -> RealNumber -> Integer -> Answer
-let quotient(Finite(s, e, m), Finite(t, f, n), _) do
+divide : RealNumber -> RealNumber -> Integer -> Answer
+let divide(Finite(s, e, m), Finite(t, f, n), _) do
   let more = (70 + Bits.width(n) - Bits.width(m)).max(0)
-  (Finite(Bits.xor(s, t), e - f - more, ended(Bits.shiftLeft(m, more), n)), 0)
+  (Finite(Bits.xor(s, t), e - f - more, divideKeepingRest(Bits.shiftLeft(m, more), n)), 0)
 end
-let quotient(Infinite(_), Infinite(_), _)     = (INDEFINITE, INVALID)
-let quotient(Zero(_), Zero(_), _)             = (INDEFINITE, INVALID)
-let quotient(Infinite(s), b, _)               = (Infinite(Bits.xor(s, signOf(b))), 0)
-let quotient(Finite(s, _, _), Zero(t), _)     = (Infinite(Bits.xor(s, t)), ZERO_DIVIDE)
-let quotient(a, b, _)                         = (Zero(Bits.xor(signOf(a), signOf(b))), 0)
+let divide(Infinite(_), Infinite(_), _)     = (INDEFINITE, INVALID)
+let divide(Zero(_), Zero(_), _)             = (INDEFINITE, INVALID)
+let divide(Infinite(s), b, _)               = (Infinite(Bits.xor(s, signOf(b))), 0)
+let divide(Finite(s, _, _), Zero(t), _)     = (Infinite(Bits.xor(s, t)), ZERO_DIVIDE)
+let divide(a, b, _)                         = (Zero(Bits.xor(signOf(a), signOf(b))), 0)
 
-root : RealNumber -> Answer
-let root(Finite(0, exponent, whole)) do
+squareRootOf : RealNumber -> Answer
+let squareRootOf(Finite(0, exponent, whole)) do
   let more = (140 - Bits.width(whole)).max(0)
   let even = more + Bits.and(exponent - more, 1)
   let large = Bits.shiftLeft(whole, even)
   let found = squareRoot(large)
   (Finite(0, (exponent - even) / 2, found * found == large then found else Bits.or(found, 1)), 0)
 end
-let root(Finite(_, _, _)) = (INDEFINITE, INVALID)
-let root(Infinite(1))     = (INDEFINITE, INVALID)
-let root(Nan(sign, bits)) = (quiet(Nan(sign, bits)), signal(bits))
-let root(number)          = (number, 0)
+let squareRootOf(Finite(_, _, _)) = (INDEFINITE, INVALID)
+let squareRootOf(Infinite(1))     = (INDEFINITE, INVALID)
+let squareRootOf(Nan(sign, bits)) = (quiet(Nan(sign, bits)), invalidIfSignalling(bits))
+let squareRootOf(number)          = (number, 0)
 
 # What is left of +a+ after taking +b+ away a whole number of times, rounded
-# +way+, and that number.
+# +rounding+, and that number.
 remainder : RealNumber -> RealNumber -> Integer -> (Answer, Integer)
-let remainder(Finite(s, e, m), Finite(t, f, n), way) do
+let remainder(Finite(s, e, m), Finite(t, f, n), rounding) do
   let low = e.min(f)
   let by = Bits.shiftLeft(n, f - low)
   if e + Bits.width(m) < f + Bits.width(n) - 1
@@ -303,7 +303,7 @@ let remainder(Finite(s, e, m), Finite(t, f, n), way) do
     let all = Bits.shiftLeft(m, e - low)
     let times = all / by
     let rest = all - times * by
-    let more? = way == NEAREST && (rest * 2 > by || (rest * 2 == by && times.odd?))
+    let more? = rounding == NEAREST && (rest * 2 > by || (rest * 2 == by && times.odd?))
     let left = more? then by - rest else rest
     let sign = more? then 1 - s else s
     ((left == 0 then Zero(s) else Finite(sign, low, left), 0), more? then times + 1 else times)
@@ -314,15 +314,15 @@ let remainder(_, Zero(_), _)     = ((INDEFINITE, INVALID), 0)
 let remainder(a, _, _)           = ((a, 0), 0)
 
 # C3, C2 and C0 for +a+ against +b+.
-compared : RealNumber -> RealNumber -> Integer
-let compared(Nan(_, _), _)              = UNORDERED
-let compared(_, Nan(_, _))              = UNORDERED
-let compared(Infinite(0), Infinite(0))  = EQUAL
-let compared(Infinite(1), Infinite(1))  = EQUAL
-let compared(Infinite(s), _)            = s == 1 then LESS else 0
-let compared(_, Infinite(t))            = t == 1 then 0 else LESS
-let compared(a, b) do
-  match subtracted(a, b, NEAREST) do
+compareNumbers : RealNumber -> RealNumber -> Integer
+let compareNumbers(Nan(_, _), _)              = UNORDERED
+let compareNumbers(_, Nan(_, _))              = UNORDERED
+let compareNumbers(Infinite(0), Infinite(0))  = EQUAL
+let compareNumbers(Infinite(1), Infinite(1))  = EQUAL
+let compareNumbers(Infinite(s), _)            = s == 1 then LESS else 0
+let compareNumbers(_, Infinite(t))            = t == 1 then 0 else LESS
+let compareNumbers(a, b) do
+  match subtract(a, b, NEAREST) do
     (Zero(_), _) => EQUAL
     (rest, _)    => signOf(rest) == 1 then LESS else 0
   end
@@ -330,7 +330,7 @@ end
 
 # Whether it is one that should not go unnoticed.
 signalling? : RealNumber -> Bool
-let signalling?(Nan(_, bits)) = signal(bits) != 0
+let signalling?(Nan(_, bits)) = invalidIfSignalling(bits) != 0
 let signalling?(_)            = false
 
 # An answer without what happened on the way.
@@ -353,10 +353,10 @@ let denormal?(Finite(_, -16445, whole)) = Bits.width(whole) < 64
 let denormal?(_)                        = false
 
 # A single or a double on its way into a register.
-let loaded(precision: Precision, bits: Integer) -> Answer do
-  let number = decoded(precision, bits)
+let loadFloat(precision: Precision, bits: Integer) -> Answer do
+  let number = decodeFloat(precision, bits)
   match number do
-    Nan(_, kind)        => (quiet(number), signal(kind))
+    Nan(_, kind)        => (quiet(number), invalidIfSignalling(kind))
     Finite(_, _, whole) => (number, Bits.width(whole) < precision.bits then DENORMAL else 0)
     _                   => (number, 0)
   end
@@ -367,20 +367,20 @@ let quiet(Nan(sign, bits)) = Nan(sign, Bits.or(bits, 0xC000000000000000))
 let quiet(number)          = number
 
 # +a+ over +b+, with a lowest bit of 1 if something is left.
-let ended(a: Integer, b: Integer) -> Integer do
+let divideKeepingRest(a: Integer, b: Integer) -> Integer do
   let whole = a / b
   whole * b == a then whole else Bits.or(whole, 1)
 end
 
 # The largest whole number that has no larger square than +n+: Newton's way.
-let squareRoot(n: Integer) -> Integer = nearer(n, Bits.shiftLeft(1, (Bits.width(n) + 1) / 2))
+let squareRoot(n: Integer) -> Integer = improveRoot(n, Bits.shiftLeft(1, (Bits.width(n) + 1) / 2))
 
 private do
-  let sized(sign: Integer, exponent: Integer, whole: Integer) -> RealNumber
+  let finiteOrZero(sign: Integer, exponent: Integer, whole: Integer) -> RealNumber
     = whole == 0 then Zero(sign) else Finite(sign, exponent, whole)
 
   # +whole+ without its last +drop+ bits.
-  let cut(sign: Integer, whole: Integer, drop: Integer, way: Integer) -> (Integer, Integer) do
+  let dropBits(sign: Integer, whole: Integer, drop: Integer, rounding: Integer) -> (Integer, Integer) do
     if drop <= 0
       (whole, 0)
     else
@@ -390,7 +390,7 @@ private do
         (kept, 0)
       else
         let half = Bits.shiftLeft(1, drop - 1)
-        let up? = match way do
+        let up? = match rounding do
           0 => lost > half || (lost == half && kept.odd?)
           1 => sign == 1
           2 => sign == 0
@@ -401,22 +401,22 @@ private do
     end
   end
 
-  let overflowed(precision: Precision, way: Integer, sign: Integer) -> Answer do
+  let overflowed(precision: Precision, rounding: Integer, sign: Integer) -> Answer do
     let outward = sign == 1 then DOWN else UP
-    if way == NEAREST || way == outward
+    if rounding == NEAREST || rounding == outward
       (Infinite(sign), OVERFLOW + INEXACT + ROUNDED_UP)
     else
       (Finite(sign, precision.most - precision.bits + 1, Bits.shiftLeft(1, precision.bits) - 1), OVERFLOW + INEXACT)
     end
   end
 
-  let moved(whole: Integer, left: Integer) -> Integer
+  let shiftBits(whole: Integer, left: Integer) -> Integer
     = left >= 0 then Bits.shiftLeft(whole, left) else Bits.shiftRight(whole, -left)
 
-  let nearer(n: Integer, guess: Integer) -> Integer do
+  let improveRoot(n: Integer, guess: Integer) -> Integer do
     let better = (guess + n / guess) / 2
-    better >= guess then guess else nearer(n, better)
+    better >= guess then guess else improveRoot(n, better)
   end
 
-  let signal(bits: Integer) -> Integer = any?(bits, 0x4000000000000000) then 0 else INVALID
+  let invalidIfSignalling(bits: Integer) -> Integer = any?(bits, 0x4000000000000000) then 0 else INVALID
 end

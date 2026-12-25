@@ -6,8 +6,8 @@ module KV86.Devices
 using KV86.Cells
 using KV86.Word
 using KV86.Local
-using KV86.Slot
-using KV86.Registers, only: [attend]
+using KV86.Slot, as: Slot
+using KV86.Registers, only: [setAttention]
 using KV86.Memory, only: [flushTlb]
 using KV86.Video
 
@@ -34,7 +34,7 @@ private do
   let ACCESS  = 3                              # 1 low byte, 2 high, 3 both in turn
   let HALF    = 4                              # the next read is the high byte
   let HALF_WRITE = 5
-  let WAY     = 6                              # the counting mode
+  let COUNTER_MODE     = 6                     # the counting mode
 
   # Fields of the keyboard controller. Its output queue is QUEUE to
   # QUEUE + 31, each entry a byte, plus 100h when it is from the mouse.
@@ -90,7 +90,7 @@ make Machine do
       this.poke(counter + RELOAD, 65536)
       this.poke(counter + LATCH, -1)
       this.poke(counter + ACCESS, 3)
-      this.poke(counter + WAY, 3)
+      this.poke(counter + COUNTER_MODE, 3)
     end
     this.poke(Slot.PIT + NEXT, 54925439)
     this.poke(Slot.KBC + COMMAND, 0x45)
@@ -136,26 +136,26 @@ make Machine do
   # ---------------------------------------------------------------------------
 
   # Raises an interrupt request line, 0 to 15.
-  foul raise(line: Integer) -> Void do
+  foul raiseInterrupt(line: Integer) -> Void do
     let chip = line < 8 then Slot.PIC else Slot.PIC + 8
     let cell = chip + REQUEST
     this.poke(cell, Bits.or(this.peek(cell), Bits.shiftLeft(1, Bits.and(line, 7))))
-    this.refresh
+    this.updateInterruptLine
   end
 
   # Takes the most urgent request, answering its vector, or -1 for none.
   foul acknowledge -> Integer do
-    let line = this.urgent(Slot.PIC)
+    let line = this.mostUrgentLine(Slot.PIC)
     let vector = if line < 0
       -1
     elif line == 2
-      let second = this.urgent(Slot.PIC + 8)
-      this.accept(Slot.PIC, 2)
-      this.accept(Slot.PIC + 8, second < 0 then 7 else second)
+      let second = this.mostUrgentLine(Slot.PIC + 8)
+      this.acceptInterrupt(Slot.PIC, 2)
+      this.acceptInterrupt(Slot.PIC + 8, second < 0 then 7 else second)
     else
-      this.accept(Slot.PIC, line)
+      this.acceptInterrupt(Slot.PIC, line)
     end
-    this.refresh
+    this.updateInterruptLine
     vector
   end
 
@@ -168,9 +168,9 @@ make Machine do
     let now = this.peek(Slot.CLOCK)
     let due = this.peek(Slot.PIT + NEXT)
     if due > 0 && now >= due
-      this.raise(0)
+      this.raiseInterrupt(0)
       let period = nanoseconds(this.peek(Slot.PIT + RELOAD))
-      let way = this.peek(Slot.PIT + WAY)
+      let way = this.peek(Slot.PIT + COUNTER_MODE)
       # More than a tenth of a second behind, the lost ticks stay lost.
       let from = now - due > 100000000 then now else due
       this.poke(Slot.PIT + NEXT, way == 2 || way == 3 then from + period else 0)
@@ -182,7 +182,7 @@ make Machine do
   # ---------------------------------------------------------------------------
 
   # Puts a byte from the keyboard in the queue.
-  foul sendKey(value: Integer) -> Void = this.send(value)
+  foul sendKey(value: Integer) -> Void = this.queueByte(value)
 
   # Whether the queue takes more: a key can be several bytes.
   foul room? -> Bool do
@@ -196,18 +196,18 @@ make Machine do
     this.poke(Slot.MOUSE + MOVED_Y, this.peek(Slot.MOUSE + MOVED_Y) + dy)
     if buttons != this.peek(Slot.MOUSE + BUTTONS)
       # A press must not merge with the release that follows it.
-      this.report
+      this.queueMousePacket
       this.poke(Slot.MOUSE + BUTTONS, buttons)
     end
     this.poke(Slot.MOUSE + CHANGED, 1)
   end
 
   # Hands the next queued byte to port 60h, if the last one was taken.
-  foul deliver -> Void do
+  foul deliverByte -> Void do
     let head = this.peek(Slot.KBC + HEAD)
     let tail = this.peek(Slot.KBC + TAIL)
     if head == tail && this.peek(Slot.MOUSE + CHANGED) == 1
-      this.report
+      this.queueMousePacket
     end
     if this.peek(Slot.KBC + OUTPUT) < 0 && head != this.peek(Slot.KBC + TAIL)
       let value = this.peek(Slot.KBC + QUEUE + head)
@@ -215,9 +215,9 @@ make Machine do
       this.poke(Slot.KBC + HEAD, Bits.and(head + 1, 31))
       this.poke(Slot.KBC + OUTPUT, value)
       if value >= 0x100
-        this.raise(12) if any?(command, 2)
+        this.raiseInterrupt(12) if any?(command, 2)
       elif any?(command, 1)
-        this.raise(1)
+        this.raiseInterrupt(1)
       end
     end
   end
@@ -225,7 +225,7 @@ make Machine do
   private do
     foul byteIn(port: Integer) -> Integer do
       if port >= 0x3B0 && port < 0x3E0
-        this.videoIn(port)
+        this.readVideoPort(port)
       else
         match port do
           0x20       => this.controllerIn(Slot.PIC)
@@ -239,14 +239,14 @@ make Machine do
           0x70       => 0xFF
           0x71       => this.clockIn(this.peek(Slot.CMOS_INDEX))
           0x92       => bit(this.peek(Slot.A20), 20) * 2
-          _          => this.otherIn(port)
+          _          => this.readOtherPort(port)
         end
       end
     end
 
     foul byteOut(port: Integer, value: Integer) -> Void do
       if port >= 0x3B0 && port < 0x3E0
-        this.videoOut(port, value)
+        this.writeVideoPort(port, value)
       else
         match port do
           0x20       => this.controllerOut(Slot.PIC, value)
@@ -258,7 +258,7 @@ make Machine do
           0x60       => this.keyboardData(value)
           0x61       => do
             this.poke(Slot.SPEAKER, Bits.and(value, 3))
-            this.noteTone
+            this.recordTone
           end
           0x64       => this.keyboardCommand(value)
           0x70       => this.poke(Slot.CMOS_INDEX, Bits.and(value, 0x7F))
@@ -267,13 +267,13 @@ make Machine do
             this.setA20(any?(value, 2))
             BEAM.erlang.throw((:reset, 0)) if any?(value, 1)
           end
-          _          => this.otherOut(port, value)
+          _          => this.writeOtherPort(port, value)
         end
       end
     end
 
     # DMA controllers only remember what they are told; the rest is absent.
-    foul otherIn(port: Integer) -> Integer do
+    foul readOtherPort(port: Integer) -> Integer do
       if port < 0x10
         this.peek(Slot.DMA + port)
       elif port >= 0x80 && port < 0x90
@@ -285,7 +285,7 @@ make Machine do
       end
     end
 
-    foul otherOut(port: Integer, value: Integer) -> Void do
+    foul writeOtherPort(port: Integer, value: Integer) -> Void do
       if port < 0x10
         this.poke(Slot.DMA + port, value)
       elif port >= 0x80 && port < 0x90
@@ -297,7 +297,7 @@ make Machine do
       end
     end
 
-    foul accept(chip: Integer, line: Integer) -> Integer do
+    foul acceptInterrupt(chip: Integer, line: Integer) -> Integer do
       let request = this.peek(chip + REQUEST)
       this.poke(chip + REQUEST, Bits.and(request, Bits.xor(Bits.shiftLeft(1, line), 0xFF)))
       if this.peek(chip + AUTO) == 0
@@ -308,7 +308,7 @@ make Machine do
 
     # The line a controller would interrupt for: unmasked, and more urgent
     # than anything being served.
-    foul urgent(chip: Integer) -> Integer do
+    foul mostUrgentLine(chip: Integer) -> Integer do
       let wanted = Bits.and(this.peek(chip + REQUEST), Bits.xor(this.peek(chip), 0xFF))
       let served = this.peek(chip + SERVICE)
       # The second controller's requests come in on line 2, over and over
@@ -318,12 +318,12 @@ make Machine do
     end
 
     # Tells the processor whether there is something to acknowledge.
-    foul refresh -> Void do
-      let second? = this.urgent(Slot.PIC + 8) >= 0
+    foul updateInterruptLine -> Void do
+      let second? = this.mostUrgentLine(Slot.PIC + 8) >= 0
       let cell = Slot.PIC + REQUEST
       let old = this.peek(cell)
       this.poke(cell, second? then Bits.or(old, 4) else Bits.and(old, 0xFB))
-      this.attend(1, this.urgent(Slot.PIC) >= 0)
+      this.setAttention(Slot.INTERRUPTED, this.mostUrgentLine(Slot.PIC) >= 0)
     end
 
     foul controllerIn(chip: Integer) -> Integer do
@@ -349,7 +349,7 @@ make Machine do
         end
         this.poke(chip + SERVICE, Bits.and(served, Bits.xor(line, 0xFF)))
       end
-      this.refresh
+      this.updateInterruptLine
     end
 
     # The words after the first initialisation word, and then the mask. SETUP
@@ -371,17 +371,17 @@ make Machine do
         end
         _ => this.poke(chip + SETUP, Bits.and(setup, 4))
       end
-      this.refresh
+      this.updateInterruptLine
     end
 
     # What a counter shows now.
-    foul counted(counter: Integer) -> Integer do
+    foul counterValue(counter: Integer) -> Integer do
       # Reading takes about a microsecond on the bus; a loop that waits for
       # the count to change needs to see it change.
       this.poke(Slot.CLOCK, this.peek(Slot.CLOCK) + 1000)
       let ticks = (this.peek(Slot.CLOCK) - this.peek(counter + START)) * 1193182 / 1000000000
       let reload = this.peek(counter + RELOAD)
-      match this.peek(counter + WAY) do
+      match this.peek(counter + COUNTER_MODE) do
         2 => reload - ticks % reload
         3 => reload - (ticks * 2) % reload
         _ => Bits.and(reload - ticks, 0xFFFF)
@@ -390,7 +390,7 @@ make Machine do
 
     foul counterIn(counter: Integer) -> Integer do
       let held = this.peek(counter + LATCH)
-      let value = held >= 0 then held else Bits.and(this.counted(counter), 0xFFFF)
+      let value = held >= 0 then held else Bits.and(this.counterValue(counter), 0xFFFF)
       let access = this.peek(counter + ACCESS)
       let half = this.peek(counter + HALF)
       let high? = access == 2 || (access == 3 && half == 1)
@@ -424,15 +424,15 @@ make Machine do
       this.poke(counter + RELOAD, reload)
       this.poke(counter + START, now)
       this.poke(counter + NEXT, now + nanoseconds(reload)) if channel == 0
-      this.noteTone if channel == 2
+      this.recordTone if channel == 2
     end
 
     # Writes down what the speaker does from now on, if that is something new,
     # for +KV86.Speaker+. Tones above 18 kHz are how programs keep it quiet.
-    foul noteTone -> Void do
+    foul recordTone -> Void do
       let counter = Slot.PIT + 16
       let reload = this.peek(counter + RELOAD)
-      let wave? = Bits.and(this.peek(counter + WAY), 3) == 3
+      let wave? = Bits.and(this.peek(counter + COUNTER_MODE), 3) == 3
       let on? = this.peek(Slot.SPEAKER) == 3 && wave? && reload > 66
       let tone = on? then reload else 0
       if tone != this.peek(Slot.TONE)
@@ -454,12 +454,12 @@ make Machine do
         let access = Bits.and(Bits.shiftRight(value, 4), 3)
         if access == 0
           if this.peek(counter + LATCH) < 0
-            this.poke(counter + LATCH, Bits.and(this.counted(counter), 0xFFFF))
+            this.poke(counter + LATCH, Bits.and(this.counterValue(counter), 0xFFFF))
           end
         else
           let way = Bits.and(Bits.shiftRight(value, 1), 7)
           this.poke(counter + ACCESS, access)
-          this.poke(counter + WAY, way >= 6 then way - 4 else way)
+          this.poke(counter + COUNTER_MODE, way >= 6 then way - 4 else way)
           this.poke(counter + HALF, 0)
           this.poke(counter + HALF_WRITE, 0)
           this.poke(counter + LATCH, -1)
@@ -471,9 +471,9 @@ make Machine do
     # that turns with the memory refresh every 15 microseconds.
     foul speakerIn -> Integer do
       let counter = Slot.PIT + 16
-      let left = this.counted(counter)
+      let left = this.counterValue(counter)
       let reload = this.peek(counter + RELOAD)
-      let way = this.peek(counter + WAY)
+      let way = this.peek(counter + COUNTER_MODE)
       let passed = (this.peek(Slot.CLOCK) - this.peek(counter + START)) * 1193182 / 1000000000
       let out? = if way == 0 || way == 1
         passed >= reload
@@ -484,7 +484,7 @@ make Machine do
       this.peek(Slot.SPEAKER) + pulse * 0x10 + (out? then 0x20 else 0)
     end
 
-    foul send(value: Integer) -> Void do
+    foul queueByte(value: Integer) -> Void do
       let tail = this.peek(Slot.KBC + TAIL)
       let grown = Bits.and(tail + 1, 31)
       if grown != this.peek(Slot.KBC + HEAD)
@@ -494,7 +494,7 @@ make Machine do
     end
 
     # Queues a mouse packet for what moved since the last one.
-    foul report -> Void do
+    foul queueMousePacket -> Void do
       let reporting = this.peek(Slot.MOUSE + REPORTING)
       let head = this.peek(Slot.KBC + HEAD)
       let queued = Bits.and(this.peek(Slot.KBC + TAIL) - head, 31)
@@ -503,9 +503,9 @@ make Machine do
         let dy = (0 - this.peek(Slot.MOUSE + MOVED_Y)).clamp(-255, 255)
         let signs = (dx < 0 then 0x10 else 0) + (dy < 0 then 0x20 else 0)
         if reporting == 1
-          this.send(0x108 + signs + this.peek(Slot.MOUSE + BUTTONS))
-          this.send(0x100 + Bits.and(dx, 0xFF))
-          this.send(0x100 + Bits.and(dy, 0xFF))
+          this.queueByte(0x108 + signs + this.peek(Slot.MOUSE + BUTTONS))
+          this.queueByte(0x100 + Bits.and(dx, 0xFF))
+          this.queueByte(0x100 + Bits.and(dy, 0xFF))
         end
         # A packet holds no more than 255 each way. The rest goes in the next.
         let across = this.peek(Slot.MOUSE + MOVED_X) - dx
@@ -517,7 +517,7 @@ make Machine do
     end
 
     foul keyboardStatus -> Integer do
-      this.deliver
+      this.deliverByte
       let output = this.peek(Slot.KBC + OUTPUT)
       let full = if output < 0
         0
@@ -542,15 +542,15 @@ make Machine do
     foul keyboardCommand(value: Integer) -> Void do
       let command = this.peek(Slot.KBC + COMMAND)
       match value do
-        0x20 => this.send(command)
+        0x20 => this.queueByte(command)
         0x60, 0xD1, 0xD3, 0xD4 => this.poke(Slot.KBC + PENDING, value)
         0xA7 => this.poke(Slot.KBC + COMMAND, Bits.or(command, 0x20))
         0xA8 => this.poke(Slot.KBC + COMMAND, Bits.and(command, 0xDF))
-        0xA9, 0xAB => this.send(0)
-        0xAA => this.send(0x55)
+        0xA9, 0xAB => this.queueByte(0)
+        0xAA => this.queueByte(0x55)
         0xAD => this.poke(Slot.KBC + COMMAND, Bits.or(command, 0x10))
         0xAE => this.poke(Slot.KBC + COMMAND, Bits.and(command, 0xEF))
-        0xD0 => this.send(1 + bit(this.peek(Slot.A20), 20) * 2)
+        0xD0 => this.queueByte(1 + bit(this.peek(Slot.A20), 20) * 2)
         0xDD => this.setA20(false)
         0xDF => this.setA20(true)
         0xFE => BEAM.erlang.throw((:reset, 0))
@@ -567,7 +567,7 @@ make Machine do
           this.setA20(any?(value, 2))
           BEAM.erlang.throw((:reset, 0)) if !any?(value, 1)
         end
-        0xD3 => this.send(0x100 + value)
+        0xD3 => this.queueByte(0x100 + value)
         0xD4 => this.mouseCommand(value)
         _    => this.keyCommand(value)
       end
@@ -578,17 +578,17 @@ make Machine do
       let pending = this.peek(Slot.KBC + KEY_PENDING)
       this.poke(Slot.KBC + KEY_PENDING, 0)
       if pending != 0
-        this.send(0xFA)
+        this.queueByte(0xFA)
       else
         match value do
           0xED, 0xF0, 0xF3 => do
             this.poke(Slot.KBC + KEY_PENDING, value)
-            this.send(0xFA)
+            this.queueByte(0xFA)
           end
-          0xEE => this.send(0xEE)
-          0xF2 => [0xFA, 0xAB, 0x41].each { |reply| this.send(reply) }
-          0xFF => [0xFA, 0xAA].each { |reply| this.send(reply) }
-          _    => this.send(0xFA)
+          0xEE => this.queueByte(0xEE)
+          0xF2 => [0xFA, 0xAB, 0x41].each { |reply| this.queueByte(reply) }
+          0xFF => [0xFA, 0xAA].each { |reply| this.queueByte(reply) }
+          _    => this.queueByte(0xFA)
         end
       end
     end
@@ -598,38 +598,38 @@ make Machine do
       this.poke(Slot.MOUSE + MOUSE_PENDING, 0)
       if pending == 0xF3
         this.poke(Slot.MOUSE + RATE, value)
-        this.send(0x1FA)
+        this.queueByte(0x1FA)
       elif pending == 0xE8
         this.poke(Slot.MOUSE + RESOLUTION, value)
-        this.send(0x1FA)
+        this.queueByte(0x1FA)
       else
         match value do
           0xE8, 0xF3 => do
             this.poke(Slot.MOUSE + MOUSE_PENDING, value)
-            this.send(0x1FA)
+            this.queueByte(0x1FA)
           end
           0xE9 => do
             let state = this.peek(Slot.MOUSE + REPORTING) * 0x20
             let resolution = this.peek(Slot.MOUSE + RESOLUTION)
             [
               0xFA, state, resolution, this.peek(Slot.MOUSE + RATE)
-            ].each { |reply| this.send(0x100 + reply) }
+            ].each { |reply| this.queueByte(0x100 + reply) }
           end
-          0xF2 => [0x1FA, 0x100].each { |reply| this.send(reply) }
-          0xF4 => this.reporting(1)
-          0xF5, 0xF6 => this.reporting(0)
+          0xF2 => [0x1FA, 0x100].each { |reply| this.queueByte(reply) }
+          0xF4 => this.setMouseReporting(1)
+          0xF5, 0xF6 => this.setMouseReporting(0)
           0xFF => do
-            this.reporting(0)
-            [0x1AA, 0x100].each { |reply| this.send(reply) }
+            this.setMouseReporting(0)
+            [0x1AA, 0x100].each { |reply| this.queueByte(reply) }
           end
-          _    => this.send(0x1FA)
+          _    => this.queueByte(0x1FA)
         end
       end
     end
 
-    foul reporting(on: Integer) -> Void do
+    foul setMouseReporting(on: Integer) -> Void do
       this.poke(Slot.MOUSE + REPORTING, on)
-      this.send(0x1FA)
+      this.queueByte(0x1FA)
     end
 
     foul clockIn(index: Integer) -> Integer do

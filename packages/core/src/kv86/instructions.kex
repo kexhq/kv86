@@ -3,8 +3,12 @@
 module KV86.Instructions
 
 using KV86.Cells
+using KV86.Cr0, as: Cr0
+using KV86.Fault, as: Fault
+using KV86.Flag, as: Flag
+using KV86.Names
 using KV86.Word
-using KV86.Slot
+using KV86.Slot, as: Slot
 using KV86.Alu
 using KV86.Memory
 using KV86.Registers
@@ -15,24 +19,24 @@ using KV86.Strings
 using KV86.Devices, only: [portIn, portOut]
 using KV86.Bios
 using KV86.Extended
-using KV86.Coprocessor, only: [working]
+using KV86.Coprocessor, only: [compileEscape]
 using X86
 
 # An operand that has been read.
-type Found = Placed(Integer, Operand)          # so many bits, in a register or memory
+type Argument = Location(Integer, Operand)     # so many bits, in a register or memory
            | Number(Integer)
            | Distance(Integer)                 # from the next instruction
            | Selector(Integer)                 # a segment register
-           | Far(Integer, Integer)             # a selector and an offset
+           | FarPointer(Integer, Integer)      # a selector and an offset
            | Missing                           # not allowed here
 
 # Far calls and jumps, in real mode and in protected mode: passed the width,
 # the selector, the offset, and where the next instruction is.
-type FarReal = Machine -> Registers -> Integer -> Integer -> Integer -> Integer -> Registers
-type FarAway = Machine -> Integer -> Integer -> Integer -> Integer -> Void
+type RealFarJump = Machine -> Registers -> Integer -> Integer -> Integer -> Integer -> Registers
+type ProtectedFarJump = Machine -> Integer -> Integer -> Integer -> Integer -> Void
 
 # The instruction around the operands.
-record Form do
+record DecodedInstruction do
   code   : Code
   opcode : Integer
   at     : Integer                             # where the byte after the opcode is
@@ -40,455 +44,458 @@ record Form do
   width  : Integer
 end
 
-work : Form -> Operation -> [Found] -> Step
+make DecodedInstruction do
+  compile :> Operation -> [Argument] -> Step
 
-# ---------------------------------------------------------------------------
-# Moving
-# ---------------------------------------------------------------------------
-foul work(form, Mov, [Selector(1), _]) = undefined
-foul work(form, Mov, [Selector(index), from]) do
-  let value = form.value(from)
-  form.effect(index == 2 then Masking else Plain) { |m, r| m.load(index, value(m, r)) }
-end
-foul work(form, Mov, [to, Selector(index)]) = form.moving(to) { |m, _| m.peek(Slot.SELECTOR + index) }
-foul work(form, Mov, [to, from]) = form.moving(to, form.value(from))
-foul work(form, Movzx, [to, from]) = form.moving(to, form.value(from))
-foul work(form, Movsx, [Placed(w, to), Placed(size, from)]) do
-  let value = form.value(Placed(size, from))
-  form.moving(Placed(w, to)) { |m, r| Bits.and(signed(value(m, r), size), ones(w)) }
-end
-foul work(form, Xchg, [Placed(w, to), Placed(_, from)]) do
-  let index = from.index
-  let other = to.index
-  let place = target(to, w)
-  let user = form.code.user
-  if memory?(to)
-    form.plain do |m, r|
-      let at = place(m, r)
-      let old = m.rdForWrite(user, w, at)
-      m.wr(user, w, at, r.reg(w, index))
-      r.with(w, index, old)
-    end
-  else
-    form.plain { |_, r| r.with(w, other, r.reg(w, index)).with(w, index, r.reg(w, other)) }
+  # ---------------------------------------------------------------------------
+  # Moving
+  # ---------------------------------------------------------------------------
+  foul compile(Mov, [Selector(CS), _]) = undefined
+  foul compile(Mov, [Selector(index), from]) do
+    let value = this.readerOf(from)
+    this.effect(index == SS then HoldInterrupts else Next) { |m, r| m.load(index, value(m, r)) }
   end
-end
-foul work(form, Lea, [Placed(w, to), Placed(_, from)]) do
-  let offset = from.offset
-  form.moving(Placed(w, to)) { |_, r| Bits.and(offset(r), ones(w)) }
-end
-foul work(form, LoadPointer, [Selector(segment), Placed(w, to), Placed(_, from)]) do
-  let user = form.code.user
-  let index = to.index
-  let place = source(from, w + 16)
-  form.going(segment == 2 then Stopping else Plain) do |m, r|
-    let (selector, offset) = m.pointer(user, w, place(m, r))
-    m.load(segment, selector)
-    r.with(w, index, offset)
+  foul compile(Mov, [to, Selector(index)]) = this.store(to) { |m, _| m.peek(Slot.SELECTOR + index) }
+  foul compile(Mov, [to, from]) = this.store(to, this.readerOf(from))
+  foul compile(Movzx, [to, from]) = this.store(to, this.readerOf(from))
+  foul compile(Movsx, [Location(w, to), Location(size, from)]) do
+    let value = this.readerOf(Location(size, from))
+    this.store(Location(w, to)) { |m, r| Bits.and(signed(value(m, r), size), ones(w)) }
   end
-end
-foul work(form, Xlat, _) do
-  let code = form.code
-  let span = code.far? then 32 else 16
-  let segment = code.segment < 0 then 3 else code.segment
-  let user = code.user
-  form.plain do |m, r|
-    let offset = Bits.and(r.reg(span, 3) + r.reg(8, 0), ones(span))
-    r.with(8, 0, m.rd8(user, m.linear(Slot.READ + segment, offset, 1)))
-  end
-end
-
-# ---------------------------------------------------------------------------
-# The stack
-# ---------------------------------------------------------------------------
-foul work(form, Push, [Selector(index)]) = form.sized { |m, r, w| r.push(m, w, m.peek(Slot.SELECTOR + index)) }
-foul work(form, Push, [from]) do
-  let value = form.value(from)
-  form.sized { |m, r, w| r.push(m, w, value(m, r)) }
-end
-foul work(form, Pop, [Selector(index)]) do
-  let w = form.width
-  form.going(index == 2 then Masking else Plain) do |m, r|
-    # For SS the pointer moves on the old stack, and the new one keeps it.
-    let after = r.dropped(m, w / 8)
-    m.load(index, r.top(m, 16))
-    after
-  end
-end
-# The address of an operand in memory sees ESP after the pop.
-foul work(form, Pop, [to]) do
-  let save = form.saving(to)
-  form.sized { |m, r, w| save(m, r.dropped(m, w / 8), r.top(m, w)) }
-end
-foul work(form, Pusha, _) = form.sized { |m, r, w| r.pushAll(m, w) }
-foul work(form, Popa, _)  = form.sized { |m, r, w| r.popAll(m, w) }
-foul work(form, Leave, _) = form.sized { |m, r, w| r.leave(m, w) }
-foul work(form, Enter, [Number(bytes), Number(depth)])
-  = form.sized { |m, r, w| r.enter(m, w, bytes, Bits.and(depth, 31)) }
-foul work(form, Pushf, _) = form.sized { |m, r, w| r.pushFlags(m, w) }
-foul work(form, Popf, _) do
-  let w = form.width
-  form.going(Stopping) { |m, r| r.popFlags(m, w) }
-end
-
-# ---------------------------------------------------------------------------
-# Arithmetic
-# ---------------------------------------------------------------------------
-foul work(form, Add, [to, from]) = form.combining(to, from) { |w, a, b, _| add(w, a, b, 0) }
-foul work(form, Adc, [to, from]) = form.combining(to, from) { |w, a, b, flags| add(w, a, b, carry(flags)) }
-foul work(form, Sub, [to, from]) = form.combining(to, from) { |w, a, b, _| subtract(w, a, b, 0) }
-foul work(form, Sbb, [to, from]) = form.combining(to, from) { |w, a, b, flags| subtract(w, a, b, carry(flags)) }
-foul work(form, And, [to, from]) = form.combining(to, from) { |w, a, b, _| logic(w, Bits.and(a, b)) }
-foul work(form, Or, [to, from])  = form.combining(to, from) { |w, a, b, _| logic(w, Bits.or(a, b)) }
-foul work(form, Xor, [to, from]) = form.combining(to, from) { |w, a, b, _| logic(w, Bits.xor(a, b)) }
-foul work(form, Cmp, [a, b])     = form.testing(a, b) { |w, a, b, _| subtract(w, a, b, 0) }
-foul work(form, Test, [a, b])    = form.testing(a, b) { |w, a, b, _| logic(w, Bits.and(a, b)) }
-foul work(form, Inc, [to])       = form.altering(to) { |w, old, flags| increment(w, old, flags) }
-foul work(form, Dec, [to])       = form.altering(to) { |w, old, flags| decrement(w, old, flags) }
-foul work(form, Not, [to])       = form.altering(to) { |w, old, flags| (Bits.xor(old, ones(w)), flags) }
-foul work(form, Neg, [to])       = form.altering(to) { |w, old, _| subtract(w, 0, old, 0) }
-foul work(form, Rol, [to, by])   = form.shifting(to, by, ~rotateLeft)
-foul work(form, Ror, [to, by])   = form.shifting(to, by, ~rotateRight)
-foul work(form, Rcl, [to, by])   = form.shifting(to, by, ~rotateLeftThroughCarry)
-foul work(form, Rcr, [to, by])   = form.shifting(to, by, ~rotateRightThroughCarry)
-foul work(form, Shl, [to, by])   = form.shifting(to, by, ~shiftLeft)
-foul work(form, Shr, [to, by])   = form.shifting(to, by, ~shiftRight)
-foul work(form, Sal, [to, by])   = form.shifting(to, by, ~shiftLeft)
-foul work(form, Sar, [to, by])   = form.shifting(to, by, ~shiftRightSigned)
-foul work(form, Shld, [to, from, by]) = form.shiftingFrom(to, from, by, ~leftFrom)
-foul work(form, Shrd, [to, from, by]) = form.shiftingFrom(to, from, by, ~rightFrom)
-foul work(form, Mul, [by])  = form.scaling(by) { |r, w, value| r.multiplied(w, value) }
-foul work(form, Imul, [by]) = form.scaling(by) { |r, w, value| r.multipliedSigned(w, value) }
-foul work(form, Div, [by])  = form.scaling(by) { |r, w, value| r.divided(w, value) }
-foul work(form, Idiv, [by]) = form.scaling(by) { |r, w, value| r.dividedSigned(w, value) }
-foul work(form, Imul, [Placed(w, to), from, by]) do
-  let index = to.index
-  let a = form.value(from)
-  let b = form.value(by)
-  form.plain do |m, r|
-    let (product, flags) = multiplySigned(w, a(m, r), b(m, r))
-    r.put(w, index, product, flags)
-  end
-end
-foul work(form, Cbw, _) = form.sized { |_, r, w| r.with(w, 0, Bits.and(signed(r.reg(w / 2, 0), w / 2), ones(w))) }
-foul work(form, Cwd, _) = form.sized { |_, r, w| r.with(w, 2, bit(r.reg(w, 0), w - 1) * ones(w)) }
-foul work(form, Daa, _) = form.adjusting(8) { |al, flags| decimalAdjust(al, flags, 1) }
-foul work(form, Das, _) = form.adjusting(8) { |al, flags| decimalAdjust(al, flags, -1) }
-foul work(form, Aaa, _) = form.adjusting(16) { |ax, flags| asciiAdjust(ax, flags, 1) }
-foul work(form, Aas, _) = form.adjusting(16) { |ax, flags| asciiAdjust(ax, flags, -1) }
-foul work(form, Aam, [Number(0)]) = form.effect(Plain) { |_, _| fault(0, -1) }
-foul work(form, Aam, [Number(base)]) = form.adjusting(16) do |ax, _|
-  let al = Bits.and(ax, 0xFF)
-  let (low, flags) = logic(8, al % base)
-  (Bits.or(Bits.shiftLeft(al / base, 8), low), flags)
-end
-foul work(form, Aad, [Number(base)]) = form.adjusting(16) do |ax, _|
-  add(8, Bits.and(Bits.shiftRight(ax, 8) * base, 0xFF), Bits.and(ax, 0xFF), 0)
-end
-
-# ---------------------------------------------------------------------------
-# Bits
-# ---------------------------------------------------------------------------
-foul work(form, Bt, [to, index]) do
-  let value = form.value(form.bitHolder(to, index))
-  let number = form.bitNumber(index)
-  form.plain { |m, r| r.flagged(bitFlags(value(m, r), number(m, r), r.flags)) }
-end
-foul work(form, Bts, [to, index]) = form.bitChange(to, index) { |value, mask| Bits.or(value, mask) }
-foul work(form, Btr, [to, index]) = form.bitChange(to, index) { |value, mask| Bits.and(value, Bits.xor(mask, 0xFFFFFFFF)) }
-foul work(form, Btc, [to, index]) = form.bitChange(to, index) { |value, mask| Bits.xor(value, mask) }
-foul work(form, Bsf, [Placed(w, to), from]) do
-  let index = to.index
-  let value = form.value(from)
-  form.plain { |m, r| r.scanned(w, index, value(m, r), true) }
-end
-foul work(form, Bsr, [Placed(w, to), from]) do
-  let index = to.index
-  let value = form.value(from)
-  form.plain { |m, r| r.scanned(w, index, value(m, r), false) }
-end
-foul work(form, SetIf, [Number(number), to]) do
-  let met? = condition(number)
-  form.moving(to) { |_, r| met?(r.flags) then 1 else 0 }
-end
-
-# ---------------------------------------------------------------------------
-# Flags
-# ---------------------------------------------------------------------------
-foul work(form, Cmc, _)  = form.plain { |_, r| r.flagged(Bits.xor(r.flags, 1)) }
-foul work(form, Clc, _)  = form.plain { |_, r| r.flagged(Bits.and(r.flags, 0xFFE)) }
-foul work(form, Stc, _)  = form.plain { |_, r| r.flagged(Bits.or(r.flags, 1)) }
-foul work(form, Cli, _)  = form.effect(Plain) { |m, _| m.enableInterrupts(0) }
-foul work(form, Sti, _)  = form.effect(Masking) { |m, _| m.enableInterrupts(0x200) }
-foul work(form, Cld, _)  = form.effect(Plain) { |m, _| m.poke(Slot.SYSTEM, Bits.and(m.peek(Slot.SYSTEM), 0x3FBFF)) }
-foul work(form, Std, _)  = form.effect(Plain) { |m, _| m.poke(Slot.SYSTEM, Bits.or(m.peek(Slot.SYSTEM), 0x400)) }
-foul work(form, Salc, _) = form.plain { |_, r| r.with(8, 0, carry(r.flags) * 0xFF) }
-foul work(form, Lahf, _) = form.plain { |_, r| r.with(8, 4, Bits.or(Bits.and(r.flags, 0xFF), 2)) }
-foul work(form, Sahf, _)
-  = form.plain { |_, r| r.flagged(Bits.or(Bits.and(r.flags, 0x800), Bits.and(r.reg(8, 4), 0xD5))) }
-
-# ---------------------------------------------------------------------------
-# Jumps, calls and interrupts
-# ---------------------------------------------------------------------------
-foul work(form, JumpIf, [Number(number), Distance(distance)]) do
-  let met? = condition(number)
-  let onward = form.onward
-  let mask = ones(form.width)
-  form.leaving do |m, r|
-    let following = r.eip + onward
-    r.going(met?(r.flags) then m.near(Bits.and(following + distance, mask)) else following)
-  end
-end
-# LOOPNE, LOOPE, LOOP and JCXZ.
-foul work(form, LoopIf, [Number(way), Distance(distance)]) do
-  let onward = form.onward
-  let mask = ones(form.width)
-  let span = form.code.far? then 32 else 16
-  form.leaving do |m, r|
-    let count = way == 3 then r.reg(span, 1) else Bits.and(r.reg(span, 1) - 1, ones(span))
-    let zero? = any?(r.flags, 0x40)
-    let taken? = match way do
-      0 => count != 0 && !zero?
-      1 => count != 0 && zero?
-      2 => count != 0
-      _ => count == 0
-    end
-    let following = r.eip + onward
-    let aim = m.near(taken? then Bits.and(following + distance, mask) else following)
-    r.with(span, 1, count).going(aim)
-  end
-end
-foul work(form, Jmp, [Distance(distance)]) do
-  let ahead = form.onward + distance
-  let mask = ones(form.width)
-  form.leaving { |m, r| r.going(m.near(Bits.and(r.eip + ahead, mask))) }
-end
-foul work(form, Jmp, [aim]) do
-  let offset = form.value(aim)
-  form.leaving { |m, r| r.going(m.near(offset(m, r))) }
-end
-foul work(form, Call, [Distance(distance)]) do
-  let onward = form.onward
-  let w = form.width
-  form.leaving { |m, r| r.call(m, w, r.eip + onward + distance, r.eip + onward) }
-end
-foul work(form, Call, [aim]) do
-  let onward = form.onward
-  let w = form.width
-  let offset = form.value(aim)
-  form.leaving { |m, r| r.call(m, w, offset(m, r), r.eip + onward) }
-end
-foul work(form, JmpFar, [aim])  = form.farTo(aim, { |m, r, _, selector, offset, _| r.jumpReal(m, selector, offset) }) do |m, w, selector, offset, following|
-  m.jumpFar(w, selector, offset, following)
-end
-foul work(form, CallFar, [aim]) = form.farTo(aim, { |m, r, w, selector, offset, following| r.callReal(m, w, selector, offset, following) }) do |m, w, selector, offset, following|
-  m.callFar(w, selector, offset, following)
-end
-foul work(form, Ret, [])  = work(form, Ret, [Number(0)])
-foul work(form, Ret, [Number(extra)]) do
-  let w = form.width
-  form.leaving { |m, r| r.returnNear(m, w, extra) }
-end
-foul work(form, Retf, []) = work(form, Retf, [Number(0)])
-foul work(form, Retf, [Number(extra)]) do
-  let w = form.width
-  form.crossing({ |m, r| r.returnReal(m, w, extra) }) { |m, _| m.returnFar(w, extra) }
-end
-foul work(form, Iret, _) do
-  let w = form.width
-  form.crossing({ |m, r| r.returnFromInterruptReal(m, w) }) { |m, _| m.returnFromInterrupt(w) }
-end
-foul work(form, Int, [Number(vector)]) do
-  let past = form.past
-  form.crossing({ |m, r| r.interruptReal(m, vector, r.eip + past) }) { |m, _| m.softwareInterrupt(vector, past) }
-end
-foul work(form, Into, _) do
-  let past = form.past
-  form.away do |m, r|
-    let following = r.eip + past
-    any?(r.flags, 0x800) then m.interrupt(4, -1, true, following) else m.poke(Slot.EIP, following)
-  end
-end
-foul work(form, Icebp, _) do
-  let past = form.past
-  form.away { |m, r| m.interrupt(1, -1, false, r.eip + past) }
-end
-foul work(form, Bound, [Placed(w, index), Placed(_, limits)]) do
-  let user = form.code.user
-  let value = form.value(Placed(w, index))
-  let place = source(limits, w)
-  form.effect(Plain) { |m, r| m.bound(user, w, place(m, r), signed(value(m, r), w)) }
-end
-
-# ---------------------------------------------------------------------------
-# Strings and ports
-# ---------------------------------------------------------------------------
-foul work(form, Movs, _) = form.string
-foul work(form, Cmps, _) = form.string
-foul work(form, Stos, _) = form.string
-foul work(form, Lods, _) = form.string
-foul work(form, Scas, _) = form.string
-foul work(form, Ins, _)  = form.string
-foul work(form, Outs, _) = form.string
-foul work(form, In, [Placed(w, to), port]) do
-  let number = form.value(port)
-  form.moving(Placed(w, to)) do |m, r|
-    let from = number(m, r)
-    m.checkPort(from, w / 8)
-    m.portIn(w, from)
-  end
-end
-foul work(form, Out, [port, Placed(w, from)]) do
-  let number = form.value(port)
-  let value = form.value(Placed(w, from))
-  form.effect(Stopping) do |m, r|
-    let to = number(m, r)
-    m.checkPort(to, w / 8)
-    m.portOut(w, to, value(m, r))
-  end
-end
-
-# ---------------------------------------------------------------------------
-# The system
-# ---------------------------------------------------------------------------
-foul work(form, Nop, _)  = form.plain { |_, r| r }
-foul work(form, Hlt, _)  = form.effect(Stopping) { |m, _| m.halt }
-foul work(form, Wait, _) = form.effect(Plain) { |m, _| fault(7, -1) if Bits.and(m.peek(Slot.CR0), 10) == 10 }
-foul work(form, Escape, [Placed(_, where)]) do
-  let run = working(form.code, form.opcode, byte(form.code, form.at), where)
-  form.plain do |m, r|
-    fault(7, -1) if any?(m.peek(Slot.CR0), 12)
-    run(m, r)
-  end
-end
-foul work(form, Clts, _) = form.effect(Plain) do |m, _|
-  m.privileged
-  m.poke(Slot.CR0, Bits.and(m.peek(Slot.CR0), 0xFFFFFFF7))
-end
-# Raises a selector's requested level to that of another. A level that stays
-# is not written, even to memory that is read-only.
-foul work(form, Arpl, [to, from]) do
-  let value = form.value(to)
-  let save = form.saving(to)
-  let other = form.value(from)
-  form.plain do |m, r|
-    m.protectedOnly
-    let old = value(m, r)
-    let wanted = Bits.and(other(m, r), 3)
-    if Bits.and(old, 3) < wanted
-      save(m, r, Bits.or(Bits.and(old, 0xFFFC), wanted)).zero(true)
+  foul compile(Xchg, [Location(w, to), Location(_, from)]) do
+    let index = from.index
+    let other = to.index
+    let place = writeAddress(to, w)
+    let user = @code.user
+    if memory?(to)
+      this.simple do |m, r|
+        let at = place(m, r)
+        let old = m.rdForWrite(user, w, at)
+        m.wr(user, w, at, r.reg(w, index))
+        r.withReg(w, index, old)
+      end
     else
-      r.zero(false)
+      this.simple { |_, r| r.withReg(w, other, r.reg(w, index)).withReg(w, index, r.reg(w, other)) }
     end
   end
-end
-foul work(form, Sldt, [to]) = form.moving(to) { |m, _| m.protectedCell(Slot.LDT) }
-foul work(form, Str, [to])  = form.moving(to) { |m, _| m.protectedCell(Slot.TASK) }
-foul work(form, Smsw, [Placed(w, to)]) = form.moving(Placed(w, to)) { |m, _| Bits.and(m.peek(Slot.CR0), ones(w)) }
-foul work(form, Lldt, [from]) = form.selecting(from) do |m, r, selector|
-  m.privileged
-  m.loadTable(selector(m, r), 13)
-  r
-end
-foul work(form, Ltr, [from]) = form.selecting(from) do |m, r, selector|
-  m.privileged
-  m.loadTaskRegister(selector(m, r))
-  r
-end
-foul work(form, Verr, [from]) = form.selecting(from) { |m, r, selector| r.zero(m.verified?(selector(m, r), false)) }
-foul work(form, Verw, [from]) = form.selecting(from) { |m, r, selector| r.zero(m.verified?(selector(m, r), true)) }
-foul work(form, Lar, [Placed(w, to), from]) do
-  let index = to.index
-  form.selecting(from) { |m, r, selector| r.rights(m, w, index, selector(m, r)) }
-end
-foul work(form, Lsl, [Placed(w, to), from]) do
-  let index = to.index
-  form.selecting(from) { |m, r, selector| r.limit(m, w, index, selector(m, r)) }
-end
-foul work(form, Sgdt, [to])   = form.storingTable(Slot.GDT_BASE, to)
-foul work(form, Sidt, [to])   = form.storingTable(Slot.IDT_BASE, to)
-foul work(form, Lgdt, [from]) = form.loadingTable(Slot.GDT_BASE, from)
-foul work(form, Lidt, [from]) = form.loadingTable(Slot.IDT_BASE, from)
-foul work(form, Lmsw, [from]) do
-  let value = form.value(from)
-  form.effect(Stopping) { |m, r| m.loadStatusWord(value(m, r)) }
-end
-foul work(form, MovSpecial, _) do
-  let modrm = byte(form.code, form.at)
-  let opcode = form.opcode
-  let index = Bits.and(modrm, 7)
-  let which = Bits.and(Bits.shiftRight(modrm, 3), 7)
-  let bank = any?(opcode, 4) then 2 else Bits.and(opcode, 1)
-  if bank == 0 && ![0, 2, 3].contains?(which)
-    undefined
-  else
-    let write? = any?(opcode, 2)
-    let run = Quick({ |m, r| r.special(m, bank, which, index, write?) })
-    Step { kind: Stopping, length: form.at + 1, way: run }
+  foul compile(Lea, [Location(w, to), Location(_, from)]) do
+    let offset = from.offset
+    this.store(Location(w, to)) { |_, r| Bits.and(offset(r), ones(w)) }
   end
-end
-# The BIOS asking for a service, which only its ROM can.
-foul work(form, Service, [Number(number)]) do
-  let past = form.past
-  if form.code.start >= 0xF0000 && form.code.start < 0x100000
-    form.away { |m, r| m.serve(number, r.eip + past) }
-  else
-    undefined
+  foul compile(LoadPointer, [Selector(segment), Location(w, to), Location(_, from)]) do
+    let user = @code.user
+    let index = to.index
+    let place = readAddress(from, w + 16)
+    this.step(segment == SS then EndBlockAndCheck else Next) do |m, r|
+      let (selector, offset) = m.readFarPointer(user, w, place(m, r))
+      m.load(segment, selector)
+      r.withReg(w, index, offset)
+    end
   end
-end
-foul work(_, _, _) = undefined
+  foul compile(Xlat, _) do
+    let code = @code
+    let span = code.far? then 32 else 16
+    let segment = code.segment < 0 then 3 else code.segment
+    let user = code.user
+    this.simple do |m, r|
+      let offset = Bits.and(r.reg(span, BX) + r.reg(8, AL), ones(span))
+      r.withReg(8, AL, m.rd8(user, m.linear(Slot.READ + segment, offset, 1)))
+    end
+  end
 
-make Form do
+  # ---------------------------------------------------------------------------
+  # The stack
+  # ---------------------------------------------------------------------------
+  foul compile(Push, [Selector(index)]) = this.withWidth { |m, r, w| r.push(m, w, m.peek(Slot.SELECTOR + index)) }
+  foul compile(Push, [from]) do
+    let value = this.readerOf(from)
+    this.withWidth { |m, r, w| r.push(m, w, value(m, r)) }
+  end
+  foul compile(Pop, [Selector(index)]) do
+    let w = @width
+    this.step(index == SS then HoldInterrupts else Next) do |m, r|
+      # For SS the pointer moves on the old stack, and the new one keeps it.
+      let after = r.withoutTop(m, w / 8)
+      m.load(index, r.stackTop(m, 16))
+      after
+    end
+  end
+  # The address of an operand in memory sees ESP after the pop.
+  foul compile(Pop, [to]) do
+    let save = this.writerOf(to)
+    this.withWidth { |m, r, w| save(m, r.withoutTop(m, w / 8), r.stackTop(m, w)) }
+  end
+  foul compile(Pusha, _) = this.withWidth { |m, r, w| r.pushAll(m, w) }
+  foul compile(Popa, _)  = this.withWidth { |m, r, w| r.popAll(m, w) }
+  foul compile(Leave, _) = this.withWidth { |m, r, w| r.leave(m, w) }
+  foul compile(Enter, [Number(bytes), Number(depth)])
+    = this.withWidth { |m, r, w| r.enter(m, w, bytes, Bits.and(depth, 31)) }
+  foul compile(Pushf, _) = this.withWidth { |m, r, w| r.pushFlags(m, w) }
+  foul compile(Popf, _) do
+    let w = @width
+    this.step(EndBlockAndCheck) { |m, r| r.popFlags(m, w) }
+  end
+
+  # ---------------------------------------------------------------------------
+  # Arithmetic
+  # ---------------------------------------------------------------------------
+  foul compile(Add, [to, from]) = this.updateWith(to, from) { |w, a, b, _| add(w, a, b, 0) }
+  foul compile(Adc, [to, from]) = this.updateWith(to, from) { |w, a, b, flags| add(w, a, b, carry(flags)) }
+  foul compile(Sub, [to, from]) = this.updateWith(to, from) { |w, a, b, _| subtract(w, a, b, 0) }
+  foul compile(Sbb, [to, from]) = this.updateWith(to, from) { |w, a, b, flags| subtract(w, a, b, carry(flags)) }
+  foul compile(And, [to, from]) = this.updateWith(to, from) { |w, a, b, _| logic(w, Bits.and(a, b)) }
+  foul compile(Or, [to, from])  = this.updateWith(to, from) { |w, a, b, _| logic(w, Bits.or(a, b)) }
+  foul compile(Xor, [to, from]) = this.updateWith(to, from) { |w, a, b, _| logic(w, Bits.xor(a, b)) }
+  foul compile(Cmp, [a, b])     = this.compareOnly(a, b) { |w, a, b, _| subtract(w, a, b, 0) }
+  foul compile(Test, [a, b])    = this.compareOnly(a, b) { |w, a, b, _| logic(w, Bits.and(a, b)) }
+  foul compile(Inc, [to])       = this.updateOne(to) { |w, old, flags| increment(w, old, flags) }
+  foul compile(Dec, [to])       = this.updateOne(to) { |w, old, flags| decrement(w, old, flags) }
+  foul compile(Not, [to])       = this.updateOne(to) { |w, old, flags| (Bits.xor(old, ones(w)), flags) }
+  foul compile(Neg, [to])       = this.updateOne(to) { |w, old, _| subtract(w, 0, old, 0) }
+  foul compile(Rol, [to, by])   = this.shift(to, by, ~rotateLeft)
+  foul compile(Ror, [to, by])   = this.shift(to, by, ~rotateRight)
+  foul compile(Rcl, [to, by])   = this.shift(to, by, ~rotateLeftThroughCarry)
+  foul compile(Rcr, [to, by])   = this.shift(to, by, ~rotateRightThroughCarry)
+  foul compile(Shl, [to, by])   = this.shift(to, by, ~shiftLeft)
+  foul compile(Shr, [to, by])   = this.shift(to, by, ~shiftRight)
+  foul compile(Sal, [to, by])   = this.shift(to, by, ~shiftLeft)
+  foul compile(Sar, [to, by])   = this.shift(to, by, ~shiftRightSigned)
+  foul compile(Shld, [to, from, by]) = this.shiftFrom(to, from, by, ~shiftLeftFrom)
+  foul compile(Shrd, [to, from, by]) = this.shiftFrom(to, from, by, ~shiftRightFrom)
+  foul compile(Mul, [by])  = this.multiplyOrDivide(by) { |r, w, value| r.multiplyAccumulator(w, value) }
+  foul compile(Imul, [by]) = this.multiplyOrDivide(by) { |r, w, value| r.multiplyAccumulatorSigned(w, value) }
+  foul compile(Div, [by])  = this.multiplyOrDivide(by) { |r, w, value| r.divideAccumulator(w, value) }
+  foul compile(Idiv, [by]) = this.multiplyOrDivide(by) { |r, w, value| r.divideAccumulatorSigned(w, value) }
+  foul compile(Imul, [Location(w, to), from, by]) do
+    let index = to.index
+    let a = this.readerOf(from)
+    let b = this.readerOf(by)
+    this.simple do |m, r|
+      let (product, flags) = multiplySigned(w, a(m, r), b(m, r))
+      r.withRegAndFlags(w, index, product, flags)
+    end
+  end
+  foul compile(Cbw, _) = this.withWidth { |_, r, w| r.withReg(w, AX, Bits.and(signed(r.reg(w / 2, AX), w / 2), ones(w))) }
+  foul compile(Cwd, _) = this.withWidth { |_, r, w| r.withReg(w, DX, bit(r.reg(w, AX), w - 1) * ones(w)) }
+  foul compile(Daa, _) = this.adjustAccumulator(8) { |al, flags| decimalAdjust(al, flags, 1) }
+  foul compile(Das, _) = this.adjustAccumulator(8) { |al, flags| decimalAdjust(al, flags, -1) }
+  foul compile(Aaa, _) = this.adjustAccumulator(16) { |ax, flags| asciiAdjust(ax, flags, 1) }
+  foul compile(Aas, _) = this.adjustAccumulator(16) { |ax, flags| asciiAdjust(ax, flags, -1) }
+  foul compile(Aam, [Number(0)]) = this.effect(Next) { |_, _| fault(Fault.DIVIDE) }
+  foul compile(Aam, [Number(base)]) = this.adjustAccumulator(16) do |ax, _|
+    let al = Bits.and(ax, 0xFF)
+    let (low, flags) = logic(8, al % base)
+    (Bits.or(Bits.shiftLeft(al / base, 8), low), flags)
+  end
+  foul compile(Aad, [Number(base)]) = this.adjustAccumulator(16) do |ax, _|
+    add(8, Bits.and(Bits.shiftRight(ax, 8) * base, 0xFF), Bits.and(ax, 0xFF), 0)
+  end
+
+  # ---------------------------------------------------------------------------
+  # Bits
+  # ---------------------------------------------------------------------------
+  foul compile(Bt, [to, index]) do
+    let value = this.readerOf(this.bitLocation(to, index))
+    let number = this.bitNumber(index)
+    this.simple { |m, r| r.withFlags(bitFlags(value(m, r), number(m, r), r.flags)) }
+  end
+  foul compile(Bts, [to, index]) = this.changeBit(to, index) { |value, mask| Bits.or(value, mask) }
+  foul compile(Btr, [to, index]) = this.changeBit(to, index) { |value, mask| Bits.and(value, Bits.xor(mask, 0xFFFFFFFF)) }
+  foul compile(Btc, [to, index]) = this.changeBit(to, index) { |value, mask| Bits.xor(value, mask) }
+  foul compile(Bsf, [Location(w, to), from]) do
+    let index = to.index
+    let value = this.readerOf(from)
+    this.simple { |m, r| r.scanBits(w, index, value(m, r), true) }
+  end
+  foul compile(Bsr, [Location(w, to), from]) do
+    let index = to.index
+    let value = this.readerOf(from)
+    this.simple { |m, r| r.scanBits(w, index, value(m, r), false) }
+  end
+  foul compile(SetIf, [Number(number), to]) do
+    let met? = condition(number)
+    this.store(to) { |_, r| met?(r.flags) then 1 else 0 }
+  end
+
+  # ---------------------------------------------------------------------------
+  # Flags
+  # ---------------------------------------------------------------------------
+  foul compile(Cmc, _)  = this.simple { |_, r| r.withFlags(Bits.xor(r.flags, Flag.CARRY)) }
+  foul compile(Clc, _)  = this.simple { |_, r| r.withFlags(without(r.flags, Flag.CARRY)) }
+  foul compile(Stc, _)  = this.simple { |_, r| r.withFlags(Bits.or(r.flags, Flag.CARRY)) }
+  foul compile(Cli, _)  = this.effect(Next) { |m, _| m.enableInterrupts(false) }
+  foul compile(Sti, _)  = this.effect(HoldInterrupts) { |m, _| m.enableInterrupts(true) }
+  foul compile(Cld, _)  = this.effect(Next) { |m, _| m.poke(Slot.SYSTEM, without(m.peek(Slot.SYSTEM), Flag.DIRECTION)) }
+  foul compile(Std, _)  = this.effect(Next) { |m, _| m.poke(Slot.SYSTEM, Bits.or(m.peek(Slot.SYSTEM), Flag.DIRECTION)) }
+  foul compile(Salc, _) = this.simple { |_, r| r.withReg(8, AL, carry(r.flags) * 0xFF) }
+  foul compile(Lahf, _) = this.simple { |_, r| r.withReg(8, AH, Bits.or(Bits.and(r.flags, 0xFF), 2)) }
+  foul compile(Sahf, _)
+    = this.simple { |_, r| r.withFlags(Bits.or(Bits.and(r.flags, Flag.OVERFLOW), Bits.and(r.reg(8, AH), Flag.ARITHMETIC - Flag.OVERFLOW))) }
+
+  # ---------------------------------------------------------------------------
+  # Jumps, calls and interrupts
+  # ---------------------------------------------------------------------------
+  foul compile(JumpIf, [Number(number), Distance(distance)]) do
+    let met? = condition(number)
+    let nextOffset = this.nextOffset
+    let mask = ones(@width)
+    this.jump do |m, r|
+      let following = r.eip + nextOffset
+      r.withEip(met?(r.flags) then m.checkJumpTarget(Bits.and(following + distance, mask)) else following)
+    end
+  end
+  # LOOPNE, LOOPE, LOOP and JCXZ.
+  foul compile(LoopIf, [Number(kind), Distance(distance)]) do
+    let nextOffset = this.nextOffset
+    let mask = ones(@width)
+    let span = @code.far? then 32 else 16
+    this.jump do |m, r|
+      let count = kind == 3 then r.reg(span, CX) else Bits.and(r.reg(span, CX) - 1, ones(span))
+      let zero? = any?(r.flags, Flag.ZERO)
+      let taken? = match kind do
+        0 => count != 0 && !zero?
+        1 => count != 0 && zero?
+        2 => count != 0
+        _ => count == 0
+      end
+      let following = r.eip + nextOffset
+      let target = m.checkJumpTarget(taken? then Bits.and(following + distance, mask) else following)
+      r.withReg(span, CX, count).withEip(target)
+    end
+  end
+  foul compile(Jmp, [Distance(distance)]) do
+    let ahead = this.nextOffset + distance
+    let mask = ones(@width)
+    this.jump { |m, r| r.withEip(m.checkJumpTarget(Bits.and(r.eip + ahead, mask))) }
+  end
+  foul compile(Jmp, [target]) do
+    let offset = this.readerOf(target)
+    this.jump { |m, r| r.withEip(m.checkJumpTarget(offset(m, r))) }
+  end
+  foul compile(Call, [Distance(distance)]) do
+    let nextOffset = this.nextOffset
+    let w = @width
+    this.jump { |m, r| r.call(m, w, r.eip + nextOffset + distance, r.eip + nextOffset) }
+  end
+  foul compile(Call, [target]) do
+    let nextOffset = this.nextOffset
+    let w = @width
+    let offset = this.readerOf(target)
+    this.jump { |m, r| r.call(m, w, offset(m, r), r.eip + nextOffset) }
+  end
+  foul compile(JmpFar, [target])  = this.farJump(target, { |m, r, _, selector, offset, _| r.jumpReal(m, selector, offset) }) do |m, w, selector, offset, following|
+    m.jumpFar(w, selector, offset, following)
+  end
+  foul compile(CallFar, [target]) = this.farJump(target, { |m, r, w, selector, offset, following| r.callReal(m, w, selector, offset, following) }) do |m, w, selector, offset, following|
+    m.callFar(w, selector, offset, following)
+  end
+  foul compile(Ret, [])  = compile(Ret, [Number(0)])
+  foul compile(Ret, [Number(extra)]) do
+    let w = @width
+    this.jump { |m, r| r.returnNear(m, w, extra) }
+  end
+  foul compile(Retf, []) = compile(Retf, [Number(0)])
+  foul compile(Retf, [Number(extra)]) do
+    let w = @width
+    this.byMode({ |m, r| r.returnReal(m, w, extra) }) { |m, _| m.returnFar(w, extra) }
+  end
+  foul compile(Iret, _) do
+    let w = @width
+    this.byMode({ |m, r| r.returnFromInterruptReal(m, w) }) { |m, _| m.returnFromInterrupt(w) }
+  end
+  foul compile(Int, [Number(vector)]) do
+    let past = @past
+    this.byMode({ |m, r| r.interruptReal(m, vector, r.eip + past) }) { |m, _| m.softwareInterrupt(vector, past) }
+  end
+  foul compile(Into, _) do
+    let past = @past
+    this.transfer do |m, r|
+      let following = r.eip + past
+      any?(r.flags, Flag.OVERFLOW) then m.interrupt(Fault.OVERFLOW, Fault.NO_CODE, true, following) else m.poke(Slot.EIP, following)
+    end
+  end
+  foul compile(Icebp, _) do
+    let past = @past
+    this.transfer { |m, r| m.interrupt(Fault.DEBUG, Fault.NO_CODE, false, r.eip + past) }
+  end
+  foul compile(Bound, [Location(w, index), Location(_, limits)]) do
+    let user = @code.user
+    let value = this.readerOf(Location(w, index))
+    let place = readAddress(limits, w)
+    this.effect(Next) { |m, r| m.checkBounds(user, w, place(m, r), signed(value(m, r), w)) }
+  end
+
+  # ---------------------------------------------------------------------------
+  # Strings and ports
+  # ---------------------------------------------------------------------------
+  foul compile(Movs, _) = this.stringInstruction
+  foul compile(Cmps, _) = this.stringInstruction
+  foul compile(Stos, _) = this.stringInstruction
+  foul compile(Lods, _) = this.stringInstruction
+  foul compile(Scas, _) = this.stringInstruction
+  foul compile(Ins, _)  = this.stringInstruction
+  foul compile(Outs, _) = this.stringInstruction
+  foul compile(In, [Location(w, to), port]) do
+    let number = this.readerOf(port)
+    this.store(Location(w, to)) do |m, r|
+      let from = number(m, r)
+      m.checkPort(from, w / 8)
+      m.portIn(w, from)
+    end
+  end
+  foul compile(Out, [port, Location(w, from)]) do
+    let number = this.readerOf(port)
+    let value = this.readerOf(Location(w, from))
+    this.effect(EndBlockAndCheck) do |m, r|
+      let to = number(m, r)
+      m.checkPort(to, w / 8)
+      m.portOut(w, to, value(m, r))
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # The system
+  # ---------------------------------------------------------------------------
+  foul compile(Nop, _)  = this.simple { |_, r| r }
+  foul compile(Hlt, _)  = this.effect(EndBlockAndCheck) { |m, _| m.halt }
+  foul compile(Wait, _) = this.effect(Next) { |m, _| fault(Fault.NO_COPROCESSOR) if any?(m.peek(Slot.CR0), Cr0.MONITOR) && any?(m.peek(Slot.CR0), Cr0.TASK_SWITCHED) }
+  foul compile(Escape, [Location(_, where)]) do
+    let run = compileEscape(@code, @opcode, byte(@code, @at), where)
+    this.simple do |m, r|
+      fault(Fault.NO_COPROCESSOR) if any?(m.peek(Slot.CR0), Cr0.EMULATED + Cr0.TASK_SWITCHED)
+      run(m, r)
+    end
+  end
+  foul compile(Clts, _) = this.effect(Next) do |m, _|
+    m.requireRing0
+    m.poke(Slot.CR0, without(m.peek(Slot.CR0), Cr0.TASK_SWITCHED))
+  end
+  # Raises a selector's requested level to that of another. A level that stays
+  # is not written, even to memory that is read-only.
+  foul compile(Arpl, [to, from]) do
+    let value = this.readerOf(to)
+    let save = this.writerOf(to)
+    let other = this.readerOf(from)
+    this.simple do |m, r|
+      m.requireProtectedMode
+      let old = value(m, r)
+      let wanted = Bits.and(other(m, r), 3)
+      if Bits.and(old, 3) < wanted
+        save(m, r, Bits.or(Bits.and(old, 0xFFFC), wanted)).withZeroFlag(true)
+      else
+        r.withZeroFlag(false)
+      end
+    end
+  end
+  foul compile(Sldt, [to]) = this.store(to) { |m, _| m.readProtectedCell(Slot.LDT) }
+  foul compile(Str, [to])  = this.store(to) { |m, _| m.readProtectedCell(Slot.TASK) }
+  foul compile(Smsw, [Location(w, to)]) = this.store(Location(w, to)) { |m, _| Bits.and(m.peek(Slot.CR0), ones(w)) }
+  foul compile(Lldt, [from]) = this.withSelector(from) do |m, r, selector|
+    m.requireRing0
+    m.loadLocalTable(selector(m, r), Fault.PROTECTION)
+    r
+  end
+  foul compile(Ltr, [from]) = this.withSelector(from) do |m, r, selector|
+    m.requireRing0
+    m.loadTaskRegister(selector(m, r))
+    r
+  end
+  foul compile(Verr, [from]) = this.withSelector(from) { |m, r, selector| r.withZeroFlag(m.verified?(selector(m, r), false)) }
+  foul compile(Verw, [from]) = this.withSelector(from) { |m, r, selector| r.withZeroFlag(m.verified?(selector(m, r), true)) }
+  foul compile(Lar, [Location(w, to), from]) do
+    let index = to.index
+    this.withSelector(from) { |m, r, selector| r.loadAccessRights(m, w, index, selector(m, r)) }
+  end
+  foul compile(Lsl, [Location(w, to), from]) do
+    let index = to.index
+    this.withSelector(from) { |m, r, selector| r.loadSegmentLimit(m, w, index, selector(m, r)) }
+  end
+  foul compile(Sgdt, [to])   = this.storeDescriptorTable(Slot.GDT_BASE, to)
+  foul compile(Sidt, [to])   = this.storeDescriptorTable(Slot.IDT_BASE, to)
+  foul compile(Lgdt, [from]) = this.loadDescriptorTable(Slot.GDT_BASE, from)
+  foul compile(Lidt, [from]) = this.loadDescriptorTable(Slot.IDT_BASE, from)
+  foul compile(Lmsw, [from]) do
+    let value = this.readerOf(from)
+    this.effect(EndBlockAndCheck) { |m, r| m.loadStatusWord(value(m, r)) }
+  end
+  foul compile(MovSpecial, _) do
+    let modrm = byte(@code, @at)
+    let opcode = @opcode
+    let index = Bits.and(modrm, 7)
+    let which = Bits.and(Bits.shiftRight(modrm, 3), 7)
+    let bank = any?(opcode, 4) then 2 else Bits.and(opcode, 1)
+    if bank == 0 && ![0, 2, 3].contains?(which)
+      undefined
+    else
+      let write? = any?(opcode, 2)
+      let run = OnRegisters({ |m, r| r.moveSpecialRegister(m, bank, which, index, write?) })
+      Step { continuation: EndBlockAndCheck, length: @at + 1, execution: run }
+    end
+  end
+  # The BIOS asking for a service, which only its ROM can.
+  foul compile(Service, [Number(number)]) do
+    let past = @past
+    if @code.start >= 0xF0000 && @code.start < 0x100000
+      this.transfer { |m, r| m.serve(number, r.eip + past) }
+    else
+      undefined
+    end
+  end
+  foul compile(_, _, _) = undefined
+
   private do
     # -----------------------------------------------------------------------
-    # How it works, and how it goes on: KV86.Extended.Way and Kind
+    # The step it becomes: how it is executed, and what comes after
     # -----------------------------------------------------------------------
-    let going(kind: Kind, run: Action) -> Step = Step { kind: kind, length: @past, way: Quick(run) }
+    let step(continuation: Continuation, run: Action) -> Step
+      = Step { continuation: continuation, length: @past, execution: OnRegisters(run) }
 
-    let plain(run: Action) -> Step = this.going(Plain, run)
+    let simple(run: Action) -> Step = this.step(Next, run)
 
-    # It ends the block, and says where to go on with +going+.
-    let leaving(run: Action) -> Step = this.going(Final, run)
+    # It ends the block, and says where to go on with +withEip+.
+    let jump(run: Action) -> Step = this.step(EndBlock, run)
 
     # It changes something else than the registers.
-    foul effect(kind: Kind, run: Machine -> Registers -> Void) -> Step do
-      this.going(kind) do |m, r|
+    foul effect(continuation: Continuation, run: Machine -> Registers -> Void) -> Step do
+      this.step(continuation) do |m, r|
         run(m, r)
         r
       end
     end
 
     # With the width of the operands.
-    let sized(run: Machine -> Registers -> Integer -> Registers) -> Step do
+    let withWidth(run: Machine -> Registers -> Integer -> Registers) -> Step do
       let w = @width
-      this.plain { |m, r| run(m, r, w) }
+      this.simple { |m, r| run(m, r, w) }
     end
 
     # The machine holds the registers, and it changes them there.
-    let outside(kind: Kind, run: Machine -> Void) -> Step = Step { kind: kind, length: @past, way: Outside(run) }
+    let onMachine(continuation: Continuation, run: Machine -> Void) -> Step
+      = Step { continuation: continuation, length: @past, execution: OnMachine(run) }
 
     # The same, and it sets EIP too.
-    let away(run: Leaving) -> Step = Step { kind: Final, length: @past, way: Away(run) }
-    let crossing(real: Action, run: Leaving) -> Step = Step { kind: Final, length: @past, way: Crossing(real, run) }
+    let transfer(run: MachineAction) -> Step = Step { continuation: EndBlock, length: @past, execution: Transfer(run) }
+    let byMode(real: Action, run: MachineAction) -> Step
+      = Step { continuation: EndBlock, length: @past, execution: ByMode(real, run) }
 
     # Where the next instruction is, from the start of the block.
-    let onward -> Integer = @code.before + @past
+    let nextOffset -> Integer = @code.before + @past
 
     # -----------------------------------------------------------------------
     # Operands
     # -----------------------------------------------------------------------
-    value :> Found -> Reader
-    foul value(Placed(w, where)) = reader(@code, where, w)
-    foul value(Number(number))   = { |_, _| number }
-    foul value(_)                = { |_, _| 0 }
+    readerOf :> Argument -> Reader
+    foul readerOf(Location(w, where)) = reader(@code, where, w)
+    foul readerOf(Number(number))     = { |_, _| number }
+    foul readerOf(_)                  = { |_, _| 0 }
 
-    saving :> Found -> Writer
-    foul saving(Placed(w, where)) = writer(@code, where, w)
-    foul saving(_)                = { |_, r, _| r }
+    writerOf :> Argument -> Writer
+    foul writerOf(Location(w, where)) = writer(@code, where, w)
+    foul writerOf(_)                  = { |_, r, _| r }
 
-    foul moving(to: Found, value: Reader) -> Step do
-      let save = this.saving(to)
-      this.plain { |m, r| save(m, r, value(m, r)) }
+    foul store(to: Argument, value: Reader) -> Step do
+      let save = this.writerOf(to)
+      this.simple { |m, r| save(m, r, value(m, r)) }
     end
 
     # -----------------------------------------------------------------------
@@ -496,158 +503,158 @@ make Form do
     # -----------------------------------------------------------------------
 
     # One operand becomes +how+ of itself and the flags.
-    altering :> Found -> (Integer -> Integer -> Integer -> Worked) -> Step
-    foul altering(Placed(w, to), how) = this.plain(changing(@code, to, w) { |_, r, old| how(w, old, r.flags) })
-    foul altering(_, _)               = undefined
+    updateOne :> Argument -> (Integer -> Integer -> Integer -> ValueAndFlags) -> Step
+    foul updateOne(Location(w, to), how) = this.simple(updateOperand(@code, to, w) { |_, r, old| how(w, old, r.flags) })
+    foul updateOne(_, _)                 = undefined
 
     # The first operand becomes +how+ of both.
-    combining :> Found -> Found -> Shift -> Step
-    foul combining(Placed(w, to), Number(number), how)
-      = this.plain(changing(@code, to, w) { |_, r, old| how(w, old, number, r.flags) })
-    foul combining(Placed(w, to), from, how) do
-      let value = this.value(from)
-      this.plain(changing(@code, to, w) { |m, r, old| how(w, old, value(m, r), r.flags) })
+    updateWith :> Argument -> Argument -> Shift -> Step
+    foul updateWith(Location(w, to), Number(number), how)
+      = this.simple(updateOperand(@code, to, w) { |_, r, old| how(w, old, number, r.flags) })
+    foul updateWith(Location(w, to), from, how) do
+      let value = this.readerOf(from)
+      this.simple(updateOperand(@code, to, w) { |m, r, old| how(w, old, value(m, r), r.flags) })
     end
-    foul combining(_, _, _) = undefined
+    foul updateWith(_, _, _) = undefined
 
     # Only the flags of +how+ are kept.
-    testing :> Found -> Found -> Shift -> Step
-    foul testing(Placed(w, a), b, how) do
-      let first = this.value(Placed(w, a))
-      let second = this.value(b)
-      this.plain do |m, r|
+    compareOnly :> Argument -> Argument -> Shift -> Step
+    foul compareOnly(Location(w, a), b, how) do
+      let first = this.readerOf(Location(w, a))
+      let second = this.readerOf(b)
+      this.simple do |m, r|
         let (_, flags) = how(w, first(m, r), second(m, r), r.flags)
-        r.flagged(flags)
+        r.withFlags(flags)
       end
     end
-    foul testing(_, _, _) = undefined
+    foul compareOnly(_, _, _) = undefined
 
-    foul shifting(to: Found, by: Found, how: Shift) -> Step
-      = this.combining(to, by) { |w, a, count, flags| shifted(how, w, a, count, flags) }
+    foul shift(to: Argument, by: Argument, how: Shift) -> Step
+      = this.updateWith(to, by) { |w, a, count, flags| applyShift(how, w, a, count, flags) }
 
     # A shift that fills from another operand.
-    shiftingFrom :> Found -> Found -> Found -> (Integer -> Shift) -> Step
-    foul shiftingFrom(Placed(w, to), from, by, how) do
-      let other = this.value(from)
-      let count = this.value(by)
-      this.plain(changing(@code, to, w) { |m, r, old| shifted(how(other(m, r)), w, old, count(m, r), r.flags) })
+    shiftFrom :> Argument -> Argument -> Argument -> (Integer -> Shift) -> Step
+    foul shiftFrom(Location(w, to), from, by, how) do
+      let other = this.readerOf(from)
+      let count = this.readerOf(by)
+      this.simple(updateOperand(@code, to, w) { |m, r, old| applyShift(how(other(m, r)), w, old, count(m, r), r.flags) })
     end
-    foul shiftingFrom(_, _, _, _) = undefined
+    foul shiftFrom(_, _, _, _) = undefined
 
     # Multiplies or divides the accumulator.
-    scaling :> Found -> (Registers -> Integer -> Integer -> Registers) -> Step
-    foul scaling(Placed(w, by), how) do
-      let value = this.value(Placed(w, by))
-      this.plain { |m, r| how(r, w, value(m, r)) }
+    multiplyOrDivide :> Argument -> (Registers -> Integer -> Integer -> Registers) -> Step
+    foul multiplyOrDivide(Location(w, by), how) do
+      let value = this.readerOf(Location(w, by))
+      this.simple { |m, r| how(r, w, value(m, r)) }
     end
-    foul scaling(_, _) = undefined
+    foul multiplyOrDivide(_, _) = undefined
 
     # Adjusts AL or AX.
-    foul adjusting(w: Integer, how: Integer -> Integer -> Worked) -> Step do
-      this.plain do |_, r|
-        let (value, flags) = how(r.reg(w, 0), r.flags)
-        r.put(w, 0, value, flags)
+    foul adjustAccumulator(w: Integer, how: Integer -> Integer -> ValueAndFlags) -> Step do
+      this.simple do |_, r|
+        let (value, flags) = how(r.reg(w, AX), r.flags)
+        r.withRegAndFlags(w, AX, value, flags)
       end
     end
 
     # What has the bit of a bit test. A number in a register reaches beyond
     # the operand if that is memory.
-    bitHolder :> Found -> Found -> Found
-    foul bitHolder(Placed(w, to), Placed(_, from))
-      = Placed(w, memory?(to) then reaching(@code, to, from.index) else to)
-    foul bitHolder(to, _) = to
+    bitLocation :> Argument -> Argument -> Argument
+    foul bitLocation(Location(w, to), Location(_, from))
+      = Location(w, memory?(to) then bitOperand(@code, to, from.index) else to)
+    foul bitLocation(to, _) = to
 
-    foul bitNumber(index: Found) -> Reader do
-      let value = this.value(index)
+    foul bitNumber(index: Argument) -> Reader do
+      let value = this.readerOf(index)
       let last = @width - 1
       { |m, r| Bits.and(value(m, r), last) }
     end
 
     # Changes the bit by the mask that has only it.
-    foul bitChange(to: Found, index: Found, how: Integer -> Integer -> Integer) -> Step do
+    foul changeBit(to: Argument, index: Argument, how: Integer -> Integer -> Integer) -> Step do
       let number = this.bitNumber(index)
-      match this.bitHolder(to, index) do
-        Placed(w, where) => this.plain(changing(@code, where, w) { |m, r, old| turned(old, number(m, r), r.flags, how) })
-        _                => undefined
+      match this.bitLocation(to, index) do
+        Location(w, where) => this.simple(updateOperand(@code, where, w) { |m, r, old| changedBit(old, number(m, r), r.flags, how) })
+        _                  => undefined
       end
     end
 
     # A far call or jump, to an address in the instruction or in memory. Both
     # ways to go are passed the width, the selector, the offset, and where the
     # next instruction is.
-    farTo :> Found -> FarReal -> FarAway -> Step
-    foul farTo(Far(selector, offset), real, go) do
+    farJump :> Argument -> RealFarJump -> ProtectedFarJump -> Step
+    foul farJump(FarPointer(selector, offset), real, go) do
       let past = @past
       let w = @width
-      this.crossing({ |m, r| real(m, r, w, selector, offset, r.eip + past) }) do |m, r|
+      this.byMode({ |m, r| real(m, r, w, selector, offset, r.eip + past) }) do |m, r|
         go(m, w, selector, offset, r.eip + past)
       end
     end
-    foul farTo(Placed(w, where), real, go) do
+    foul farJump(Location(w, where), real, go) do
       let past = @past
       let user = @code.user
-      let place = source(where, w + 16)
+      let place = readAddress(where, w + 16)
       let quick -> Action = do |m, r|
-        let (selector, offset) = m.pointer(user, w, place(m, r))
+        let (selector, offset) = m.readFarPointer(user, w, place(m, r))
         real(m, r, w, selector, offset, r.eip + past)
       end
-      this.crossing(quick) do |m, r|
-        let (selector, offset) = m.pointer(user, w, place(m, r))
+      this.byMode(quick) do |m, r|
+        let (selector, offset) = m.readFarPointer(user, w, place(m, r))
         go(m, w, selector, offset, r.eip + past)
       end
     end
-    foul farTo(_, _, _) = undefined
+    foul farJump(_, _, _) = undefined
 
-    foul string -> Step do
-      let work = Strings.decoded(@code, @opcode, @past)
+    foul stringInstruction -> Step do
+      let work = Strings.decodeStringInstruction(@code, @opcode, @past)
       if @code.repeat == 0
-        this.outside(Plain) { |m| m.once(work) }
+        this.onMachine(Next) { |m| m.executeOnce(work) }
       else
-        this.away { |m, _| m.repeated(work) }
+        this.transfer { |m, _| m.executeRepeated(work) }
       end
     end
 
     # Something about a selector, in protected mode.
-    foul selecting(from: Found, run: Machine -> Registers -> Reader -> Registers) -> Step do
-      let selector = this.value(from)
-      this.plain do |m, r|
-        m.protectedOnly
+    foul withSelector(from: Argument, run: Machine -> Registers -> Reader -> Registers) -> Step do
+      let selector = this.readerOf(from)
+      this.simple do |m, r|
+        m.requireProtectedMode
         run(m, r, selector)
       end
     end
 
-    storingTable :> Integer -> Found -> Step
-    foul storingTable(cell, Placed(_, to)) do
+    storeDescriptorTable :> Integer -> Argument -> Step
+    foul storeDescriptorTable(cell, Location(_, to)) do
       let user = @code.user
       let mask = @code.wide? then 0xFFFFFFFF else 0xFFFFFF
-      let place = target(to, 48)
-      this.effect(Plain) do |m, r|
+      let place = writeAddress(to, 48)
+      this.effect(Next) do |m, r|
         let at = place(m, r)
         m.wr(user, 16, at, m.peek(cell + 1))
         m.wr(user, 32, low32(at + 2), Bits.and(m.peek(cell), mask))
       end
     end
-    foul storingTable(_, _) = undefined
+    foul storeDescriptorTable(_, _) = undefined
 
-    loadingTable :> Integer -> Found -> Step
-    foul loadingTable(cell, Placed(_, from)) do
+    loadDescriptorTable :> Integer -> Argument -> Step
+    foul loadDescriptorTable(cell, Location(_, from)) do
       let user = @code.user
       let mask = @code.wide? then 0xFFFFFFFF else 0xFFFFFF
-      let place = source(from, 48)
-      this.effect(Plain) do |m, r|
-        m.privileged
+      let place = readAddress(from, 48)
+      this.effect(Next) do |m, r|
+        m.requireRing0
         let at = place(m, r)
         let limit = m.rd16(user, at)
         m.poke(cell, Bits.and(m.rd32(user, low32(at + 2)), mask))
         m.poke(cell + 1, limit)
       end
     end
-    foul loadingTable(_, _) = undefined
+    foul loadDescriptorTable(_, _) = undefined
   end
 end
 
 private do
   # +value+ with bit +number+ changed, which goes to the carry first.
-  let turned(value: Integer, number: Integer, flags: Integer, how: Integer -> Integer -> Integer) -> Worked
+  let changedBit(value: Integer, number: Integer, flags: Integer, how: Integer -> Integer -> Integer) -> ValueAndFlags
     = (how(value, Bits.shiftLeft(1, number)), bitFlags(value, number, flags))
 end

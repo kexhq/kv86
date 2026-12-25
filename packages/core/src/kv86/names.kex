@@ -1,0 +1,28 @@
+# The numbers that registers have in an instruction, for +reg+ and its kin. A
+# 32-bit register has the number of its low half.
+module KV86.Names
+
+let AX = 0
+let CX = 1
+let DX = 2
+let BX = 3
+let SP = 4
+let BP = 5
+let SI = 6
+let DI = 7
+
+let AL = 0
+let CL = 1
+let DL = 2
+let BL = 3
+let AH = 4
+let CH = 5
+let DH = 6
+let BH = 7
+
+let ES = 0
+let CS = 1
+let SS = 2
+let DS = 3
+let FS = 4
+let GS = 5

@@ -6,7 +6,7 @@ using KV86.Machine, only: [create]
 using KV86.Memory, only: [physRead, physWrite, rd32, wr]
 using KV86.Screen, only: [text]
 using KV86.Segments, only: [setReal]
-using KV86.Video, only: [videoIn, videoOut]
+using KV86.Video, only: [readVideoPort, writeVideoPort]
 
 # A machine after interrupt 10h with these in AX, BX and CX, ES:DI at 7000h.
 foul asked(ax: Integer, bx: Integer, cx: Integer) -> Machine do
@@ -63,7 +63,7 @@ describe("the Tseng's 256 colours") do
 
   it("shows the processor one 64K at a time") do
     let m = asked(0x30, 0, 0)
-    m.videoOut(0x3CD, 0x77)
+    m.writeVideoPort(0x3CD, 0x77)
     m.physWrite(8, 0xA0000 + 599 * 800 + 799 - 7 * 65536, 0x2A)
     assert(m.colourAt(799, 599) == 0x2A)
     assert(m.physRead(8, 0xA0000 + 599 * 800 + 799 - 7 * 65536) == 0x2A)
@@ -72,7 +72,7 @@ describe("the Tseng's 256 colours") do
   it("reads from one and writes to another") do
     let m = asked(0x30, 0, 0)
     m.physWrite(8, 0xA0000, 1)
-    m.videoOut(0x3CD, 0x01)
+    m.writeVideoPort(0x3CD, 0x01)
     m.physWrite(8, 0xA0000, 2)
     assert(m.physRead(8, 0xA0000) == 1)
     assert(m.colourAt(65536 % 800, 65536 / 800) == 2)
@@ -81,24 +81,24 @@ describe("the Tseng's 256 colours") do
   it("follows the processor from one to another") do
     let m = asked(0x30, 0, 0)
     [0x00, 0x11].each do |bank|
-      m.videoOut(0x3CD, bank)
+      m.writeVideoPort(0x3CD, bank)
       m.wr(0, 32, 0xA0010, bank + 1)
       m.wr(0, 32, 0xA0010, bank + 1)
     end
-    m.videoOut(0x3CD, 0)
+    m.writeVideoPort(0x3CD, 0)
     assert(m.rd32(0, 0xA0010) == 1)
-    m.videoOut(0x3CD, 0x11)
+    m.writeVideoPort(0x3CD, 0x11)
     assert(m.rd32(0, 0xA0010) == 0x12)
   end
 
   it("works through the latches again when told to") do
     let m = asked(0x30, 0, 0)
     m.wr(0, 32, 0xA0010, 0x04030201)
-    m.videoOut(0x3CE, 5)
-    m.videoOut(0x3CF, 0x41)
+    m.writeVideoPort(0x3CE, 5)
+    m.writeVideoPort(0x3CF, 0x41)
     m.rd32(0, 0xA0010)
     m.wr(0, 32, 0xA0020, 0)
-    m.videoOut(0x3CF, 0x40)
+    m.writeVideoPort(0x3CF, 0x40)
     assert(m.rd32(0, 0xA0020) == 0x04030201)
   end
 
@@ -111,9 +111,9 @@ describe("the Tseng's 256 colours") do
 
   it("is known by port 3D8, which repeats a bit of 3BF") do
     let m = asked(3, 0, 0)
-    m.videoOut(0x3BF, 0)
-    assert(m.videoIn(0x3D8) == 0)
-    m.videoOut(0x3BF, 2)
-    assert(m.videoIn(0x3D8) == 0x40)
+    m.writeVideoPort(0x3BF, 0)
+    assert(m.readVideoPort(0x3D8) == 0)
+    m.writeVideoPort(0x3BF, 2)
+    assert(m.readVideoPort(0x3D8) == 0x40)
   end
 end

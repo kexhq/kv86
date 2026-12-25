@@ -44,8 +44,8 @@ let BASE     = 44
 let LIMIT    = 50
 let ACCESS   = 56                            # descriptor bits 8-15, with G/B in 14 and 15
 
-let MODE    = 62                             # for decoded code: 1 CS.D, 2 SS.B, 4 user
-let ATTN    = 63                             # non-zero: look before running the next block
+let MODE    = 62                             # what decoded code depends on: bits below
+let ATTN    = 63                             # why to look before the next block, or 0
 let CPL     = 64
 let A20     = 65                             # mask for physical addresses
 let EXEC    = 66                             # like READ, for fetching from CS
@@ -56,6 +56,19 @@ let STEPS   = 70                             # instructions executed
 let DEBUG   = 72                             # DR0-DR7
 let TEST    = 80                             # TR0-TR7
 let LOGGED  = 90                             # filled entries of LOG
+
+# The bits of MODE: CS and SS are of 32 bits, and the ring.
+let WIDE_CODE  = 1
+let WIDE_STACK = 2
+let RING_3     = 4
+
+# The bits of ATTN.
+let INTERRUPTED = 1                          # a device wants the processor
+let STEPPING    = 2                          # the trap flag is set
+let HALTED      = 4
+
+# In READ, WRITE and EXEC: the segment has no end.
+let NO_LIMIT = 0x7FFFFFF
 
 # Devices.
 let PIC     = 100                            # two controllers of 8 slots

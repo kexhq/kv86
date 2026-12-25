@@ -1,0 +1,32 @@
+# The access bits of a segment descriptor: its bits 40 to 55, but for the four
+# that belong to the limit. The descriptor's privilege level is in bits 5 and 6.
+module KV86.Access
+
+let ACCESSED    = 0x0001
+let WRITABLE    = 0x0002                     # of data
+let READABLE    = 0x0002                     # of code
+let EXPAND_DOWN = 0x0004                     # of data: the limit is its lowest offset
+let CONFORMING  = 0x0004                     # of code: runs in the ring of its caller
+let CODE        = 0x0008
+let SEGMENT     = 0x0010                     # not a gate, a task or a table
+let RING_3      = 0x0060
+let PRESENT     = 0x0080
+let WIDE        = 0x4000                     # 32 bits by default
+
+# Data that can be written, as in real mode.
+let REAL = 0x0093
+
+# The types of what is not a segment. A task's is odd, and has BUSY too while
+# it runs; those for 32 bits have WIDE_TYPE.
+let TASK16      = 1
+let BUSY        = 2
+let TABLE       = 2                          # a local descriptor table
+let CALL16      = 4
+let TASK_GATE   = 5
+let INTERRUPT16 = 6
+let TRAP16      = 7
+let WIDE_TYPE   = 8
+let TASK32      = 9
+let CALL32      = 12
+let INTERRUPT32 = 14
+let TRAP32      = 15

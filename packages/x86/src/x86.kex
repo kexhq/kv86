@@ -9,8 +9,8 @@ module X86
 type Place = Register                          # the opcode's low three bits
            | Condition                         # the opcode's low four bits, a number
            | Field                             # the register that ModRM names
-           | Either                            # the register or the memory that ModRM names
-           | Loose                             # the same, but a word if it is memory
+           | RegisterOrMemory                  # the register or the memory that ModRM names
+           | RegisterOrMemory16                # the same, but a word if it is memory
            | Memory                            # the same, but a register is undefined
            | SegmentField                      # the segment register that ModRM names
            | Segment(Integer)
@@ -41,7 +41,7 @@ record Instruction do
 end
 
 # An opcode is an instruction, or eight, by the middle bits of ModRM.
-type Meaning = One(Instruction) | Eight([Instruction])
+type Meaning = Single(Instruction) | Group([Instruction])
 
 # One way to write an instruction.
 record Encoding do
@@ -59,8 +59,8 @@ private do
   let register -> Place = Register
   let condition -> Place = Condition
   let field -> Place = Field
-  let operand -> Place = Either
-  let looseOperand -> Place = Loose
+  let operand -> Place = RegisterOrMemory
+  let operandOrWord -> Place = RegisterOrMemory16
   let memory -> Place = Memory
   let segmentField -> Place = SegmentField
   let immediate -> Place = Immediate
@@ -98,10 +98,10 @@ private do
   let idiv(by: Place) -> Instruction = of(Idiv, [by])
   let push(from: Place) -> Instruction = of(Push, [from])
   let pop(to: Place) -> Instruction = of(Pop, [to])
-  let call(aim: Place) -> Instruction = of(Call, [aim])
-  let callFar(aim: Place) -> Instruction = of(CallFar, [aim])
-  let jmp(aim: Place) -> Instruction = of(Jmp, [aim])
-  let jmpFar(aim: Place) -> Instruction = of(JmpFar, [aim])
+  let call(target: Place) -> Instruction = of(Call, [target])
+  let callFar(target: Place) -> Instruction = of(CallFar, [target])
+  let jmp(target: Place) -> Instruction = of(Jmp, [target])
+  let jmpFar(target: Place) -> Instruction = of(JmpFar, [target])
   let int(vector: Place) -> Instruction = of(Int, [vector])
   let aam(base: Place) -> Instruction = of(Aam, [base])
   let aad(base: Place) -> Instruction = of(Aad, [base])
@@ -128,8 +128,8 @@ private do
   let enter(bytes: Place, depth: Place) -> Instruction = of(Enter, [bytes, depth])
   let in(to: Place, port: Place) -> Instruction = of(In, [to, port])
   let out(port: Place, from: Place) -> Instruction = of(Out, [port, from])
-  let jumpIf(condition: Place, aim: Place) -> Instruction = of(JumpIf, [condition, aim])
-  let loopIf(condition: Place, aim: Place) -> Instruction = of(LoopIf, [condition, aim])
+  let jumpIf(condition: Place, target: Place) -> Instruction = of(JumpIf, [condition, target])
+  let loopIf(condition: Place, target: Place) -> Instruction = of(LoopIf, [condition, target])
   let setIf(condition: Place, to: Place) -> Instruction = of(SetIf, [condition, to])
   let lar(to: Place, selector: Place) -> Instruction = of(Lar, [to, selector])
   let lsl(to: Place, selector: Place) -> Instruction = of(Lsl, [to, selector])
@@ -198,26 +198,26 @@ private do
   # ---------------------------------------------------------------------------
   # Rows
   # ---------------------------------------------------------------------------
-  let opcode(number: Integer, instruction: Block<Instruction>) -> [Row] = [Row(number, One(instruction()))]
+  let opcode(number: Integer, instruction: Block<Instruction>) -> [Row] = [Row(number, Single(instruction()))]
 
   # Opcodes that carry a part of the instruction in their low bits.
   let opcodes(numbers: Range<Integer>, instruction: Block<Instruction>) -> [Row]
-    = numbers.map { |number| Row(number, One(instruction())) }
+    = numbers.map { |number| Row(number, Single(instruction())) }
 
   # An opcode for bytes, and the next one for words.
   let pair(number: Integer, instruction: Block<Instruction>) -> [Row] do
     let found = instruction()
-    [Row(number, One(Instruction { ...found, bytes?: true })), Row(number + 1, One(found))]
+    [Row(number, Single(Instruction { ...found, bytes?: true })), Row(number + 1, Single(found))]
   end
 
   let group(number: Integer, eight: Block<[Instruction]>) -> [Row] = group(number, eight())
-  let group(number: Integer, eight: [Instruction]) -> [Row] = [Row(number, Eight(eight))]
+  let group(number: Integer, eight: [Instruction]) -> [Row] = [Row(number, Group(eight))]
 
   # The same for bytes, and the next opcode for words.
   let groupPair(number: Integer, eight: Block<[Instruction]>) -> [Row] = groupPair(number, eight())
   let groupPair(number: Integer, eight: [Instruction]) -> [Row] do
     let small = eight.map { |each| Instruction { ...each, bytes?: true } }
-    [Row(number, Eight(small)), Row(number + 1, Eight(eight))]
+    [Row(number, Group(small)), Row(number + 1, Group(eight))]
   end
 
   # The six ways to write an operation of two operands.
@@ -240,15 +240,15 @@ private do
   # ---------------------------------------------------------------------------
   # From an instruction to its opcodes
   # ---------------------------------------------------------------------------
-  let written(before: [Integer], opcodes: Map<Integer, Meaning>) -> [Encoding]
-    = (0x00..0xFF).map { |number| ways([...before, number], opcodes.get(number)) }.flatten
+  let encodingsIn(before: [Integer], opcodes: Map<Integer, Meaning>) -> [Encoding]
+    = (0x00..0xFF).map { |number| encodingsOf([...before, number], opcodes.get(number)) }.flatten
 
-  ways : [Integer] -> Meaning? -> [Encoding]
-  let ways(opcode, Just(One(instruction))) = [Encoding { opcode: opcode, extension: None, instruction: instruction }]
-  let ways(opcode, Just(Eight(instructions))) do
+  encodingsOf : [Integer] -> Meaning? -> [Encoding]
+  let encodingsOf(opcode, Just(Single(instruction))) = [Encoding { opcode: opcode, extension: None, instruction: instruction }]
+  let encodingsOf(opcode, Just(Group(instructions))) do
     instructions.mapIndexed { |each, i| Encoding { opcode: opcode, extension: Just(i), instruction: each } }
   end
-  let ways(_, None) = []
+  let encodingsOf(_, None) = []
 end
 
 compiled do
@@ -296,7 +296,7 @@ compiled do
     pair(0x86)          { xchg(operand, field) }
     pair(0x88)          { mov(operand, field) }
     pair(0x8A)          { mov(field, operand) }
-    opcode(0x8C)        { mov(looseOperand, segmentField) }
+    opcode(0x8C)        { mov(operandOrWord, segmentField) }
     opcode(0x8D)        { lea(field, memory) }
     opcode(0x8E)        { mov(segmentField, word(operand)) }
     group(0x8F)         { pop(operand) }
@@ -391,8 +391,8 @@ compiled do
   # The opcodes after 0F.
   let EXTENDED = table do
     group(0x00) do
-      sldt(looseOperand)
-      str(looseOperand)
+      sldt(operandOrWord)
+      str(operandOrWord)
       lldt(word(operand))
       ltr(word(operand))
       verr(word(operand))
@@ -403,7 +403,7 @@ compiled do
       sidt(memory)
       lgdt(memory)
       lidt(memory)
-      smsw(looseOperand)
+      smsw(operandOrWord)
       undefined
       lmsw(word(operand))
     end
@@ -454,7 +454,7 @@ let meaning(opcode: Integer) -> Meaning? = OPCODES.get(opcode)
 let extendedMeaning(opcode: Integer) -> Meaning? = EXTENDED.get(opcode)
 
 compiled do
-  let ENCODINGS = [...written([], OPCODES), ...written([0x0F], EXTENDED)]
+  let ENCODINGS = [...encodingsIn([], OPCODES), ...encodingsIn([0x0F], EXTENDED)]
     .filter { |encoding| encoding.instruction.operation != Undefined }
     .groupBy { |encoding| encoding.instruction.operation }
 end

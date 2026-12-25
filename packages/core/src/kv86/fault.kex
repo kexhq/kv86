@@ -1,0 +1,18 @@
+# The exceptions of the processor, by their interrupt numbers.
+module KV86.Fault
+
+let DIVIDE         = 0
+let DEBUG          = 1
+let OVERFLOW       = 4
+let BOUND          = 5
+let INVALID_OPCODE = 6
+let NO_COPROCESSOR = 7
+let DOUBLE         = 8
+let TASK           = 10                      # a bad task segment
+let NOT_PRESENT    = 11
+let STACK          = 12
+let PROTECTION     = 13
+let PAGE           = 14
+
+# In place of the error code, for an exception that has none.
+let NO_CODE = -1
