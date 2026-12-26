@@ -59,10 +59,14 @@ compiled do
   end.try
 
   let SERVICES = (0x10..0x1A).map do |vector|
-    assemble do
+    let code = assemble do
       service(vector)
       iret
-    end.try
+    end
+    match code do
+      Ok(bytes)  => bytes
+      Error(why) => die("the call of service ${vector} cannot be assembled: ${why}")
+    end
   end
 
   let NOTHING = assemble { iret }.try
