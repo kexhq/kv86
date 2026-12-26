@@ -55,12 +55,6 @@ private do
   # The blocks that are being compiled, by their keys.
   let WAITING -> Local<Map<Integer, CodeBlock>> = Local { key: :waiting }
 
-  # What a block is kept by. Erlang finds a number by its lowest bits, so the
-  # address goes there: with the mode below it, the blocks would share an eighth
-  # of the places.
-  let blockKey(mode: Integer, page: Integer, at: Integer) -> Integer
-    = Bits.shiftLeft(mode, 32) + Bits.shiftLeft(page, 2) + Bits.and(at, 4095)
-
   # The block that these steps are.
   blockOf : [(Step, Integer)] -> CodeBlock
   let blockOf([(step, before) | rest]) do

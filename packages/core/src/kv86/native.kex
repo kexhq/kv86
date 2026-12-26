@@ -15,6 +15,7 @@ using KV86.Access, as: Access
 using KV86.Cr0, as: Cr0
 using KV86.Fault, as: Fault
 using KV86.Names
+using KV86.Registers
 using KV86.Word
 using KV86.Slot, as: Slot
 using KV86.Operands
@@ -219,8 +220,33 @@ let compileBlock(steps: [(Step, Integer)], mode: Integer) -> [Form]? do
   let arity = state.count
   Just([
     (:function, 1, :run, 3, [(:clause, 1, given, [], [apply(atom(:block), state)])]),
-    (:function, 1, :block, arity, [(:clause, 1, state, [], body)])
+    (:function, 1, :block, arity, [(:clause, 1, state, [], body)]),
+    (:function, 1, :next, 5, nextBlock(mode))
   ])
+end
+
+# The function that goes on with the block at an address: what KV86.Cpu does in
+# +executeBlocks+ and +findBlock+, for a block that is compiled too and for the
+# mode known here. Everything else is left to +goOn+.
+let nextBlock(mode: Integer) -> [Form] do
+  let flat? = any?(mode, Slot.FLAT_CODE)
+  let ready = all(below(number(0), named(LEFT)), same(cell(number(Slot.ATTN)), number(0)))
+  let limit = right(named(:Exec), 32)
+  let fits = some(below(named(:Eip), limit), endless(limit))
+  let at = flat? then named(:Eip) else cut(plus(named(:Eip), named(:Exec)), 0xFFFFFFFF)
+  let page = cell(plus(right(named(:At), 12), number(Slot.TLB_READ + userOf(mode))))
+  let key = plus(plus(number(blockKey(mode, 0, 0)), left(named(:Page), number(2))), cut(named(:At), 4095))
+  let native = tuple([atom(:Just), tuple([atom(:"KV86.Cpu.NativeBlock"), named(:Run), named(:Links)])])
+  let block = tuple([atom(:"KV86.Cpu.CodeBlock"), named(:"_"), named(:"_"), named(:"_"), named(:"_"), named(:"_"), native])
+  let run = apply(named(:Run), [named(LEFT), named(:Registers), named(:Links)])
+  let goOn = apply(named(:GoOn), [named(LEFT), named(:Registers)])
+  let find = [
+    assign(named(:At), at), assign(named(:Page), page),
+    (:case, 1, callOf(:erlang, :get, [key]), [(:clause, 1, [block], [], [run]), (:clause, 1, [named(:"_")], [], [goOn])])
+  ]
+  let within = flat? then find else [assign(named(:Exec), cell(number(Slot.EXEC))), choose(fits, find, [goOn])]
+  let given = [named(LEFT), named(:Registers), named(:Eip), named(:Cells), named(:GoOn)]
+  [(:clause, 1, given, [], [choose(ready, within, [goOn])])]
 end
 
 private do
@@ -277,6 +303,10 @@ private do
   let covered?(Stc, _)                          = true
   let covered?(Cmc, _)                          = true
   let covered?(LoopIf, _)                       = true
+  let covered?(Cld, _)                          = true
+  let covered?(Std, _)                          = true
+  let covered?(Cli, _)                          = true
+  let covered?(Pushf, _)                        = true
   let covered?(operation, _) do
     match effectOf(operation) do
       Just(Becomes(value, _))   => workOf(value).set?
@@ -396,14 +426,19 @@ make Point do
 
     # To another block, after +done+ instructions of this one.
     let exit(eip: Form, done: Integer) -> [Form] do
-      let go = apply(named(:GoOn), [this.leftAfter, this.newRegisters(eip)])
-      [...countSteps(@counted? then done - @count else done), go]
+      let place = named(:Next)
+      let go = apply(atom(:next), [this.leftAfter, this.newRegisters(place), place, named(:Cells), named(:GoOn)])
+      [...countSteps(@counted? then done - @count else done), assign(place, eip), go]
     end
+
+    # The same if the mode has changed.
+    let exitChanged(eip: Form) -> [Form] = [apply(named(:GoOn), [this.leftAfter, this.newRegisters(eip)])]
+
 
     # The whole instruction by its closure, for a write to what is not plain
     # memory, such as the screen. It gives the registers that are worked out here
     # too, so that the block goes on as if it had written itself.
-    let storeByClosure -> [Form] do
+    let callClosure -> [Form] do
       let ahead = @counted? then 0 else @count
       let done = apply(named(:Perform), [this.here(:Singles), this.newRegisters(named(:Eip))])
       [...countSteps(ahead), done, ...countSteps(0 - ahead)]
@@ -429,7 +464,7 @@ make Point do
           # the count already if that has changed.
           LoadsSegment(_, _) => do
             let kept = same(cell(number(Slot.MODE)), number(@mode))
-            let elsewhere = point.exit(plus(named(:Eip), number(before + step.length)), @count)
+            let elsewhere = point.exitChanged(plus(named(:Eip), number(before + step.length)))
             [...counting, assigned, choose(kept, go(point), elsewhere)]
           end
           _                  => [...counting, assigned, ...go(point)]
@@ -540,7 +575,7 @@ make Point do
           if @jumps?
             inner.require(plain, [set, ...go(inner)])
           else
-            [choose(plain, [set], this.storeByClosure), ...go(inner)]
+            [choose(plain, [set], this.callClosure), ...go(inner)]
           end
         end
       end
@@ -681,7 +716,13 @@ make Point do
         (Clc, _)                          => go(this.withFlags(Stored(cut(this.fullFlags, Flag.ARITHMETIC - Flag.CARRY))))
         (Stc, _)                          => go(this.withFlags(Stored(either(this.fullFlags, number(Flag.CARRY)))))
         (Cmc, _)                          => go(this.withFlags(Stored(onlyOne(this.fullFlags, number(Flag.CARRY)))))
-        (LoopIf, [Number(kind), Distance(distance)]) => this.loopIf(kind, before + step.length, distance, step)
+        (Cld, _)                          => [this.clearSystem(Flag.DIRECTION), ...go(this)]
+        (Std, _)                          => [setCell(number(Slot.SYSTEM), either(cell(number(Slot.SYSTEM)), number(Flag.DIRECTION))), ...go(this)]
+        (Cli, _)                          => do
+          let allowed = same(cell(number(Slot.CPL)), number(0))
+          [choose(allowed, [this.clearSystem(Flag.INTERRUPT)], this.callClosure), ...go(this)]
+        end
+        (Pushf, _)                        => this.pushFlags(step.width, go)        (LoopIf, [Number(kind), Distance(distance)]) => this.loopIf(kind, before + step.length, distance, step)
         (Imul, [to, a, b])                => this.multiply(to, a, b, go)
         (Shld, [to, from, Number(by)])    => this.read(from) do |point, other|
           let w = widthOf(to)
@@ -756,7 +797,7 @@ make Point do
             last.bind(choose(all(real, all(usual, limited)), set, otherwise.forms)) do |done, same?|
               # What follows was decoded for this mode. The closure has taken it
               # off the count if that has changed.
-              let elsewhere = Point { ...done, counted?: true }.exit(otherwise.following, @count)
+              let elsewhere = done.exitChanged(otherwise.following)
               [choose(same?, go(done), elsewhere)]
             end
           end
@@ -911,6 +952,18 @@ make Point do
         end
       end
     end
+
+    let pushFlags(width: Integer, go: Point -> [Form]) -> [Form] do
+      this.bind(cell(number(Slot.SYSTEM))) do |point, system|
+        let all = either(either(this.fullFlags, system), number(2))
+        point.bind(cut(all, Bits.and(ones(width), 0xFFFFFFFF - Flag.RESUME - Flag.VIRTUAL))) do |inner, value|
+          inner.require(same(cut(system, Flag.VIRTUAL), number(0)), inner.push(width, value, go))
+        end
+      end
+    end
+
+    let clearSystem(flag: Integer) -> Form
+      = setCell(number(Slot.SYSTEM), cut(cell(number(Slot.SYSTEM)), 0xFFFFFFFF - flag))
 
     # The value on top of the stack.
     let top(width: Integer, go: Point -> Form -> [Form]) -> [Form] do

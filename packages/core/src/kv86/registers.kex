@@ -105,6 +105,12 @@ make Machine do
   foul dropStack(bytes: Integer) -> Void = this.poke(Slot.ESP, this.espPast(this.peek(Slot.ESP), bytes))
 end
 
+# What a block is kept by. Erlang finds a number by its lowest bits, so the
+# address goes there: with the mode below it, the blocks would share an eighth
+# of the places.
+let blockKey(mode: Integer, page: Integer, at: Integer) -> Integer
+  = Bits.shiftLeft(mode, 32) + Bits.shiftLeft(page, 2) + Bits.and(at, 4095)
+
 # +Slot.USER+ if a mode is that of ring 3, else 0.
 let userOf(mode: Integer) -> Integer = Bits.shiftLeft(Bits.and(mode, 4), 19)
 
