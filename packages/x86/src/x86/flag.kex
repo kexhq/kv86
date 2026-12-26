@@ -1,8 +1,8 @@
 # The bits of EFLAGS.
 #
-# The six of arithmetic are in +Slot.FLAGS+, or in the registers a block
+# KV86 has the six of arithmetic in +Slot.FLAGS+, or in the registers a block
 # passes along, and the others in +Slot.SYSTEM+.
-module KV86.Flag
+module X86.Flag
 
 let CARRY     = 0x00001
 let PARITY    = 0x00004

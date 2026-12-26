@@ -1,0 +1,74 @@
+# What instructions do, as data: what the first operand becomes, and which
+# flags change. An operation that is not here is written out in
+# KV86.Instructions.
+module X86.Behaviour
+
+using X86
+using X86.Flag, as: Flag
+
+# A number that an instruction works out, as wide as its operands.
+type Value = Target                            # the first operand
+           | Source                            # the second
+           | Known(Integer)
+           | AllOnes
+           | Carry                             # the carry flag, 0 or 1
+           | Plus(Value, Value)
+           | Minus(Value, Value)
+           | Both(Value, Value)                # the bits that are set in both
+           | Either(Value, Value)
+           | OnlyOne(Value, Value)
+
+type Effect = Becomes(Value, Integer)          # the target, and these flags stay as they were
+            | FlagsOf(Value)                   # nothing but the flags
+            | Clears(Integer)                  # these flags
+            | Sets(Integer)
+            | Flips(Integer)
+
+make Value do
+  let +(other: This) -> This       = Plus(this, other)
+  let -(other: This) -> This       = Minus(this, other)
+  let and(other: This) -> This     = Both(this, other)
+  let or(other: This) -> This      = Either(this, other)
+  let xor(other: This) -> This     = OnlyOne(this, other)
+  let becomes(value: This) -> Effect = Becomes(value, 0)
+end
+
+make Effect do
+  keeping :> Integer -> Effect
+  let keeping(@Becomes(value, _), flags) = Becomes(value, flags)
+  let keeping(_)                         = this
+end
+
+private do
+  let target -> Value = Target
+  let source -> Value = Source
+  let carry -> Value = Carry
+  let zero -> Value = Known(0)
+  let one -> Value = Known(1)
+  let allOnes -> Value = AllOnes
+end
+
+compiled do
+  let EFFECTS = Map.from([
+    (Add,  target.becomes(target + source)),
+    (Adc,  target.becomes(target + source + carry)),
+    (Sub,  target.becomes(target - source)),
+    (Sbb,  target.becomes(target - source - carry)),
+    (And,  target.becomes(target.and(source))),
+    (Or,   target.becomes(target.or(source))),
+    (Xor,  target.becomes(target.xor(source))),
+    (Inc,  target.becomes(target + one).keeping(Flag.CARRY)),
+    (Dec,  target.becomes(target - one).keeping(Flag.CARRY)),
+    (Neg,  target.becomes(zero - target)),
+    (Not,  target.becomes(target.xor(allOnes)).keeping(Flag.ARITHMETIC)),
+    (Cmp,  FlagsOf(target - source)),
+    (Test, FlagsOf(target.and(source))),
+    (Clc,  Clears(Flag.CARRY)),
+    (Stc,  Sets(Flag.CARRY)),
+    (Cmc,  Flips(Flag.CARRY)),
+    (Cld,  Clears(Flag.DIRECTION)),
+    (Std,  Sets(Flag.DIRECTION))
+  ])
+end
+
+let effectOf(operation: Operation) -> Effect? = EFFECTS.get(operation)

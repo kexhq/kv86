@@ -5,7 +5,7 @@ module KV86.Instructions
 using KV86.Cells
 using KV86.Cr0, as: Cr0
 using KV86.Fault, as: Fault
-using KV86.Flag, as: Flag
+using X86.Flag, as: Flag
 using KV86.Names
 using KV86.Word
 using KV86.Slot, as: Slot
@@ -21,6 +21,8 @@ using KV86.Bios
 using KV86.Extended
 using KV86.Coprocessor, only: [compileEscape]
 using X86
+using X86.Behaviour
+using KV86.Calculation
 
 # An operand that has been read.
 type Argument = Location(Integer, Operand)     # so many bits, in a register or memory
@@ -47,6 +49,17 @@ record DecodedInstruction do
 end
 
 make DecodedInstruction do
+  # An instruction whose effect is in the table.
+  perform :> Effect -> [Argument] -> Step
+  foul perform(Becomes(value, kept), [to, from]) = this.updateWith(to, from, calculation(value, kept))
+  foul perform(Becomes(value, kept), [to])       = this.updateOne(to, calculation(value, kept))
+  foul perform(FlagsOf(value), [a, b])           = this.compareOnly(a, b, calculation(value, 0))
+  foul perform(Clears(flags), _)                 = this.changeFlags(flags) { |old| without(old, flags) }
+  foul perform(Sets(flags), _)                   = this.changeFlags(flags) { |old| Bits.or(old, flags) }
+  foul perform(Flips(flags), _)                  = this.changeFlags(flags) { |old| Bits.xor(old, flags) }
+  foul perform(_, _)                             = undefined
+
+  # Any other.
   compile :> Operation -> [Argument] -> Step
 
   # ---------------------------------------------------------------------------
@@ -163,19 +176,6 @@ make DecodedInstruction do
   # ---------------------------------------------------------------------------
   # Arithmetic
   # ---------------------------------------------------------------------------
-  foul compile(Add, [to, from]) = this.updateWith(to, from) { |w, a, b, _| add(w, a, b, 0) }
-  foul compile(Adc, [to, from]) = this.updateWith(to, from) { |w, a, b, flags| add(w, a, b, carry(flags)) }
-  foul compile(Sub, [to, from]) = this.updateWith(to, from) { |w, a, b, _| subtract(w, a, b, 0) }
-  foul compile(Sbb, [to, from]) = this.updateWith(to, from) { |w, a, b, flags| subtract(w, a, b, carry(flags)) }
-  foul compile(And, [to, from]) = this.updateWith(to, from) { |w, a, b, _| logic(w, Bits.and(a, b)) }
-  foul compile(Or, [to, from])  = this.updateWith(to, from) { |w, a, b, _| logic(w, Bits.or(a, b)) }
-  foul compile(Xor, [to, from]) = this.updateWith(to, from) { |w, a, b, _| logic(w, Bits.xor(a, b)) }
-  foul compile(Cmp, [a, b])     = this.compareOnly(a, b) { |w, a, b, _| subtract(w, a, b, 0) }
-  foul compile(Test, [a, b])    = this.compareOnly(a, b) { |w, a, b, _| logic(w, Bits.and(a, b)) }
-  foul compile(Inc, [to])       = this.updateOne(to) { |w, old, flags| increment(w, old, flags) }
-  foul compile(Dec, [to])       = this.updateOne(to) { |w, old, flags| decrement(w, old, flags) }
-  foul compile(Not, [to])       = this.updateOne(to) { |w, old, flags| (Bits.xor(old, ones(w)), flags) }
-  foul compile(Neg, [to])       = this.updateOne(to) { |w, old, _| subtract(w, 0, old, 0) }
   foul compile(Rol, [to, by])   = this.shift(to, by, ~rotateLeft)
   foul compile(Ror, [to, by])   = this.shift(to, by, ~rotateRight)
   foul compile(Rcl, [to, by])   = this.shift(to, by, ~rotateLeftThroughCarry)
@@ -244,13 +244,8 @@ make DecodedInstruction do
   # ---------------------------------------------------------------------------
   # Flags
   # ---------------------------------------------------------------------------
-  foul compile(Cmc, _)  = this.simple { |_, r| r.withFlags(Bits.xor(r.flags, Flag.CARRY)) }
-  foul compile(Clc, _)  = this.simple { |_, r| r.withFlags(without(r.flags, Flag.CARRY)) }
-  foul compile(Stc, _)  = this.simple { |_, r| r.withFlags(Bits.or(r.flags, Flag.CARRY)) }
   foul compile(Cli, _)  = this.effect(Next) { |m, _| m.enableInterrupts(false) }
   foul compile(Sti, _)  = this.effect(HoldInterrupts) { |m, _| m.enableInterrupts(true) }
-  foul compile(Cld, _)  = this.effect(Next) { |m, _| m.poke(Slot.SYSTEM, without(m.peek(Slot.SYSTEM), Flag.DIRECTION)) }
-  foul compile(Std, _)  = this.effect(Next) { |m, _| m.poke(Slot.SYSTEM, Bits.or(m.peek(Slot.SYSTEM), Flag.DIRECTION)) }
   foul compile(Salc, _) = this.simple { |_, r| r.withReg(8, AL, carry(r.flags) * 0xFF) }
   foul compile(Lahf, _) = this.simple { |_, r| r.withReg(8, AH, Bits.or(Bits.and(r.flags, 0xFF), 2)) }
   foul compile(Sahf, _)
@@ -512,13 +507,13 @@ make DecodedInstruction do
     # Instructions of a kind
     # -----------------------------------------------------------------------
 
-    # One operand becomes +how+ of itself and the flags.
-    updateOne :> Argument -> (Integer -> Integer -> Integer -> ValueAndFlags) -> Step
-    foul updateOne(Location(w, to), how) = this.simple(updateOperand(@code, to, w) { |_, r, old| how(w, old, r.flags) })
+    # The only operand becomes +how+ of itself.
+    updateOne :> Argument -> Calculation -> Step
+    foul updateOne(Location(w, to), how) = this.simple(updateOperand(@code, to, w) { |_, r, old| how(w, old, 0, r.flags) })
     foul updateOne(_, _)                 = undefined
 
     # The first operand becomes +how+ of both.
-    updateWith :> Argument -> Argument -> Shift -> Step
+    updateWith :> Argument -> Argument -> Calculation -> Step
     foul updateWith(Location(w, to), Number(number), how)
       = this.simple(updateOperand(@code, to, w) { |_, r, old| how(w, old, number, r.flags) })
     foul updateWith(Location(w, to), from, how) do
@@ -528,7 +523,7 @@ make DecodedInstruction do
     foul updateWith(_, _, _) = undefined
 
     # Only the flags of +how+ are kept.
-    compareOnly :> Argument -> Argument -> Shift -> Step
+    compareOnly :> Argument -> Argument -> Calculation -> Step
     foul compareOnly(Location(w, a), b, how) do
       let first = this.readerOf(Location(w, a))
       let second = this.readerOf(b)
@@ -539,11 +534,11 @@ make DecodedInstruction do
     end
     foul compareOnly(_, _, _) = undefined
 
-    foul shift(to: Argument, by: Argument, how: Shift) -> Step
+    foul shift(to: Argument, by: Argument, how: Calculation) -> Step
       = this.updateWith(to, by) { |w, a, count, flags| applyShift(how, w, a, count, flags) }
 
     # A shift that fills from another operand.
-    shiftFrom :> Argument -> Argument -> Argument -> (Integer -> Shift) -> Step
+    shiftFrom :> Argument -> Argument -> Argument -> (Integer -> Calculation) -> Step
     foul shiftFrom(Location(w, to), from, by, how) do
       let other = this.readerOf(from)
       let count = this.readerOf(by)
@@ -564,6 +559,15 @@ make DecodedInstruction do
       this.simple do |_, r|
         let (value, flags) = how(r.reg(w, AX), r.flags)
         r.withRegAndFlags(w, AX, value, flags)
+      end
+    end
+
+    # The flags of arithmetic are in the registers, the others in the machine.
+    foul changeFlags(flags: Integer, by: Integer -> Integer) -> Step do
+      if any?(flags, Flag.ARITHMETIC)
+        this.simple { |_, r| r.withFlags(by(r.flags)) }
+      else
+        this.effect(Next) { |m, _| m.poke(Slot.SYSTEM, by(m.peek(Slot.SYSTEM))) }
       end
     end
 

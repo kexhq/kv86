@@ -1,0 +1,60 @@
+# From a value in the table of X86.Behaviour to a function that works it out.
+module KV86.Calculation
+
+using X86.Behaviour
+using X86.Flag, as: Flag
+using KV86.Word
+using KV86.Alu
+
+# Works out +value+, and the flags after it. Those in +kept+ stay as they were.
+let calculation(value: Value, kept: Integer) -> Calculation do
+  let run = calculation(value)
+  return run if kept == 0
+  do |w, a, b, flags|
+    let (result, fresh) = run(w, a, b, flags)
+    (result, Bits.or(without(fresh, kept), Bits.and(flags, kept)))
+  end
+end
+
+calculation : Value -> Calculation
+let calculation(Plus(Plus(x, y), Carry)) = calculationOf(x, y) { |w, a, b, flags| add(w, a, b, carry(flags)) }
+let calculation(Minus(Minus(x, y), Carry)) = calculationOf(x, y) { |w, a, b, flags| subtract(w, a, b, carry(flags)) }
+let calculation(Plus(x, y))    = calculationOf(x, y) { |w, a, b, _| add(w, a, b, 0) }
+let calculation(Minus(x, y))   = calculationOf(x, y) { |w, a, b, _| subtract(w, a, b, 0) }
+let calculation(Both(x, y))    = calculationOf(x, y) { |w, a, b, _| logic(w, Bits.and(a, b)) }
+let calculation(Either(x, y))  = calculationOf(x, y) { |w, a, b, _| logic(w, Bits.or(a, b)) }
+let calculation(OnlyOne(x, y)) = calculationOf(x, y) { |w, a, b, _| logic(w, Bits.xor(a, b)) }
+let calculation(value) do
+  let number = numberOf(value)
+  { |w, a, b, flags| logic(w, number(w, a, b, flags)) }
+end
+
+private do
+  # +how+ on +x+ and +y+, which mostly are the operands as they come.
+  calculationOf : Value -> Value -> Calculation -> Calculation
+  let calculationOf(Target, Source, how) = how
+  let calculationOf(Target, Known(number), how) = { |w, a, _, flags| how(w, a, number, flags) }
+  let calculationOf(Target, y, how) do
+    let second = numberOf(y)
+    { |w, a, b, flags| how(w, a, second(w, a, b, flags), flags) }
+  end
+  let calculationOf(x, y, how) do
+    let first = numberOf(x)
+    let second = numberOf(y)
+    { |w, a, b, flags| how(w, first(w, a, b, flags), second(w, a, b, flags), flags) }
+  end
+
+  numberOf : Value -> (Integer -> Integer -> Integer -> Integer -> Integer)
+  let numberOf(Target)        = { |_, a, _, _| a }
+  let numberOf(Source)        = { |_, _, b, _| b }
+  let numberOf(Known(number)) = { |_, _, _, _| number }
+  let numberOf(AllOnes)       = { |w, _, _, _| ones(w) }
+  let numberOf(Carry)         = { |_, _, _, flags| carry(flags) }
+  let numberOf(value) do
+    let run = calculation(value)
+    do |w, a, b, flags|
+      let (result, _) = run(w, a, b, flags)
+      result
+    end
+  end
+end

@@ -1,14 +1,18 @@
 # Arithmetic, and the six flags it sets.
 #
 # Every function takes operands already cut to +width+ bits, and answers the
-# result, cut the same way, with the flags after it: see KV86.Flag.
+# result, cut the same way, with the flags after it: see X86.Flag.
 module KV86.Alu
 
 using KV86.Word
-using KV86.Flag, as: Flag
+using X86.Flag, as: Flag
 
 # A result, and the flags after it.
 type ValueAndFlags = (Integer, Integer)
+
+# Works one out: from the width, two operands, and the flags before. For a
+# shift the second is how far, and never 0.
+type Calculation = Integer -> Integer -> Integer -> Integer -> ValueAndFlags
 
 let carry(flags: Integer) -> Integer = Bits.and(flags, Flag.CARRY)
 
@@ -28,17 +32,6 @@ end
 
 # AND, OR and XOR, whose carry and overflow are 0.
 let logic(width: Integer, result: Integer) -> ValueAndFlags = (result, resultFlags(width, result))
-
-# INC and DEC leave the carry alone.
-let increment(width: Integer, a: Integer, flags: Integer) -> ValueAndFlags do
-  let (result, fresh) = add(width, a, 1, 0)
-  (result, keepCarry(fresh, flags))
-end
-
-let decrement(width: Integer, a: Integer, flags: Integer) -> ValueAndFlags do
-  let (result, fresh) = subtract(width, a, 1, 0)
-  (result, keepCarry(fresh, flags))
-end
 
 # What a condition, by its number in a Jcc, asks of the flags.
 condition : Integer -> (Integer -> Bool)
@@ -63,12 +56,9 @@ let condition(_)  = { |flags| !any?(flags, Flag.ZERO) && !less?(flags) }
 # Shifts and rotates
 # ---------------------------------------------------------------------------
 
-# One of them: the width, the value, how far (never 0), and the flags before.
-type Shift = Integer -> Integer -> Integer -> Integer -> ValueAndFlags
-
 # Shifts as +how+ does, by the low five bits of +by+. By 0 it leaves even the
 # flags.
-let applyShift(how: Shift, width: Integer, a: Integer, by: Integer, flags: Integer) -> ValueAndFlags do
+let applyShift(how: Calculation, width: Integer, a: Integer, by: Integer, flags: Integer) -> ValueAndFlags do
   let count = Bits.and(by, 31)
   count == 0 then (a, flags) else how(width, a, count, flags)
 end
@@ -125,12 +115,12 @@ let shiftRightSigned(width: Integer, a: Integer, count: Integer, _: Integer) -> 
 end
 
 # SHLD: a shift left that fills from the top of +b+.
-let shiftLeftFrom(b: Integer) -> Shift do
+let shiftLeftFrom(b: Integer) -> Calculation do
   { |width, a, count, _| shiftLeftDouble(width, a, b, count) }
 end
 
 # SHRD: a shift right that fills from the bottom of +b+.
-let shiftRightFrom(b: Integer) -> Shift do
+let shiftRightFrom(b: Integer) -> Calculation do
   { |width, a, count, _| shiftRightDouble(width, a, b, count) }
 end
 
@@ -205,8 +195,6 @@ private do
   # A rotate changes only the carry and the overflow.
   let rotateFlags(flags: Integer, out: Integer, over: Integer) -> Integer
     = Bits.or(Bits.and(flags, Flag.ARITHMETIC - Flag.CARRY - Flag.OVERFLOW), Bits.or(out, Bits.shiftLeft(over, 11)))
-
-  let keepCarry(fresh: Integer, flags: Integer) -> Integer = Bits.or(without(fresh, Flag.CARRY), carry(flags))
 
   let less?(flags: Integer) -> Bool = bit(flags, 11) != bit(flags, 7)
 

@@ -1,0 +1,45 @@
+# What the table of X86.Behaviour says, worked out.
+using KV86.Calculation
+using X86
+using X86.Behaviour
+using X86.Flag, as: Flag
+
+# What +operation+ makes of two bytes, with the flags before it.
+let resultOf(operation: Operation, a: Integer, b: Integer, flags: Integer) -> (Integer, Integer) do
+  match effectOf(operation) do
+    Just(Becomes(value, kept)) => calculation(value, kept)(8, a, b, flags)
+    Just(FlagsOf(value))       => calculation(value, 0)(8, a, b, flags)
+    _                          => (-1, -1)
+  end
+end
+
+describe("an operation of the table") do
+  [
+    ("adds",                          Add, 0x7F, 0x01, 0,                         0x80, Flag.OVERFLOW + Flag.SIGN + Flag.ADJUST),
+    ("adds the carry too",            Adc, 0xFF, 0x00, Flag.CARRY,                0x00, Flag.CARRY + Flag.ADJUST + Flag.ZERO + Flag.PARITY),
+    ("subtracts the borrow too",      Sbb, 0x10, 0x0F, Flag.CARRY,                0x00, Flag.ADJUST + Flag.ZERO + Flag.PARITY),
+    ("clears the carry of an AND",    And, 0xF0, 0x3C, Flag.CARRY,                0x30, Flag.PARITY),
+    ("keeps the carry of an INC",     Inc, 0xFF, 0x00, Flag.CARRY,                0x00, Flag.CARRY + Flag.ADJUST + Flag.ZERO + Flag.PARITY),
+    ("sets no carry in a DEC",        Dec, 0x00, 0x00, 0,                         0xFF, Flag.ADJUST + Flag.SIGN + Flag.PARITY),
+    ("negates",                       Neg, 0x01, 0x00, 0,                         0xFF, Flag.CARRY + Flag.ADJUST + Flag.SIGN + Flag.PARITY),
+    ("keeps every flag of a NOT",     Not, 0x0F, 0x00, Flag.CARRY + Flag.ZERO,    0xF0, Flag.CARRY + Flag.ZERO)
+  ].each do |name, operation, a, b, flags, result, newFlags|
+    it(name) do
+      assert(resultOf(operation, a, b, flags) == (result, newFlags))
+    end
+  end
+end
+
+describe("a value") do
+  it("can be inside another") do
+    # (target + source) and all ones, where the sum is cut to a byte.
+    let (result, _) = calculation(Both(Plus(Target, Source), AllOnes), 0)(8, 0xF0, 0x20, 0)
+    assert(result == 0x10)
+  end
+
+  it("can be an operand or the carry alone") do
+    let (operand, _) = calculation(Source, 0)(8, 1, 2, 0)
+    let (carry, _) = calculation(Carry, 0)(8, 1, 2, Flag.CARRY)
+    assert((operand, carry) == (2, 1))
+  end
+end
