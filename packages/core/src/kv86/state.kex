@@ -10,7 +10,7 @@
 module KV86.State
 
 using KV86.Cells
-using KV86.Flag, as: Flag
+using X86.Flag, as: Flag
 using KV86.Word
 using KV86.Slot, as: Slot
 using KV86.Registers

@@ -6,7 +6,7 @@
 module KV86.Strings
 
 using KV86.Cells
-using KV86.Flag, as: Flag
+using X86.Flag, as: Flag
 using KV86.Names
 using KV86.Word
 using KV86.Slot, as: Slot

@@ -11,6 +11,7 @@ using KV86.Slot, as: Slot
 using KV86.Operands
 using KV86.Extended
 using X86
+using X86.Behaviour, only: [effectOf]
 using KV86.Instructions
 
 # Decodes the instruction at the start of +code+.
@@ -60,7 +61,10 @@ private do
       undefined
     else
       let form = DecodedInstruction { code: code, opcode: opcode, at: at, past: reading.past, width: w }
-      form.compile(instruction.operation, operands)
+      match effectOf(instruction.operation) do
+        Just(effect) => form.perform(effect, operands)
+        None         => form.compile(instruction.operation, operands)
+      end
     end
   end
 
