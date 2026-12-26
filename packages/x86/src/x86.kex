@@ -13,6 +13,10 @@ type Place = Register                          # the opcode's low three bits
            | RegisterOrMemory16                # the same, but a word if it is memory
            | Memory                            # the same, but a register is undefined
            | SegmentField                      # the segment register that ModRM names
+           | ControlField                      # the control register that ModRM names
+           | DebugField
+           | TestField
+           | OnlyRegister                      # the other one it names: always a register, never memory
            | Segment(Integer)
            | Fixed(Integer)                    # this register
            | Constant(Integer)
@@ -32,7 +36,7 @@ type Operation = Add | Or | Adc | Sbb | And | Sub | Xor | Cmp | Rol | Ror | Rcl 
                | Shld | Shrd | Ret | Retf | Daa | Das | Aaa | Aas | Pusha | Popa | Nop | Cbw
                | Cwd | Wait | Pushf | Popf | Sahf | Lahf | Leave | Salc | Xlat | Icebp | Hlt
                | Cmc | Clc | Stc | Cli | Sti | Cld | Std | Iret | Into | Clts | Movs | Cmps
-               | Stos | Lods | Scas | Ins | Outs | MovSpecial | Undefined
+               | Stos | Lods | Scas | Ins | Outs | Undefined
 
 record Instruction do
   operation : Operation
@@ -42,6 +46,14 @@ end
 
 # An opcode is an instruction, or eight, by the middle bits of ModRM.
 type Meaning = Single(Instruction) | Group([Instruction])
+
+# What a byte before the opcode changes.
+type Prefix = Override(Integer)                # memory is in this segment
+            | OtherOperands                    # 16-bit operands in 32-bit code, or the reverse
+            | OtherAddresses
+            | Lock
+            | RepeatEqual                      # REP, and REPE where it compares
+            | RepeatUnequal
 
 # One way to write an instruction.
 record Encoding do
@@ -63,6 +75,10 @@ private do
   let operandOrWord -> Place = RegisterOrMemory16
   let memory -> Place = Memory
   let segmentField -> Place = SegmentField
+  let controlField -> Place = ControlField
+  let debugField -> Place = DebugField
+  let testField -> Place = TestField
+  let onlyRegister -> Place = Sized(32, OnlyRegister)
   let immediate -> Place = Immediate
   let signedByte -> Place = SignedByte
   let direct -> Place = Direct
@@ -185,7 +201,6 @@ private do
   let scas -> Instruction = of(Scas, [])
   let ins -> Instruction = of(Ins, [])
   let outs -> Instruction = of(Outs, [])
-  let movSpecial -> Instruction = of(MovSpecial, [])
   let undefined -> Instruction = of(Undefined, [])
 
   let ARITHMETIC = [Add, Or, Adc, Sbb, And, Sub, Xor, Cmp]
@@ -410,8 +425,12 @@ compiled do
     opcode(0x02)        { lar(field, word(operand)) }
     opcode(0x03)        { lsl(field, word(operand)) }
     opcode(0x06)        { clts }
-    opcodes(0x20..0x24) { movSpecial }
-    opcode(0x26)        { movSpecial }
+    opcode(0x20)        { mov(onlyRegister, controlField) }
+    opcode(0x21)        { mov(onlyRegister, debugField) }
+    opcode(0x22)        { mov(controlField, onlyRegister) }
+    opcode(0x23)        { mov(debugField, onlyRegister) }
+    opcode(0x24)        { mov(onlyRegister, testField) }
+    opcode(0x26)        { mov(testField, onlyRegister) }
     opcode(0x3F)        { service(byte(immediate)) }
     opcodes(0x80..0x8F) { jumpIf(condition, near) }
     opcodes(0x90..0x9F) { setIf(condition, byte(operand)) }
@@ -461,3 +480,35 @@ end
 
 # All the ways to write an operation, in the order of their opcodes.
 let encodings(operation: Operation) -> [Encoding] = ENCODINGS.get(operation).or([])
+
+# ---------------------------------------------------------------------------
+# Prefixes
+# ---------------------------------------------------------------------------
+compiled do
+  let PREFIXES = [
+    (0x26, Override(0)),
+    (0x2E, Override(1)),
+    (0x36, Override(2)),
+    (0x3E, Override(3)),
+    (0x64, Override(4)),
+    (0x65, Override(5)),
+    (0x66, OtherOperands),
+    (0x67, OtherAddresses),
+    (0xF0, Lock),
+    (0xF2, RepeatUnequal),
+    (0xF3, RepeatEqual)
+  ]
+  let PREFIX_OF_BYTE = Map.from(PREFIXES)
+  let BYTE_OF_PREFIX = Map.from(PREFIXES.map { |number, prefix| (prefix, number) })
+end
+
+let prefixOf(number: Integer) -> Prefix? = PREFIX_OF_BYTE.get(number)
+let prefixByte(prefix: Prefix) -> Integer = BYTE_OF_PREFIX.get(prefix).or(0)
+
+# What LOCK can go before, if it changes memory.
+let LOCKABLE = [Add, Or, Adc, Sbb, And, Sub, Xor, Inc, Dec, Not, Neg, Xchg, Bts, Btr, Btc]
+
+let lockable?(instruction: Instruction) -> Bool do
+  let changesMemory? = [RegisterOrMemory, Sized(8, RegisterOrMemory)].contains?(instruction.operands.first.or(Register))
+  changesMemory? && LOCKABLE.contains?(instruction.operation)
+end

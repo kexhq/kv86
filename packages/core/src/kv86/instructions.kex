@@ -27,6 +27,8 @@ type Argument = Location(Integer, Operand)     # so many bits, in a register or 
            | Number(Integer)
            | Distance(Integer)                 # from the next instruction
            | Selector(Integer)                 # a segment register
+           | ControlRegister(Integer)
+           | SpecialRegister(Integer)          # a debug or test register, by its cell
            | FarPointer(Integer, Integer)      # a selector and an offset
            | Missing                           # not allowed here
 
@@ -56,6 +58,28 @@ make DecodedInstruction do
     this.effect(index == SS then HoldInterrupts else Next) { |m, r| m.load(index, value(m, r)) }
   end
   foul compile(Mov, [to, Selector(index)]) = this.store(to) { |m, _| m.peek(Slot.SELECTOR + index) }
+  foul compile(Mov, [Location(_, to), ControlRegister(number)]) do
+    let index = to.index
+    this.step(EndBlockAndCheck) { |m, r| r.loadSpecialRegister(m, index, number == 0 then Slot.CR0 else Slot.CR2 + number - 2) }
+  end
+  foul compile(Mov, [Location(_, to), SpecialRegister(cell)]) do
+    let index = to.index
+    this.step(EndBlockAndCheck) { |m, r| r.loadSpecialRegister(m, index, cell) }
+  end
+  foul compile(Mov, [ControlRegister(number), Location(_, from)]) do
+    let index = from.index
+    this.effect(EndBlockAndCheck) do |m, r|
+      m.requireRing0
+      m.setControl(number, r.reg(32, index))
+    end
+  end
+  foul compile(Mov, [SpecialRegister(cell), Location(_, from)]) do
+    let index = from.index
+    this.effect(EndBlockAndCheck) do |m, r|
+      m.requireRing0
+      m.poke(cell, r.reg(32, index))
+    end
+  end
   foul compile(Mov, [to, from]) = this.store(to, this.readerOf(from))
   foul compile(Movzx, [to, from]) = this.store(to, this.readerOf(from))
   foul compile(Movsx, [Location(w, to), Location(size, from)]) do
@@ -418,20 +442,6 @@ make DecodedInstruction do
     let value = this.readerOf(from)
     this.effect(EndBlockAndCheck) { |m, r| m.loadStatusWord(value(m, r)) }
   end
-  foul compile(MovSpecial, _) do
-    let modrm = byte(@code, @at)
-    let opcode = @opcode
-    let index = Bits.and(modrm, 7)
-    let which = Bits.and(Bits.shiftRight(modrm, 3), 7)
-    let bank = any?(opcode, 4) then 2 else Bits.and(opcode, 1)
-    if bank == 0 && ![0, 2, 3].contains?(which)
-      undefined
-    else
-      let write? = any?(opcode, 2)
-      let run = OnRegisters({ |m, r| r.moveSpecialRegister(m, bank, which, index, write?) })
-      Step { continuation: EndBlockAndCheck, length: @at + 1, execution: run }
-    end
-  end
   # The BIOS asking for a service, which only its ROM can.
   foul compile(Service, [Number(number)]) do
     let past = @past
@@ -607,7 +617,7 @@ make DecodedInstruction do
 
     foul stringInstruction -> Step do
       let work = Strings.decodeStringInstruction(@code, @opcode, @past)
-      if @code.repeat == 0
+      if @code.repeat.none?
         this.onMachine(Next) { |m| m.executeOnce(work) }
       else
         this.transfer { |m, _| m.executeRepeated(work) }

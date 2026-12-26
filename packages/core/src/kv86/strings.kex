@@ -16,16 +16,17 @@ using KV86.Registers
 using KV86.Operands
 using KV86.Segments, only: [checkPort]
 using KV86.Devices
+using X86, only: [RepeatEqual]
 
 # One string instruction, decoded.
 record StringInstruction do
-  opcode : Integer                             # with the width bit cleared
-  width  : Integer
-  far?   : Bool                                # counts and indexes in 32 bits
-  user   : Integer
-  from   : Integer                             # the segment ESI goes with
-  repeat : Integer
-  length : Integer
+  opcode      : Integer                        # with the width bit cleared
+  width       : Integer
+  far?        : Bool                           # counts and indexes in 32 bits
+  user        : Integer
+  from        : Integer                        # the segment ESI goes with
+  whileEqual? : Bool                           # REP or REPE, not REPNE
+  length      : Integer
 end
 
 let decodeStringInstruction(code: Code, opcode: Integer, past: Integer) -> StringInstruction do
@@ -35,7 +36,7 @@ let decodeStringInstruction(code: Code, opcode: Integer, past: Integer) -> Strin
     far?: code.far?,
     user: code.user,
     from: code.segment < 0 then 3 else code.segment,
-    repeat: code.repeat,
+    whileEqual?: code.repeat == Just(RepeatEqual),
     length: past
   }
 end
@@ -57,7 +58,7 @@ make Machine do
       elif left > 0
         let done = this.executeRun(instruction, span, count)
         this.setReg(span, CX, count - done)
-        let wanted = instruction.repeat == 0xF3 then Flag.ZERO else 0
+        let wanted = instruction.whileEqual? then Flag.ZERO else 0
         if compares?(instruction) && Bits.and(this.peek(Slot.FLAGS), Flag.ZERO) != wanted
           this.poke(Slot.EIP, this.peek(Slot.EIP) + instruction.length)
         else
@@ -166,7 +167,7 @@ make Machine do
       let width = instruction.width
       let a = this.rd(instruction.user, width, from)
       let b = this.rd(instruction.user, width, dest)
-      if left == 1 || (a == b) != (instruction.repeat == 0xF3)
+      if left == 1 || (a == b) != instruction.whileEqual?
         this.compareElements(width, a, b)
         done
       else
@@ -176,7 +177,7 @@ make Machine do
 
     foul scan(instruction: StringInstruction, dest: Integer, a: Integer, left: Integer, done: Integer) -> Integer do
       let b = this.rd(instruction.user, instruction.width, dest)
-      if left == 1 || (a == b) != (instruction.repeat == 0xF3)
+      if left == 1 || (a == b) != instruction.whileEqual?
         this.compareElements(instruction.width, a, b)
         done
       else

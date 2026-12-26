@@ -169,21 +169,10 @@ make Registers do
   foul loadSegmentLimit(m: Machine, w: Integer, index: Integer, selector: Integer) -> This
     = this.loadFromDescriptor(w, index, m.visibleDescriptor(selector, WITH_LIMIT), &.limit)
 
-  # To and from control, debug and test registers.
-  foul moveSpecialRegister(m: Machine, bank: Integer, which: Integer, index: Integer, write?: Bool) -> This do
+  # From a control, debug or test register.
+  foul loadSpecialRegister(m: Machine, index: Integer, cell: Integer) -> This do
     m.requireRing0
-    let cell = match bank do
-      0 => which == 0 then Slot.CR0 else Slot.CR2 + which - 2
-      1 => Slot.DEBUG + which
-      _ => Slot.TEST + which
-    end
-    if !write?
-      this.withReg(32, index, m.peek(cell))
-    else
-      let value = this.reg(32, index)
-      bank == 0 then m.setControl(which, value) else m.poke(cell, value)
-      this
-    end
+    this.withReg(32, index, m.peek(cell))
   end
 
   private do

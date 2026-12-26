@@ -10,6 +10,8 @@ let CASES = [
   ("mov(DS, AX)", mov(DS, AX), "8ed8", "8ed8"),
   ("mov(CR0, EAX)", mov(CR0, EAX), "0f22c0", "0f22c0"),
   ("mov(EDX, CR3)", mov(EDX, CR3), "0f20da", "0f20da"),
+  ("mov(DR7, EBX)", mov(DR7, EBX), "0f23fb", "0f23fb"),
+  ("mov(ESI, DR6)", mov(ESI, DR6), "0f21f6", "0f21f6"),
   ("mov(AX, at(BP))", mov(AX, at(BP)), "8b4600", "67668b4600"),
   ("mov(AX, at(BX, 200))", mov(AX, at(BX, 200)), "8b87c800", "67668b87c800"),
   ("mov(at(SI, -4), CL)", mov(at(SI, -4), CL), "884cfc", "67884cfc"),
@@ -147,6 +149,10 @@ let example(RegisterOrMemory16, w, _)      = General(w, 3)
 let example(X86.Memory, _, _)              = Stored(at(BX))
 let example(SegmentField, _, _)            = SegmentRegister(3)
 let example(X86.Segment(index), _, _)      = SegmentRegister(index)
+let example(ControlField, _, _)            = ControlRegister(3)
+let example(DebugField, _, _)              = DebugRegister(7)
+let example(TestField, _, _)               = TestRegister(6)
+let example(OnlyRegister, w, _)            = General(w, 3)
 let example(Fixed(index), w, _)            = General(w, index)
 let example(Constant(value), _, _)         = Value(value)
 let example(Immediate, w, _)               = Value(w == 8 then 100 else 1000)
