@@ -1,0 +1,162 @@
+# The other end of the cable from the network card: it answers for the machine's
+# neighbours, and takes its datagrams to the world through sockets of the host.
+#
+# Each conversation, between a port of the machine and an address in the world,
+# has a socket and a process of its own.
+module KV86.Router
+
+using KV86.Cells
+using KV86.Neighbours
+using KV86.NetworkCard, only: [takeFrame, sendFrame]
+using KV86.Packet
+using Net, only: [NetError, Port]
+using Net.Socket
+
+# Who talks: a port of the machine, and the address and port it writes to.
+record Parties do
+  port    : Integer
+  address : Integer
+  toPort  : Integer
+end
+
+record Router do
+  machine       : Machine
+  conversations : Map<Parties, Server<Conversation>> = {}
+end
+
+record Conversation do
+  router  : Server<Router>
+  parties : Parties
+  host    : Integer                            # where the datagrams really go
+  socket  : UDP.Socket? = None
+  heard   : Integer = 0                        # when there was last anything
+end
+
+private do
+  let LOOK_TIME = 2                            # milliseconds between looks at the cable
+  let MOST      = 128                          # conversations at a time
+
+  # A socket sends nothing while somebody waits for what it receives, so a
+  # conversation waits only a moment at a time.
+  let WAIT_TIME = 10.millisecond
+  let SILENCE   = 60.second                    # and then it is over
+  let LARGEST   = 1472                         # bytes that fit in one packet
+
+  # The server of names that the host asks.
+  foul hostNameServer -> Integer? do
+    FS.File.read("/etc/resolv.conf").or("").lines
+      .map { |line| line.split(" ").reject(&.empty?) }
+      .filter { |words| words.first == Just("nameserver") }
+      .into { |words| words.at(1).into(~addressOf).map { |address| [address] }.or([]) }
+      .first
+  end
+
+  foul openSocket -> UDP.Socket or! NetError do
+    let options = UDP.BindOptions { receiveTimeout: WAIT_TIME }
+    UDP.bind(UDP.Endpoint.any(Port.from(0).try), options)
+  end
+
+  foul sendOn(socket: UDP.Socket, host: Integer, port: Integer, data: Binary) -> Integer or! NetError
+    = socket.sendTo(UDP.Endpoint.host(dotted(host), Port.from(port).try), data)
+end
+
+serving Router do
+  foul starting do
+    self.look
+  end
+
+  # Something came from the world.
+  foul async slot arrived(parties: Parties, data: Binary) do
+    @machine.sendFrame(deliver(parties.address, Datagram { fromPort: parties.toPort, toPort: parties.port, data: data }))
+  end
+
+  async slot ended(parties: Parties) do
+    new.conversations = @conversations.delete(parties)
+  end
+
+  private do
+    foul async slot look do
+      if let Just(frame) = @machine.takeFrame
+        match answerTo(frame) do
+          Reply(answer)          => do
+            @machine.sendFrame(answer)
+            ()
+          end
+          Pass(packet, datagram) => self.pass(packet, datagram)
+          Ignore                 => ()
+        end
+        self.look
+      else
+        self.after(LOOK_TIME).look
+      end
+    end
+
+    foul async slot pass(packet: Packet, datagram: Datagram) do
+      let parties = Parties { port: datagram.fromPort, address: packet.to, toPort: datagram.toPort }
+      match @conversations.get(parties) do
+        Just(conversation) => conversation.send(datagram.data)
+        None               => do
+          let host = packet.to == NAMES then hostNameServer else Just(packet.to)
+          match host do
+            Just(address) when @conversations.count < MOST => do
+              let conversation = Process.spawn(Conversation { router: self, parties: parties, host: address })
+              conversation.send(datagram.data)
+              new.conversations = @conversations.put(parties, conversation)
+            end
+            Just(_) => ()
+            None    => do
+              if let Reply(answer) = unreachable(packet)
+                @machine.sendFrame(answer)
+              end
+              ()
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+serving Conversation do
+  foul starting do
+    new.heard = Time.monotonicNanos
+    match openSocket do
+      Ok(socket) => new.socket = Just(socket)
+      Error(_)   => ()
+    end
+    self.listen
+  end
+
+  foul async slot send(data: Binary) do
+    if let Just(socket) = @socket
+      sendOn(socket, @host, @parties.toPort, data)
+      new.heard = Time.monotonicNanos
+    end
+  end
+
+  private do
+    foul async slot listen -> Async do
+      let now = Time.monotonicNanos
+      let datagram = match @socket do
+        Just(socket) => socket.receiveFrom(65535)
+        None         => return this.finish
+      end
+      match datagram do
+        # Only from the one it writes to.
+        Ok(found) when found.source.host == dotted(@host) && found.source.port.value == @parties.toPort => do
+          @router.arrived(@parties, found.data) if found.data.length <= LARGEST
+          new.heard = now
+        end
+        _ => ()
+      end
+      return this.finish if now - @heard > SILENCE.wholeNanoseconds
+      self.listen
+      Doing
+    end
+  end
+
+  foul finish -> Async do
+    @router.ended(@parties)
+    Done
+  end
+end

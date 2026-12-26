@@ -105,10 +105,10 @@ private do
 end
 
 make Machine do
-  # Puts a card with this address, of six bytes, in the machine.
-  foul installCard(address: [Integer]) -> Void do
-    this.poke(Slot.CARD + PRESENT, 1)
-    address.eachIndexed { |byte, i| this.poke(Slot.CARD + ADDRESS + i, byte) }
+  # Puts a card with this address, of 48 bits, in the machine.
+  foul installCard(address: Integer) -> Void do
+    this.setCard(PRESENT, 1)
+    (0..5).each { |i| this.setCard(ADDRESS + i, Bits.and(Bits.shiftRight(address, 40 - i * 8), 0xFF)) }
     this.resetCard
   end
 

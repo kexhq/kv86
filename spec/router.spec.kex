@@ -1,0 +1,45 @@
+# The router, with a real socket on this computer for the world.
+using KV86.Cells
+using KV86.Machine, only: [create]
+using KV86.Neighbours
+using KV86.NetworkCard, only: [installCard]
+using KV86.Packet
+using KV86.Router
+using KV86.Slot, as: Slot
+using Net, only: [Port]
+using Net.Socket
+
+let LOOPBACK = 0x7F000001
+
+# The length of the frame that waits for the machine, or 0 if none has come
+# after a second.
+foul waitingFrame(m: Machine, tries: Integer) -> Integer do
+  let length = m.peek(Slot.ARRIVING)
+  return length if length != 0 || tries == 0
+  Task.sleep(10)
+  waitingFrame(m, tries - 1)
+end
+
+describe("a conversation") do
+  it("takes a datagram to the world, and the answer to the machine") do
+    let m = create(2)
+    m.installCard(MACHINE_CARD)
+    let router = Process.spawn(Router { machine: m })
+    let echo = UDP.bind(UDP.Endpoint.loopback(Port.from(0).try)).try
+    let port = echo.localAddress.try.port.value
+    # The machine thinks it writes to 8.8.8.8.
+    let parties = Parties { port: 1025, address: 0x08080808, toPort: port }
+    let conversation = Process.spawn(Conversation { router: router, parties: parties, host: LOOPBACK })
+    conversation.send("x".repeat(100).to(Binary).try)
+    let found = echo.receiveFrom(1000).try
+    Assert.equal(found.data.length, 100)
+    # One from somebody else does not go to the machine.
+    let stranger = UDP.bind(UDP.Endpoint.loopback(Port.from(0).try)).try
+    stranger.sendTo(found.source, "y".to(Binary).try)
+    echo.sendTo(found.source, found.data)
+    # 14 bytes for the cable, 20 for IP and 8 for UDP.
+    Assert.equal(waitingFrame(m, 100), 142)
+    echo.close
+    stranger.close
+  end
+end

@@ -27,7 +27,7 @@ end
 # As a driver starts it: pages 40h to 45h to send from, 46h to 80h for the ring.
 foul started -> Machine do
   let m = create(2)
-  m.installCard(ADDRESS)
+  m.installCard(0x0200004B5686)
   [(0, 0x21), (14, 0x49), (12, 0x04), (13, 0), (1, 0x46), (2, 0x80), (3, 0x46), (7, 0xFF), (15, 0x03)].each do |port, value|
     m.write(port, value)
   end
