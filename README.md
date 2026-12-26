@@ -58,6 +58,8 @@ Then `fdisk`, start again, and `format c: /s`.
 
 ### On the internet
 
+![The first website in Internet Explorer 3, on Windows 95](screenshots/web.png)
+
 `--network` puts an NE2000 card in the machine, with a router behind it. DHCP
 gives the machine the address 10.0.2.15; the router is 10.0.2.2, and 10.0.2.3
 looks up names. Programs reach the internet by TCP and UDP. Only the router
