@@ -60,8 +60,8 @@ Then `fdisk`, start again, and `format c: /s`.
 
 `--network` puts an NE2000 card in the machine, with a router behind it. DHCP
 gives the machine the address 10.0.2.15; the router is 10.0.2.2, and 10.0.2.3
-looks up names. Programs that use UDP reach the internet. TCP is still to come,
-so there are no web pages yet, and only the router answers a ping.
+looks up names. Programs reach the internet by TCP and UDP. Only the router
+answers a ping. Old browsers show the sites that still answer without encryption.
 
 DOS needs a packet driver, such as Crynwr's: `ne2000 0x60 3 0x300`. In Windows
 95, add the adapter "NE2000 Compatible" of Novell/Anthem in the network panel,
@@ -198,7 +198,7 @@ Tried, and working:
 - OpenGEM: a desktop in 640 by 480 and 800 by 600 with 16 colours, used with
   the mouse.
 - The network: Crynwr's driver and mTCP in MS-DOS, and Windows 95 with its own
-  driver get an address and look up names.
+  driver get an address, look up names and download files.
 - Prince of Persia 1.4: its setup, the title and the start of level 1.
 - The DOS demo of Grand Theft Auto, 8 bit version: its setup, the title and the
   start of the first chapter. It asks for a 486, and runs at about 5 frames per

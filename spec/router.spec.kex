@@ -11,14 +11,35 @@ using Net.Socket
 
 let LOOPBACK = 0x7F000001
 
-# The length of the frame that waits for the machine, or 0 if none has come
-# after a second.
-foul waitingFrame(m: Machine, tries: Integer) -> Integer do
-  let length = m.peek(Slot.ARRIVING)
-  return length if length != 0 || tries == 0
-  Task.sleep(10)
-  waitingFrame(m, tries - 1)
+let FRAME_SIZE = 384                           # numbers, of which the first is the length
+
+# The frame of this number, from 0, that the machine was sent. Empty if it has not
+# come after a second. Nothing takes them here, so they stay.
+foul waitingFrame(m: Machine, number: Integer, tries: Integer = 100) -> Binary do
+  let at = Slot.ARRIVING + number * FRAME_SIZE
+  let length = m.peek(at)
+  if length != 0 || tries == 0
+    # The length is written before the rest.
+    Task.sleep(10)
+    Binary.fromBytes((0..length).drop(1).map { |i| byteOf(m.peek(at + 1 + (i - 1) / 4), (i - 1) % 4) })
+  else
+    Task.sleep(10)
+    waitingFrame(m, number, tries - 1)
+  end
 end
+
+let byteOf(number: Integer, index: Integer) -> Byte
+  = Bits.and(Bits.shiftRight(number, index * 8), 0xFF).to(Byte).or(0)
+
+foul waitingSegment(m: Machine, number: Integer) -> Segment do
+  frameOf(waitingFrame(m, number))
+    .into { |frame| packetOf(frame.data) }
+    .into { |packet| segmentOf(packet.data) }
+    .or(Segment { fromPort: 0, toPort: 0, number: 0 })
+end
+
+let first(toPort: Integer) -> Segment
+  = Segment { fromPort: 1025, toPort: toPort, number: 100, start?: true, window: 8192, largest: Just(1460) }
 
 describe("a conversation") do
   it("takes a datagram to the world, and the answer to the machine") do
@@ -38,8 +59,54 @@ describe("a conversation") do
     stranger.sendTo(found.source, "y".to(Binary).try)
     echo.sendTo(found.source, found.data)
     # 14 bytes for the cable, 20 for IP and 8 for UDP.
-    Assert.equal(waitingFrame(m, 100), 142)
+    Assert.equal(waitingFrame(m, 0).length, 142)
     echo.close
     stranger.close
+  end
+end
+
+describe("a connection") do
+  it("takes a stream to the world, and the answer and its end to the machine") do
+    let m = create(2)
+    m.installCard(MACHINE_CARD)
+    let router = Process.spawn(Router { machine: m })
+    let listener = TCP.bind(TCP.Endpoint.loopback(Port.from(0).try)).try
+    let port = listener.localAddress.try.port.value
+    let parties = Parties { port: 1025, address: 0x08080808, toPort: port }
+    let connection = Process.spawn(Connection { router: router, parties: parties, host: LOOPBACK })
+    connection.open(first(port))
+    let world = listener.accept.try
+
+    let greeting = waitingSegment(m, 0)
+    Assert.equal((greeting.start?, greeting.heard, greeting.fromPort), (true, Just(101), port))
+    let number = (greeting.number + 1) % 0x100000000
+    connection.hear(Segment {
+      ...first(port), start?: false, largest: None, number: 101, heard: Just(number), data: "hello".to(Binary).try
+    })
+    Assert.equal(world.receiveExactly(5), Ok("hello".to(Binary).try))
+    Assert.equal(waitingSegment(m, 1).heard, Just(106))
+
+    world.sendAll("world".to(Binary).try)
+    Assert.equal(waitingSegment(m, 2).data, "world".to(Binary).try)
+    world.close
+    assert(waitingSegment(m, 3).end?)
+    # Nothing confirmed those, so they come again.
+    Assert.equal(waitingSegment(m, 4), waitingSegment(m, 2))
+    listener.close
+  end
+
+  it("tells the machine that nobody is there") do
+    let m = create(2)
+    m.installCard(MACHINE_CARD)
+    let router = Process.spawn(Router { machine: m })
+    # A port that was free a moment ago.
+    let listener = TCP.bind(TCP.Endpoint.loopback(Port.from(0).try)).try
+    let port = listener.localAddress.try.port.value
+    listener.close
+    let parties = Parties { port: 1025, address: 0x08080808, toPort: port }
+    let connection = Process.spawn(Connection { router: router, parties: parties, host: LOOPBACK })
+    connection.open(first(port))
+    let answer = waitingSegment(m, 0)
+    Assert.equal((answer.reset?, answer.heard), (true, Just(101)))
   end
 end

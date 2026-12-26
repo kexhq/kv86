@@ -16,7 +16,8 @@ let MACHINE = 0x0A00020F
 
 # What to do about a frame.
 type Answer = Reply(Binary)                    # with another frame
-            | Pass(Packet, Datagram)           # to the world
+            | PassDatagram(Packet, Datagram)   # to the world
+            | PassSegment(Packet, Segment)
             | Ignore
 
 private do
@@ -78,6 +79,7 @@ private do
     match packet.protocol do
       PROTOCOL_ICMP => controlOf(packet.data).map { |control| answerControl(packet, control) }.or(Ignore)
       PROTOCOL_UDP  => datagramOf(packet.data).map { |datagram| answerDatagram(packet, datagram) }.or(Ignore)
+      PROTOCOL_TCP  => segmentOf(packet.data).map { |segment| answerSegment(packet, segment) }.or(Ignore)
       _             => unreachable(packet)
     end
   end
@@ -99,9 +101,17 @@ private do
     elif packet.to == EVERYONE || packet.to == NETWORK + 255 || multicast?(packet.to)
       Ignore
     elif packet.to == NAMES && datagram.toPort == 53 || reachable?(packet.to)
-      Pass(packet, datagram)
+      PassDatagram(packet, datagram)
     else
       unreachable(packet)
+    end
+  end
+
+  let answerSegment(packet: Packet, segment: Segment) -> Answer do
+    if packet.to == NAMES && segment.toPort == 53 || reachable?(packet.to)
+      PassSegment(packet, segment)
+    else
+      refuse(packet.to, segment)
     end
   end
 
@@ -131,6 +141,11 @@ private do
     Reply(Frame { to: EVERY_CARD, from: ROUTER_CARD, kind: IP, data: packet.bytes }.bytes)
   end
 
+  let frameFrom(from: Integer, protocol: Integer, data: Binary) -> Binary do
+    let packet = Packet { protocol: protocol, from: from, to: MACHINE, data: data }
+    Frame { to: MACHINE_CARD, from: ROUTER_CARD, kind: IP, data: packet.bytes }.bytes
+  end
+
   let multicast?(address: Integer) -> Bool = address >= 0xE0000000
 end
 
@@ -150,11 +165,20 @@ let unreachable(packet: Packet) -> Answer do
   toMachine(IP, Packet { protocol: PROTOCOL_ICMP, from: ROUTER, to: packet.from, data: message.bytes }.bytes)
 end
 
-# A datagram for the machine, in a frame.
-let deliver(from: Integer, datagram: Datagram) -> Binary do
-  let packet = Packet { protocol: PROTOCOL_UDP, from: from, to: MACHINE, data: datagram.bytes(from, MACHINE) }
-  Frame { to: MACHINE_CARD, from: ROUTER_CARD, kind: IP, data: packet.bytes }.bytes
+# Tells the machine that there is no such stream, unless that is what it says.
+let refuse(from: Integer, segment: Segment) -> Answer do
+  return Ignore if segment.reset?
+  let heard = segment.heard.set? then None else Just((segment.number + segment.length) % 0x100000000)
+  Reply(deliver(from, Segment {
+    fromPort: segment.toPort, toPort: segment.fromPort, number: segment.heard.or(0), heard: heard, reset?: true
+  }))
 end
+
+# A datagram for the machine, in a frame.
+let deliver(from: Integer, datagram: Datagram) -> Binary = frameFrom(from, PROTOCOL_UDP, datagram.bytes(from, MACHINE))
+
+# The same for a segment.
+let deliver(from: Integer, segment: Segment) -> Binary = frameFrom(from, PROTOCOL_TCP, segment.bytes(from, MACHINE))
 
 # Whether the machine may talk to an address: not to the host itself, nor to the
 # computers on its local network.

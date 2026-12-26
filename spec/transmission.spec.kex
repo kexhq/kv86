@@ -1,0 +1,114 @@
+# The router's side of a stream, with the machine's segments made up here.
+using KV86.Packet
+using KV86.Transmission
+
+let START = 0xFFFFFFFE                         # so that the numbers go round
+
+let text(content: String) -> Binary = content.to(Binary).or(Binary.empty)
+
+# Of the machine, whose stream starts at 100.
+let segment(number: Integer, heard: Integer, content: String) -> Segment
+  = Segment { fromPort: 1025, toPort: 80, number: number, heard: Just(heard), window: 8192, data: text(content) }
+
+let first -> Segment
+  = Segment { fromPort: 1025, toPort: 80, number: 100, start?: true, window: 8192, largest: Just(1000) }
+
+# After the three segments that start it. The router's next byte is number 0xFFFFFFFF.
+let opened -> Transmission = accept(first, START).state.hear(segment(101, 0xFFFFFFFF, "")).state
+
+describe("a transmission") do
+  it("starts with an answer that is sent again until it is heard") do
+    let step = accept(first, START)
+    let greeting = step.segments.first.or(first)
+    Assert.equal((greeting.start?, greeting.number, greeting.heard), (true, START, Just(101)))
+    Assert.equal((greeting.fromPort, greeting.toPort), (80, 1025))
+    Assert.equal(step.state.resend.segments, step.segments)
+    Assert.equal(step.state.hear(first).segments, step.segments)
+    assert(step.state.pending?)
+    assert(!opened.pending?)
+  end
+
+  it("takes the machine's bytes in order, and each once") do
+    let one = opened.hear(segment(101, 0xFFFFFFFF, "abc"))
+    Assert.equal(one.data, text("abc"))
+    Assert.equal(one.segments.map(&.heard), [Just(104)])
+    # The same again with more, as after a lost answer.
+    let two = one.state.hear(segment(101, 0xFFFFFFFF, "abcde"))
+    Assert.equal(two.data, text("de"))
+    # A gap: it says again what it waits for.
+    let gap = two.state.hear(segment(110, 0xFFFFFFFF, "z"))
+    Assert.equal((gap.data.length, gap.segments.map(&.heard)), (0, [Just(106)]))
+  end
+
+  it("says nothing to a segment that only confirms") do
+    Assert.equal(opened.hear(segment(101, 0xFFFFFFFF, "")).segments.count, 0)
+  end
+
+  it("sends the world's bytes in parts, a few at a time") do
+    let step = opened.tell(text("x".repeat(6500)))
+    Assert.equal(step.segments.map(&.data.length), [1000, 1000, 1000, 1000])
+    Assert.equal(step.segments.map(&.number), [0xFFFFFFFF, 999, 1999, 2999])
+    # The machine has two of them, and gets two more.
+    let more = step.state.hear(segment(101, 1999, ""))
+    Assert.equal(more.segments.map(&.number), [3999, 4999])
+    # One was lost: everything from there again.
+    Assert.equal(more.state.resend.segments.map(&.number), [1999, 2999, 3999, 4999])
+    let last = more.state.hear(segment(101, 5999, ""))
+    Assert.equal(last.segments.map(&.data.length), [500])
+    assert(!last.state.hear(segment(101, 6499, "")).state.pending?)
+  end
+
+  it("goes on after it sent again what was not lost") do
+    let step = opened.tell(text("x".repeat(3000))).state.resend.state
+    assert(!step.hear(segment(101, 2999, "")).state.pending?)
+  end
+
+  it("waits while the machine has no room, but asks") do
+    let shut = Segment { ...segment(101, 0xFFFFFFFF, ""), window: 0 }
+    let step = opened.hear(shut).state.tell(text("hello"))
+    Assert.equal(step.segments.count, 0)
+    assert(step.state.pending?)
+    Assert.equal(step.state.resend.segments.map(&.data.length), [1])
+    Assert.equal(step.state.hear(segment(101, 0xFFFFFFFF, "")).segments.map(&.data.length), [5])
+  end
+
+  it("is over when both sides are done") do
+    let step = opened.tell(text("bye")).state.finish
+    let last = step.segments.first.or(first)
+    Assert.equal((last.end?, last.number, step.state.over?), (true, 2, false))
+    let heard = step.state.hear(segment(101, 3, "")).state
+    assert(!heard.pending? && !heard.over?)
+    let done = heard.hear(Segment { ...segment(101, 3, ""), end?: true })
+    Assert.equal((done.state.over?, done.segments.map(&.heard)), (true, [Just(102)]))
+  end
+
+  it("lets the world go on after the machine is done") do
+    let step = opened.hear(Segment { ...segment(101, 0xFFFFFFFF, "get"), end?: true })
+    Assert.equal((step.data, step.state.machineDone?, step.state.over?), (text("get"), true, false))
+    let answer = step.state.tell(text("page"))
+    Assert.equal(answer.segments.map(&.heard), [Just(105)])
+    let last = answer.state.finish.state.hear(segment(105, 4, ""))
+    assert(last.state.over?)
+  end
+
+  it("ends at once when a side breaks it off") do
+    assert(opened.hear(Segment { ...segment(101, 0, ""), reset?: true }).state.over?)
+    let step = opened.breakOff
+    Assert.equal((step.state.over?, step.segments.map(&.reset?)), (true, [true]))
+  end
+end
+
+describe("a segment") do
+  it("is read as it was written") do
+    let whole = Segment { ...first, heard: Just(7), end?: true, reset?: true, data: text("odd") }
+    Assert.equal(segmentOf(whole.bytes(1, 2)), Just(whole))
+  end
+
+  it("is read as others write it") do
+    # A first segment of Linux: the largest is 1460, and four options follow.
+    let hex = "c0e2005000000064000000 00a002faf0000000000204 05b40402080a00000001 0000000001030307".replace(" ", "")
+    let found = Binary.fromHex(hex).into(~segmentOf)
+    Assert.equal(found.map(&.largest), Just(Just(1460)))
+    Assert.equal(found.map { |each| (each.start?, each.number, each.data.length) }, Just((true, 100, 0)))
+  end
+end

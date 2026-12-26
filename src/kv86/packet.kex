@@ -38,6 +38,21 @@ record Datagram do
   data     : Binary
 end
 
+# A part of a stream of bytes from a program to another, by TCP. Both sides number
+# the bytes of theirs; the start and the end of a stream count as a byte each.
+record Segment do
+  fromPort : Integer
+  toPort   : Integer
+  number   : Integer                           # of its first byte
+  heard    : Integer? = None                   # the byte of the other side that it waits for
+  start?   : Bool = false
+  end?     : Bool = false
+  reset?   : Bool = false                      # there is no such stream, or no longer
+  window   : Integer = 0                       # how many bytes the other side may send
+  largest  : Integer? = None                   # the most data it wants in a segment, at the start
+  data     : Binary = Binary.empty
+end
+
 # A message about the network itself, such as a ping.
 record Control do
   kind : Integer
@@ -73,6 +88,7 @@ private do
   let REQUEST  = [2, 2, 1, 1, 2, 6, 4, 6, 4]
   let PACKET   = [1, 1, 2, 2, 2, 1, 1, 2, 4, 4]
   let DATAGRAM = [2, 2, 2, 2]
+  let SEGMENT  = [2, 2, 4, 4, 1, 1, 2, 2, 2]
   let CONTROL  = [1, 1, 2, 4]
   let LEASE    = [1, 1, 1, 1, 4, 2, 2, 4, 4, 4, 4, 6, 10, 64, 128, 4]
 
@@ -80,6 +96,17 @@ private do
   let COOKIE = 0x63825363
 
   let MESSAGE_TYPE = 53
+
+  # The flags of TCP.
+  let FINISH      = 0x01
+  let SYNCHRONIZE = 0x02
+  let RESET       = 0x04
+  let PUSH        = 0x08                       # give it to the program at once
+  let ACKNOWLEDGE = 0x10
+
+  # Its option for the largest segment.
+  let LARGEST = 2
+
   let PADDING      = 0
   let END          = 255
 
@@ -110,6 +137,26 @@ private do
 
   folded : Integer -> Integer
   let folded(sum) = sum > 0xFFFF then folded(Bits.and(sum, 0xFFFF) + Bits.shiftRight(sum, 16)) else sum
+
+  # The check sum of UDP and TCP is also over the addresses.
+  let sumWith(from: Integer, to: Integer, protocol: Integer, data: Binary) -> Integer
+    = checksum(written([4, 4, 2, 2], [from, to, protocol, data.length]) + data)
+
+  # The option of TCP for the largest segment. The other ones are a number, their
+  # whole length, and data; 1 is a filler and 0 the end.
+  let largestIn(options: Binary) -> Integer? do
+    let tag = options.at(0).or(0) + 0
+    let size = options.at(1).or(0) + 0
+    if tag == LARGEST && size == 4 && options.length >= 4
+      Just(numberOf(options.slice(2, 2)))
+    elif tag == 1
+      largestIn(options.drop(1))
+    elif tag == 0 || size < 2
+      None
+    else
+      largestIn(options.drop(size))
+    end
+  end
 
   let join(a: Binary, b: Binary) -> Binary = a + b
 
@@ -182,6 +229,22 @@ let datagramOf(data: Binary) -> Datagram? do
   end
 end
 
+let segmentOf(data: Binary) -> Segment? do
+  match read(SEGMENT, data) do
+    Just(([from, to, number, heard, size, flags, window, _, _], rest)) => do
+      let options = Bits.shiftRight(size, 4) * 4 - 20
+      return None if options < 0 || options > rest.length
+      let flag? = { |mask| Bits.and(flags, mask) != 0 }
+      Just(Segment {
+        fromPort: from, toPort: to, number: number, heard: flag?(ACKNOWLEDGE) then Just(heard) else None,
+        start?: flag?(SYNCHRONIZE), end?: flag?(FINISH), reset?: flag?(RESET),
+        window: window, largest: largestIn(rest.take(options)), data: rest.drop(options)
+      })
+    end
+    _ => None
+  end
+end
+
 let controlOf(data: Binary) -> Control? do
   return None if checksum(data) != 0
   match read(CONTROL, data) do
@@ -220,14 +283,31 @@ make Packet do
 end
 
 make Datagram do
-  # The check sum is also over the addresses. A result of 0 is written as all
-  # ones, as 0 says that there is none.
+  # A check sum of 0 is written as all ones, as 0 says that there is none.
   let bytes(from: Integer, to: Integer) -> Binary do
     let length = 8 + @data.length
-    let addresses = written([4, 4, 2, 2], [from, to, PROTOCOL_UDP, length])
     let header = { |sum| written(DATAGRAM, [@fromPort, @toPort, length, sum]) }
-    let sum = checksum(addresses + header(0) + @data)
+    let sum = sumWith(from, to, PROTOCOL_UDP, header(0) + @data)
     header(sum == 0 then 0xFFFF else sum) + @data
+  end
+end
+
+make Segment do
+  # How many numbers it takes.
+  let length -> Integer = @data.length + (@start? then 1 else 0) + (@end? then 1 else 0)
+
+  let bytes(from: Integer, to: Integer) -> Binary do
+    let options = @largest.map { |size| written([1, 1, 2], [LARGEST, 4, size]) }.or(Binary.empty)
+    let flags = [
+      (@start?, SYNCHRONIZE), (@end?, FINISH), (@reset?, RESET), (@heard.set?, ACKNOWLEDGE), (!@data.empty?, PUSH)
+    ]
+      .map { |set?, flag| set? then flag else 0 }
+      .sum
+    let size = (20 + options.length) / 4 * 16
+    let whole = { |sum|
+      written(SEGMENT, [@fromPort, @toPort, @number, @heard.or(0), size, flags, @window, sum, 0]) + options + @data
+    }
+    whole(sumWith(from, to, PROTOCOL_TCP, whole(0)))
   end
 end
 

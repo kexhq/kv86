@@ -79,7 +79,7 @@ describe("the neighbours") do
   it("pass on what is for the world, and for the server of names") do
     [(0x08080808, 123), (NAMES, 53)].each do |to, port|
       match answerTo(datagram(to, port, "x")) do
-        Pass(packet, data) => Assert.equal((packet.to, data.toPort, data.data.length), (to, port, 1))
+        PassDatagram(packet, data) => Assert.equal((packet.to, data.toPort, data.data.length), (to, port, 1))
         _                  => assert(false, dotted(to))
       end
     end
@@ -90,6 +90,17 @@ describe("the neighbours") do
       let answer = packetIn(answerTo(datagram(to, 80, "x")))
       Assert.equal(answer.into { |packet| controlOf(packet.data) }.map(&.kind), Just(3))
     end
+  end
+
+  it("pass on streams, and break off those to closed addresses") do
+    let first = Segment { fromPort: 1025, toPort: 80, number: 100, start?: true, window: 8192 }
+    match answerTo(sent(PROTOCOL_TCP, 0x08080808, first.bytes(MACHINE, 0x08080808))) do
+      PassSegment(packet, segment) => Assert.equal((packet.to, segment), (0x08080808, first))
+      _                            => assert(false)
+    end
+    let answer = packetIn(answerTo(sent(PROTOCOL_TCP, 0xC0A80001, first.bytes(MACHINE, 0xC0A80001))))
+    let segment = answer.into { |packet| segmentOf(packet.data) }
+    Assert.equal(segment.map { |each| (each.reset?, each.heard, each.toPort) }, Just((true, Just(101), 1025)))
   end
 end
 
