@@ -4,7 +4,8 @@
 #
 # In protected mode most of these change a good deal before they can fault,
 # so they run between +saveState+ and +commitState+: a fault in between puts
-# the whole processor back as the instruction found it.
+# the whole processor back as the instruction found it. In real and virtual 8086
+# mode, far jumps, calls and returns change nothing before their last fault.
 module KV86.Segments
 
 using KV86.Cells
@@ -229,10 +230,10 @@ make Machine do
   # ---------------------------------------------------------------------------
 
   foul jumpFar(width: Integer, selector: Integer, offset: Integer, following: Integer) -> Void do
-    this.saveState
     if !this.protected? || this.virtual?
       this.storeRegisters(this.registers.jumpReal(this, selector, offset))
     else
+      this.saveState
       fault(Fault.PROTECTION, 0) if Bits.and(selector, 0xFFFC) == 0
       let found = this.descriptor(selector, Fault.PROTECTION)
       if any?(found.access, Access.SEGMENT)
@@ -241,15 +242,15 @@ make Machine do
       else
         this.jumpThroughSystemSegment(selector, found, following, false)
       end
+      this.commitState
     end
-    this.commitState
   end
 
   foul callFar(width: Integer, selector: Integer, offset: Integer, following: Integer) -> Void do
-    this.saveState
     if !this.protected? || this.virtual?
       this.storeRegisters(this.registers.callReal(this, width, selector, offset, following))
     else
+      this.saveState
       fault(Fault.PROTECTION, 0) if Bits.and(selector, 0xFFFC) == 0
       let found = this.descriptor(selector, Fault.PROTECTION)
       if any?(found.access, Access.SEGMENT)
@@ -260,22 +261,22 @@ make Machine do
       else
         this.jumpThroughSystemSegment(selector, found, following, true)
       end
+      this.commitState
     end
-    this.commitState
   end
 
   # RETF, dropping +extra+ bytes of parameters.
   foul returnFar(width: Integer, extra: Integer) -> Void do
-    this.saveState
     if !this.protected? || this.virtual?
       this.storeRegisters(this.registers.returnReal(this, width, extra))
     else
+      this.saveState
       let size = width / 8
       let offset = this.readStack(width, 0)
       let selector = Bits.and(this.readStack(width, size), 0xFFFF)
       this.returnToSegment(width, selector, offset, 2 * size, extra)
+      this.commitState
     end
-    this.commitState
   end
 
   # ---------------------------------------------------------------------------
