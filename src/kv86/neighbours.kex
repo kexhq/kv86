@@ -1,0 +1,186 @@
+# The two computers that the machine sees on its network: a router, which gives
+# out the addresses and leads to the world, and a server of names. Neither is
+# there. This works out what they answer; KV86.Router does what needs the world.
+module KV86.Neighbours
+
+using KV86.Packet
+
+# The card in the machine, and the one that everything comes from.
+let MACHINE_CARD = 0x0200004B5686
+let ROUTER_CARD  = 0x0200004B5601
+
+let NETWORK = 0x0A000200                       # 10.0.2.0, and 255 more
+let ROUTER  = 0x0A000202
+let NAMES   = 0x0A000203
+let MACHINE = 0x0A00020F
+
+# What to do about a frame.
+type Answer = Reply(Binary)                    # with another frame
+            | PassDatagram(Packet, Datagram)   # to the world
+            | PassSegment(Packet, Segment)
+            | Ignore
+
+private do
+  let MASK  = 0xFFFFFF00
+  let LEASE = 86400                            # seconds
+
+  # Networks that are not the world, by their first address and how many bits of
+  # it are theirs.
+  let CLOSED = [
+    (0x00000000, 8),                           # 0.0.0.0: this computer
+    (0x0A000000, 8),                           # 10.0.0.0: private
+    (0x64400000, 10),                          # 100.64.0.0: a provider's own
+    (0x7F000000, 8),                           # 127.0.0.0: this computer
+    (0xA9FE0000, 16),                          # 169.254.0.0: this cable
+    (0xAC100000, 12),                          # 172.16.0.0: private
+    (0xC0000000, 24),                          # 192.0.0.0: special
+    (0xC0A80000, 16),                          # 192.168.0.0: private
+    (0xC6120000, 15),                          # 198.18.0.0: for tests
+    (0xE0000000, 3)                            # multicast, and the rest
+  ]
+
+  # The kinds of ICMP's messages.
+  let ECHO_REPLY  = 0
+  let UNREACHABLE = 3
+  let ECHO        = 8
+  let HOST = 1                                 # what cannot be reached
+
+  # What DHCP's messages say.
+  let DISCOVER = 1
+  let OFFER    = 2
+  let REQUEST  = 3
+  let ACCEPT   = 5
+  let REFUSE   = 6
+  let INFORM   = 8
+
+  # Its options.
+  let SUBNET_MASK = 1
+  let ROUTERS     = 3
+  let NAME_SERVERS = 6
+  let WANTED      = 50
+  let LEASE_TIME  = 51
+  let SERVER      = 54
+
+  let CLIENT_PORT = 68
+  let SERVER_PORT = 67
+
+  let toMachine(kind: Integer, data: Binary) -> Answer
+    = Reply(Frame { to: MACHINE_CARD, from: ROUTER_CARD, kind: kind, data: data }.bytes)
+
+  let answerArp(arp: Arp) -> Answer do
+    let known? = !arp.answer? && [ROUTER, NAMES].contains?(arp.wanted)
+    return Ignore if !known?
+    let answer = Arp { answer?: true, card: ROUTER_CARD, address: arp.wanted, asked: arp.card, wanted: arp.address }
+    toMachine(ARP, answer.bytes)
+  end
+
+  answerPacket : Packet -> Answer
+  let answerPacket(packet) do
+    match packet.protocol do
+      PROTOCOL_ICMP => controlOf(packet.data).map { |control| answerControl(packet, control) }.or(Ignore)
+      PROTOCOL_UDP  => datagramOf(packet.data).map { |datagram| answerDatagram(packet, datagram) }.or(Ignore)
+      PROTOCOL_TCP  => segmentOf(packet.data).map { |segment| answerSegment(packet, segment) }.or(Ignore)
+      _             => unreachable(packet)
+    end
+  end
+
+  let answerControl(packet: Packet, control: Control) -> Answer do
+    if control.kind != ECHO
+      Ignore
+    elif [ROUTER, NAMES].contains?(packet.to)
+      let reply = Control { ...control, kind: ECHO_REPLY }
+      toMachine(IP, Packet { ...packet, from: packet.to, to: packet.from, data: reply.bytes }.bytes)
+    else
+      unreachable(packet)
+    end
+  end
+
+  let answerDatagram(packet: Packet, datagram: Datagram) -> Answer do
+    if datagram.toPort == SERVER_PORT
+      leaseOf(datagram.data).map(~answerLease).or(Ignore)
+    elif packet.to == EVERYONE || packet.to == NETWORK + 255 || multicast?(packet.to)
+      Ignore
+    elif packet.to == NAMES && datagram.toPort == 53 || reachable?(packet.to)
+      PassDatagram(packet, datagram)
+    else
+      unreachable(packet)
+    end
+  end
+
+  let answerSegment(packet: Packet, segment: Segment) -> Answer do
+    if packet.to == NAMES && segment.toPort == 53 || reachable?(packet.to)
+      PassSegment(packet, segment)
+    else
+      refuse(packet.to, segment)
+    end
+  end
+
+  # The machine always gets the same address. A request for another one, which it
+  # may remember from another network, is refused, so that it asks again.
+  let answerLease(lease: Lease) -> Answer do
+    let named = lease.options.find { |tag, _| tag == WANTED }.map { |_, value| numberOf(value) }
+    let wanted = named.or(lease.current)
+    match lease.kind do
+      DISCOVER => offer(lease, OFFER)
+      REQUEST  => offer(lease, wanted == MACHINE then ACCEPT else REFUSE)
+      INFORM   => offer(lease, ACCEPT)
+      _        => Ignore
+    end
+  end
+
+  let offer(lease: Lease, kind: Integer) -> Answer do
+    let terms = [
+      (SUBNET_MASK, four(MASK)), (ROUTERS, four(ROUTER)), (NAME_SERVERS, four(NAMES)), (LEASE_TIME, four(LEASE))
+    ]
+    let answer = Lease {
+      ...lease, answer?: true, kind: kind, offered: kind == REFUSE then 0 else MACHINE,
+      options: [(SERVER, four(ROUTER)), ...(kind == REFUSE then [] else terms)]
+    }
+    let datagram = Datagram { fromPort: SERVER_PORT, toPort: CLIENT_PORT, data: answer.bytes }
+    let packet = Packet { protocol: PROTOCOL_UDP, from: ROUTER, to: EVERYONE, data: datagram.bytes(ROUTER, EVERYONE) }
+    Reply(Frame { to: EVERY_CARD, from: ROUTER_CARD, kind: IP, data: packet.bytes }.bytes)
+  end
+
+  let frameFrom(from: Integer, protocol: Integer, data: Binary) -> Binary do
+    let packet = Packet { protocol: protocol, from: from, to: MACHINE, data: data }
+    Frame { to: MACHINE_CARD, from: ROUTER_CARD, kind: IP, data: packet.bytes }.bytes
+  end
+
+  let multicast?(address: Integer) -> Bool = address >= 0xE0000000
+end
+
+# What becomes of a frame that the machine sent.
+let answerTo(bytes: Binary) -> Answer do
+  match frameOf(bytes) do
+    Just(frame) when frame.kind == ARP => arpOf(frame.data).map(~answerArp).or(Ignore)
+    Just(frame) when frame.kind == IP  => packetOf(frame.data).map(~answerPacket).or(Ignore)
+    _                                  => Ignore
+  end
+end
+
+# Tells the machine that nobody is there.
+let unreachable(packet: Packet) -> Answer do
+  let start = packet.bytes.take(28)
+  let message = Control { kind: UNREACHABLE, code: HOST, rest: 0, data: start }
+  toMachine(IP, Packet { protocol: PROTOCOL_ICMP, from: ROUTER, to: packet.from, data: message.bytes }.bytes)
+end
+
+# Tells the machine that there is no such stream, unless that is what it says.
+let refuse(from: Integer, segment: Segment) -> Answer do
+  return Ignore if segment.reset?
+  let heard = segment.heard.set? then None else Just((segment.number + segment.length) % 0x100000000)
+  Reply(deliver(from, Segment {
+    fromPort: segment.toPort, toPort: segment.fromPort, number: segment.heard.or(0), heard: heard, reset?: true
+  }))
+end
+
+# A datagram for the machine, in a frame.
+let deliver(from: Integer, datagram: Datagram) -> Binary = frameFrom(from, PROTOCOL_UDP, datagram.bytes(from, MACHINE))
+
+# The same for a segment.
+let deliver(from: Integer, segment: Segment) -> Binary = frameFrom(from, PROTOCOL_TCP, segment.bytes(from, MACHINE))
+
+# Whether the machine may talk to an address: not to the host itself, nor to the
+# computers on its local network.
+let reachable?(address: Integer) -> Bool
+  = !CLOSED.any? { |first, bits| Bits.shiftRight(Bits.xor(address, first), 32 - bits) == 0 }

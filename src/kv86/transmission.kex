@@ -1,0 +1,164 @@
+# The router's side of a stream of bytes, as TCP sends it.
+#
+# The machine believes that it talks to the computer in the world; it talks to
+# this, which passes the bytes on. What the world sends is kept until the machine
+# says that it has it, as the card loses frames when they come too fast. What the
+# machine sends has to come in order; anything else it sends again.
+module KV86.Transmission
+
+using Bits
+using KV86.Packet
+
+record Transmission do
+  port       : Integer                         # of the computer in the world
+  toPort     : Integer                         # of the machine
+  expected   : Integer                         # the machine's next byte
+  confirmed  : Integer                         # the first byte the machine has not said it has
+  sent       : Integer                         # and the first that is not on its way
+  window     : Integer                         # how many the machine wants
+  largest    : Integer                         # and at most in one segment
+  waiting    : Binary = Binary.empty           # from +confirmed+
+  started?   : Bool = false                    # the machine knows that there is a stream
+  worldDone? : Bool = false                    # nothing comes any more from the world
+  told?      : Bool = false                    # and the machine has confirmed that
+  machineDone? : Bool = false                  # nothing comes any more from the machine
+  over?      : Bool = false
+end
+
+# What comes of an event: segments for the machine, and bytes for the world.
+record Step do
+  state    : Transmission
+  segments : [Segment] = []
+  data     : Binary = Binary.empty
+end
+
+private do
+  let NUMBERS = 0x100000000
+
+  # At a time on their way to the machine. The cable holds 16, for all streams.
+  let AT_ONCE = 4
+
+  # How many bytes the machine may send at once.
+  let WINDOW = 8760
+
+  # The most data that fits in a packet, and how much if nothing is said.
+  let LARGEST = 1460
+  let USUAL   = 536
+
+  # Enough from the world for now.
+  let PLENTY = 65536
+
+  # How far +number+ is after +other+, or before it: the numbers go round.
+  let distance(number: Integer, other: Integer) -> Integer
+    = (number - other + NUMBERS / 2).modulo(NUMBERS) - NUMBERS / 2
+
+  let plus(number: Integer, count: Integer) -> Integer = (number + count) % NUMBERS
+end
+
+# The answer to the machine's first segment, once the world is there. The bytes
+# are numbered from +number+.
+let accept(first: Segment, number: Integer) -> Step do
+  let state = Transmission {
+    port: first.toPort, toPort: first.fromPort, expected: plus(first.number, 1), confirmed: number,
+    sent: plus(number, 1), window: first.window, largest: first.largest.or(USUAL).clamp(1, LARGEST)
+  }
+  Step { state: state, segments: [state.greeting] }
+end
+
+make Transmission do
+  # The machine sent a segment.
+  let hear(segment: Segment) -> Step do
+    if segment.reset?
+      Step { state: New { over?: true } }
+    elif segment.start?
+      Step { state: this, segments: [@started? then this.confirmation else this.greeting] }
+    else
+      match segment.heard do
+        Just(number) => this.confirm(number, segment.window).takeBytes(segment)
+        None         => Step { state: this }
+      end
+    end
+  end
+
+  # The world sent something.
+  let tell(data: Binary) -> Step = New { waiting: @waiting + data }.sendMore([])
+
+  # The world will not send any more.
+  let finish -> Step = New { worldDone?: true }.sendMore([])
+
+  # Nothing was heard for a while: sends again what the machine has not confirmed,
+  # and at least a byte, to hear whether it has room again.
+  let resend -> Step do
+    return Step { state: this, segments: [this.greeting] } if !@started?
+    New { sent: @confirmed, window: @window.max(1) }.sendMore([])
+  end
+
+  # The world broke it off.
+  let breakOff -> Step = Step { state: New { over?: true }, segments: [Segment { ...this.confirmation, reset?: true }] }
+
+  # Whether the machine has something to confirm.
+  let pending? -> Bool = !@started? || this.outstanding > 0
+
+  # Whether the world has to wait.
+  let full? -> Bool = @waiting.length >= PLENTY
+
+  private do
+    # A segment with nothing in it but how far the machine was heard.
+    let confirmation -> Segment
+      = Segment { fromPort: @port, toPort: @toPort, number: @sent, heard: Just(@expected), window: WINDOW }
+
+    let greeting -> Segment
+      = Segment { ...this.confirmation, number: @confirmed, start?: true, largest: Just(LARGEST) }
+
+    # How many numbers the machine has yet to confirm, sent or not.
+    let outstanding -> Integer
+      = @waiting.length + (@started? then 0 else 1) + (@worldDone? && !@told? then 1 else 0)
+
+    # The machine has everything before +number+.
+    let confirm(number: Integer, window: Integer) -> This do
+      let count = distance(number, @confirmed)
+      return New { window: window } if count <= 0 || count > this.outstanding
+      let bytes = @started? then count else count - 1
+      New {
+        window: window, started?: true, confirmed: number, waiting: @waiting.drop(bytes),
+        sent: distance(@sent, number) < 0 then number else @sent,
+        told?: @told? || @worldDone? && count == this.outstanding
+      }
+    end
+
+    # The bytes of a segment go to the world if they are the next ones.
+    let takeBytes(segment: Segment) -> Step do
+      let known = distance(@expected, segment.number)
+      let next? = !@machineDone? && known >= 0 && known <= segment.data.length
+      let data = next? then segment.data.drop(known) else Binary.empty
+      let done? = @machineDone? || next? && segment.end?
+      let count = data.length + (done? && !@machineDone? then 1 else 0)
+      let step = New {
+        expected: plus(@expected, count), machineDone?: done?, over?: done? && @told?
+      }.sendMore([])
+      let silent? = step.segments.empty? && (segment.length > 0 || known != 0)
+      Step { ...step, data: data, segments: silent? then [step.state.confirmation] else step.segments }
+    end
+
+    # Sends what the machine has room for, after +ready+, which is in reverse.
+    let sendMore(ready: [Segment]) -> Step do
+      let offset = distance(@sent, @confirmed)
+      let left = @waiting.length - offset
+      let room = @window.min(AT_ONCE * @largest) - offset
+      let whole = left.min(@largest)
+      # A part of a segment only if nothing else is on its way.
+      let size = whole > room && offset == 0 then room else whole
+      if !@started? || size > room || left > 0 && size <= 0
+        Step { state: this, segments: ready.reverse }
+      elif left > 0
+        let segment = Segment { ...this.confirmation, data: @waiting.slice(offset, size) }
+        New { sent: plus(@sent, size) }.sendMore([segment | ready])
+      elif left == 0 && @worldDone? && !@told?
+        let segment = Segment { ...this.confirmation, end?: true }
+        Step { state: New { sent: plus(@sent, 1) }, segments: [segment | ready].reverse }
+      else
+        Step { state: this, segments: ready.reverse }
+      end
+    end
+  end
+end

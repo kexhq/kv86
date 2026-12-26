@@ -56,6 +56,22 @@ dd if=/dev/zero of=dos.img bs=1m count=0 seek=200
 
 Then `fdisk`, start again, and `format c: /s`.
 
+### On the internet
+
+![The first website in Internet Explorer 3, on Windows 95](screenshots/web.png)
+
+`--network` puts an NE2000 card in the machine, with a router behind it. DHCP
+gives the machine the address 10.0.2.15; the router is 10.0.2.2, and 10.0.2.3
+looks up names. Programs reach the internet by TCP and UDP. Only the router
+answers a ping. Old browsers show the sites that still answer without encryption.
+
+DOS needs a packet driver, such as Crynwr's: `ne2000 0x60 3 0x300`. In Windows
+95, add the adapter "NE2000 Compatible" of Novell/Anthem in the network panel,
+with interrupt 3 and the range 300-31F.
+
+The machine cannot reach the computer it runs on or its local network, and
+nothing can connect to the machine.
+
 ### Without a window
 
 ```sh
@@ -169,7 +185,8 @@ a game. Images stay as they are unless `scratch` is `false`.
   talk to directly, so leave 32-bit disk access off in Windows.
 - The PC speaker, played through `ffplay` if FFmpeg is installed; `--mute`
   turns it off. Tones only, not samples.
-- No sound card, serial ports, network or DMA transfers.
+- An NE2000 network card, only with `--network`: ports 300h, interrupt 3.
+- No sound card, serial ports or DMA transfers.
 
 ## What works
 
@@ -182,6 +199,8 @@ Tried, and working:
 - HDPMI32, and 32-bit protected-mode programs with threads on top of it.
 - OpenGEM: a desktop in 640 by 480 and 800 by 600 with 16 colours, used with
   the mouse.
+- The network: Crynwr's driver and mTCP in MS-DOS, and Windows 95 with its own
+  driver get an address, look up names and download files.
 - Prince of Persia 1.4: its setup, the title and the start of level 1.
 - The DOS demo of Grand Theft Auto, 8 bit version: its setup, the title and the
   start of the first chapter. It asks for a 486, and runs at about 5 frames per

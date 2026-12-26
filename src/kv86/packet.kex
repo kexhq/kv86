@@ -1,0 +1,330 @@
+# The packets of a network, as bytes and as records.
+#
+# A header is a list of numbers, the first byte of each the highest. Its layout
+# says how many bytes each takes, and both reads and writes it.
+module KV86.Packet
+
+using Bits
+
+# What goes over the cable: from one card to another, or to all of them.
+record Frame do
+  to   : Integer                               # 48 bits
+  from : Integer
+  kind : Integer                               # what the data is: IP or ARP
+  data : Binary
+end
+
+# Who has the address +wanted+? Or the answer, from the one who has it.
+record Arp do
+  answer?  : Bool
+  card     : Integer                           # of the sender
+  address  : Integer
+  asked    : Integer                           # the card of the one it is for, if known
+  wanted   : Integer
+end
+
+# From one computer to another. An address is a number of 32 bits.
+record Packet do
+  protocol : Integer
+  from     : Integer
+  to       : Integer
+  data     : Binary
+end
+
+# From a program to another.
+record Datagram do
+  fromPort : Integer
+  toPort   : Integer
+  data     : Binary
+end
+
+# A part of a stream of bytes from a program to another, by TCP. Both sides number
+# the bytes of theirs; the start and the end of a stream count as a byte each.
+record Segment do
+  fromPort : Integer
+  toPort   : Integer
+  number   : Integer                           # of its first byte
+  heard    : Integer? = None                   # the byte of the other side that it waits for
+  start?   : Bool = false
+  end?     : Bool = false
+  reset?   : Bool = false                      # there is no such stream, or no longer
+  window   : Integer = 0                       # how many bytes the other side may send
+  largest  : Integer? = None                   # the most data it wants in a segment, at the start
+  data     : Binary = Binary.empty
+end
+
+# A message about the network itself, such as a ping.
+record Control do
+  kind : Integer
+  code : Integer
+  rest : Integer                               # four bytes that depend on the kind
+  data : Binary
+end
+
+# A computer asking for an address, or the answer.
+record Lease do
+  answer?  : Bool
+  kind     : Integer                           # what it asks or says: DHCP's message type
+  number   : Integer                           # by which the computer knows the answer
+  flags    : Integer
+  current  : Integer                           # the address it has
+  offered  : Integer                           # and the one it gets
+  card     : Integer
+  options  : [(Integer, Binary)]
+end
+
+let EVERY_CARD = 0xFFFFFFFFFFFF
+let EVERYONE   = 0xFFFFFFFF
+
+let IP  = 0x0800
+let ARP = 0x0806
+
+let PROTOCOL_ICMP = 1
+let PROTOCOL_TCP  = 6
+let PROTOCOL_UDP  = 17
+
+private do
+  let FRAME    = [6, 6, 2]
+  let REQUEST  = [2, 2, 1, 1, 2, 6, 4, 6, 4]
+  let PACKET   = [1, 1, 2, 2, 2, 1, 1, 2, 4, 4]
+  let DATAGRAM = [2, 2, 2, 2]
+  let SEGMENT  = [2, 2, 4, 4, 1, 1, 2, 2, 2]
+  let CONTROL  = [1, 1, 2, 4]
+  let LEASE    = [1, 1, 1, 1, 4, 2, 2, 4, 4, 4, 4, 6, 10, 64, 128, 4]
+
+  # Before the options of DHCP.
+  let COOKIE = 0x63825363
+
+  let MESSAGE_TYPE = 53
+
+  # The flags of TCP.
+  let FINISH      = 0x01
+  let SYNCHRONIZE = 0x02
+  let RESET       = 0x04
+  let PUSH        = 0x08                       # give it to the program at once
+  let ACKNOWLEDGE = 0x10
+
+  # Its option for the largest segment.
+  let LARGEST = 2
+
+  let PADDING      = 0
+  let END          = 255
+
+  # The numbers at the start of +data+, and what comes after them.
+  let read(layout: [Integer], data: Binary) -> ([Integer], Binary)? do
+    let size = layout.sum
+    return None if data.length < size
+    let (numbers, _) = layout.reduce(([], data)) do |(done, left), width|
+      ([...done, numberOf(left.take(width))], left.drop(width))
+    end
+    Just((numbers, data.drop(size)))
+  end
+
+  let written(layout: [Integer], numbers: [Integer]) -> Binary
+    = Binary.fromBytes(layout.zip(numbers).into { |width, number| bytesOf(width, number) })
+
+  let bytesOf(width: Integer, number: Integer) -> [Byte]
+    = (1..width).map { |i| Bits.and(Bits.shiftRight(number, (width - i) * 8), 0xFF).to(Byte).or(0) }
+
+  # The words of 16 bits, added so that a carry comes back in at the bottom, and
+  # turned over. With the sum in its place the result is 0.
+  let checksum(data: Binary) -> Integer do
+    let words = data.bytes.slices(2).map do |pair|
+      pair.at(0).or(0) * 256 + pair.at(1).or(0)
+    end
+    0xFFFF - folded(words.sum)
+  end
+
+  folded : Integer -> Integer
+  let folded(sum) = sum > 0xFFFF then folded(Bits.and(sum, 0xFFFF) + Bits.shiftRight(sum, 16)) else sum
+
+  # The check sum of UDP and TCP is also over the addresses.
+  let sumWith(from: Integer, to: Integer, protocol: Integer, data: Binary) -> Integer
+    = checksum(written([4, 4, 2, 2], [from, to, protocol, data.length]) + data)
+
+  # The option of TCP for the largest segment. The other ones are a number, their
+  # whole length, and data; 1 is a filler and 0 the end.
+  let largestIn(options: Binary) -> Integer? do
+    let tag = options.at(0).or(0) + 0
+    let size = options.at(1).or(0) + 0
+    if tag == LARGEST && size == 4 && options.length >= 4
+      Just(numberOf(options.slice(2, 2)))
+    elif tag == 1
+      largestIn(options.drop(1))
+    elif tag == 0 || size < 2
+      None
+    else
+      largestIn(options.drop(size))
+    end
+  end
+
+  let join(a: Binary, b: Binary) -> Binary = a + b
+
+  # The options of DHCP: a number, a length, and so many bytes.
+  let optionsOf(data: Binary) -> [(Integer, Binary)] do
+    match data.at(0).map { |byte| byte + 0 } do
+      Just(255) => []
+      None      => []
+      Just(0)   => optionsOf(data.drop(1))
+      Just(tag) => do
+        let size = data.at(1).or(0) + 0
+        [(tag, data.slice(2, size)) | optionsOf(data.drop(2 + size))]
+      end
+    end
+  end
+end
+
+# The first +data+ as one number.
+let numberOf(data: Binary) -> Integer = data.bytes.reduce(0) { |value, byte| value * 256 + byte }
+
+# +number+ in four bytes, as in an option of DHCP.
+let four(number: Integer) -> Binary = Binary.fromBytes(bytesOf(4, number))
+
+# An address as people write it.
+let dotted(address: Integer) -> String = bytesOf(4, address).map { |byte| "${byte}" }.join(".")
+
+# The address that people write so.
+let addressOf(text: String) -> Integer? do
+  let parts = text.split(".").map { |part| Integer.parse(part).or(-1) }
+  let proper? = parts.count == 4 && parts.all? { |part| part >= 0 && part <= 255 }
+  proper? then Just(parts.reduce(0) { |value, part| value * 256 + part }) else None
+end
+
+let frameOf(bytes: Binary) -> Frame? do
+  match read(FRAME, bytes) do
+    Just(([to, from, kind], data)) => Just(Frame { to: to, from: from, kind: kind, data: data })
+    _                              => None
+  end
+end
+
+let arpOf(data: Binary) -> Arp? do
+  match read(REQUEST, data) do
+    Just(([1, IP, 6, 4, way, card, address, asked, wanted], _)) when way == 1 || way == 2 => do
+      Just(Arp { answer?: way == 2, card: card, address: address, asked: asked, wanted: wanted })
+    end
+    _ => None
+  end
+end
+
+# A whole packet. None for one that is broken, and for a part of one.
+let packetOf(data: Binary) -> Packet? do
+  match read(PACKET, data) do
+    Just(([first, _, length, _, part, _, protocol, _, from, to], _)) => do
+      let header = Bits.and(first, 15) * 4
+      let whole? = Bits.and(part, 0x3FFF) == 0
+      let sound? = Bits.shiftRight(first, 4) == 4 && header >= 20 && length >= header && length <= data.length
+      return None if !whole? || !sound? || checksum(data.take(header)) != 0
+      Just(Packet { protocol: protocol, from: from, to: to, data: data.slice(header, length - header) })
+    end
+    _ => None
+  end
+end
+
+let datagramOf(data: Binary) -> Datagram? do
+  match read(DATAGRAM, data) do
+    Just(([from, to, length, _], rest)) when length >= 8 && length <= data.length => do
+      Just(Datagram { fromPort: from, toPort: to, data: rest.take(length - 8) })
+    end
+    _ => None
+  end
+end
+
+let segmentOf(data: Binary) -> Segment? do
+  match read(SEGMENT, data) do
+    Just(([from, to, number, heard, size, flags, window, _, _], rest)) => do
+      let options = Bits.shiftRight(size, 4) * 4 - 20
+      return None if options < 0 || options > rest.length
+      let flag? = { |mask| Bits.and(flags, mask) != 0 }
+      Just(Segment {
+        fromPort: from, toPort: to, number: number, heard: flag?(ACKNOWLEDGE) then Just(heard) else None,
+        start?: flag?(SYNCHRONIZE), end?: flag?(FINISH), reset?: flag?(RESET),
+        window: window, largest: largestIn(rest.take(options)), data: rest.drop(options)
+      })
+    end
+    _ => None
+  end
+end
+
+let controlOf(data: Binary) -> Control? do
+  return None if checksum(data) != 0
+  match read(CONTROL, data) do
+    Just(([kind, code, _, rest], more)) => Just(Control { kind: kind, code: code, rest: rest, data: more })
+    _                                   => None
+  end
+end
+
+let leaseOf(data: Binary) -> Lease? do
+  match read(LEASE, data) do
+    Just(([way, 1, 6, _, number, _, flags, current, offered, _, _, card, _, _, _, COOKIE], rest)) => do
+      let options = optionsOf(rest)
+      let kind = options.find { |tag, _| tag == MESSAGE_TYPE }.map { |_, value| numberOf(value) }
+      Just(Lease {
+        answer?: way == 2, kind: kind.or(0), number: number, flags: flags, current: current,
+        offered: offered, card: card, options: options.reject { |tag, _| tag == MESSAGE_TYPE }
+      })
+    end
+    _ => None
+  end
+end
+
+make Frame do
+  let bytes -> Binary = written(FRAME, [@to, @from, @kind]) + @data
+end
+
+make Arp do
+  let bytes -> Binary = written(REQUEST, [1, IP, 6, 4, @answer? then 2 else 1, @card, @address, @asked, @wanted])
+end
+
+make Packet do
+  let bytes -> Binary do
+    let header = { |sum| written(PACKET, [0x45, 0, 20 + @data.length, 0, 0x4000, 64, @protocol, sum, @from, @to]) }
+    header(checksum(header(0))) + @data
+  end
+end
+
+make Datagram do
+  # A check sum of 0 is written as all ones, as 0 says that there is none.
+  let bytes(from: Integer, to: Integer) -> Binary do
+    let length = 8 + @data.length
+    let header = { |sum| written(DATAGRAM, [@fromPort, @toPort, length, sum]) }
+    let sum = sumWith(from, to, PROTOCOL_UDP, header(0) + @data)
+    header(sum == 0 then 0xFFFF else sum) + @data
+  end
+end
+
+make Segment do
+  # How many numbers it takes.
+  let length -> Integer = @data.length + (@start? then 1 else 0) + (@end? then 1 else 0)
+
+  let bytes(from: Integer, to: Integer) -> Binary do
+    let options = @largest.map { |size| written([1, 1, 2], [LARGEST, 4, size]) }.or(Binary.empty)
+    let flags = [
+      (@start?, SYNCHRONIZE), (@end?, FINISH), (@reset?, RESET), (@heard.set?, ACKNOWLEDGE), (!@data.empty?, PUSH)
+    ]
+      .map { |set?, flag| set? then flag else 0 }
+      .sum
+    let size = (20 + options.length) / 4 * 16
+    let whole = { |sum|
+      written(SEGMENT, [@fromPort, @toPort, @number, @heard.or(0), size, flags, @window, sum, 0]) + options + @data
+    }
+    whole(sumWith(from, to, PROTOCOL_TCP, whole(0)))
+  end
+end
+
+make Control do
+  let bytes -> Binary do
+    let whole = { |sum| written(CONTROL, [@kind, @code, sum, @rest]) + @data }
+    whole(checksum(whole(0)))
+  end
+end
+
+make Lease do
+  let bytes -> Binary do
+    let way = @answer? then 2 else 1
+    let start = [way, 1, 6, 0, @number, 0, @flags, @current, @offered, 0, 0, @card, 0, 0, 0, COOKIE]
+    let options = [(MESSAGE_TYPE, Binary.fromBytes(bytesOf(1, @kind))), ...@options].map do |tag, value|
+      written([1, 1], [tag, value.length]) + value
+    end
+    options.reduce(written(LEASE, start), ~join) + written([1], [END])
+  end
+end

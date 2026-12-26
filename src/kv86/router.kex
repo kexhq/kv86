@@ -1,0 +1,302 @@
+# The other end of the cable from the network card: it answers for the machine's
+# neighbours, and takes what it sends to the world through sockets of the host.
+#
+# A port of the machine and an address in the world have a socket and a process of
+# their own: a conversation for datagrams, and a connection for a stream.
+module KV86.Router
+
+using KV86.Cells
+using KV86.Neighbours
+using KV86.NetworkCard, only: [takeFrame, sendFrame]
+using KV86.Packet
+using KV86.Transmission
+using Net, only: [NetError, Port]
+using Net.Socket
+
+# Who talks: a port of the machine, and the address and port it writes to.
+record Parties do
+  port    : Integer
+  address : Integer
+  toPort  : Integer
+end
+
+record Router do
+  machine       : Machine
+  conversations : Map<Parties, Server<Conversation>> = {}
+  connections   : Map<Parties, Server<Connection>> = {}
+end
+
+record Conversation do
+  router  : Server<Router>
+  parties : Parties
+  host    : Integer                            # where the datagrams really go
+  socket  : UDP.Socket? = None
+  heard   : Integer = 0                        # when there was last anything
+end
+
+record Connection do
+  router       : Server<Router>
+  parties      : Parties
+  host         : Integer
+  socket       : TCP.TCPConnection? = None
+  transmission : Transmission? = None          # once the world has answered
+  heard        : Integer = 0                   # when the machine last said something
+  asked        : Integer = 0                   # when it last had nothing to confirm
+  tries        : Integer = 0                   # how often it was sent the same since
+end
+
+private do
+  let LOOK_TIME = 2                            # milliseconds between looks at the cable
+  let MOST      = 128                          # conversations at a time, and connections
+
+  # A socket sends nothing while somebody waits for what it receives, so they wait
+  # only a moment at a time.
+  let WAIT_TIME = 10.millisecond
+  let SILENCE   = 60.second                    # and then it is over
+  let LARGEST   = 1472                         # bytes that fit in one packet
+
+  let PAUSE    = 5                             # milliseconds, when the machine is behind
+  let PATIENCE = 200000000                     # nanoseconds before the first repeat
+  let TRIES    = 8                             # each after twice as long
+  let IDLE     = 2.hour                        # and then a connection is given up
+  let CHUNK    = 16384                         # bytes at once from the world
+
+  # The server of names that the host asks.
+  foul hostNameServer -> Integer? do
+    FS.File.read("/etc/resolv.conf").or("").lines
+      .map { |line| line.split(" ").reject(&.empty?) }
+      .filter { |words| words.first == Just("nameserver") }
+      .into { |words| words.at(1).into(~addressOf).map { |address| [address] }.or([]) }
+      .first
+  end
+
+  # Where what goes to +address+ really goes. None if nobody is there.
+  foul hostOf(address: Integer) -> Integer? = address == NAMES then hostNameServer else Just(address)
+
+  foul connect(host: Integer, port: Integer) -> TCP.TCPConnection or! NetError
+    = TCP.connect(TCP.Endpoint.host(dotted(host), Port.from(port).try))
+
+  foul openSocket -> UDP.Socket or! NetError do
+    let options = UDP.BindOptions { receiveTimeout: WAIT_TIME }
+    UDP.bind(UDP.Endpoint.any(Port.from(0).try), options)
+  end
+
+  foul sendOn(socket: UDP.Socket, host: Integer, port: Integer, data: Binary) -> Integer or! NetError
+    = socket.sendTo(UDP.Endpoint.host(dotted(host), Port.from(port).try), data)
+end
+
+serving Router do
+  foul starting do
+    self.look
+  end
+
+  # A frame for the machine. It is lost if there are too many.
+  foul async slot send(frame: Binary) do
+    @machine.sendFrame(frame)
+  end
+
+  async slot conversationEnded(parties: Parties) do
+    new.conversations = @conversations.delete(parties)
+  end
+
+  async slot connectionEnded(parties: Parties) do
+    new.connections = @connections.delete(parties)
+  end
+
+  private do
+    foul async slot look do
+      if let Just(frame) = @machine.takeFrame
+        match answerTo(frame) do
+          Reply(answer)                  => self.send(answer)
+          PassDatagram(packet, datagram) => self.passDatagram(packet, datagram)
+          PassSegment(packet, segment)   => self.passSegment(packet, segment)
+          Ignore                         => ()
+        end
+        self.look
+      else
+        self.after(LOOK_TIME).look
+      end
+    end
+
+    foul async slot passDatagram(packet: Packet, datagram: Datagram) do
+      let parties = Parties { port: datagram.fromPort, address: packet.to, toPort: datagram.toPort }
+      match @conversations.get(parties) do
+        Just(conversation) => conversation.send(datagram.data)
+        None               => do
+          match hostOf(packet.to) do
+            Just(address) when @conversations.count < MOST => do
+              let conversation = Process.spawn(Conversation { router: self, parties: parties, host: address })
+              conversation.send(datagram.data)
+              new.conversations = @conversations.put(parties, conversation)
+            end
+            Just(_) => ()
+            None    => do
+              if let Reply(answer) = unreachable(packet)
+                self.send(answer)
+              end
+            end
+          end
+        end
+      end
+    end
+
+    foul async slot passSegment(packet: Packet, segment: Segment) do
+      let parties = Parties { port: segment.fromPort, address: packet.to, toPort: segment.toPort }
+      let host = @connections.has?(parties) then None else hostOf(packet.to)
+      match (@connections.get(parties), host) do
+        (Just(connection), _) => connection.hear(segment)
+        (None, Just(address)) when segment.start? && segment.heard.none? && @connections.count < MOST => do
+          let connection = Process.spawn(Connection { router: self, parties: parties, host: address })
+          connection.open(segment)
+          new.connections = @connections.put(parties, connection)
+        end
+        _ => do
+          if let Reply(answer) = refuse(packet.to, segment)
+            self.send(answer)
+          end
+        end
+      end
+    end
+  end
+end
+
+serving Conversation do
+  foul starting do
+    new.heard = Time.monotonicNanos
+    match openSocket do
+      Ok(socket) => new.socket = Just(socket)
+      Error(_)   => ()
+    end
+    self.listen
+  end
+
+  foul async slot send(data: Binary) do
+    if let Just(socket) = @socket
+      sendOn(socket, @host, @parties.toPort, data)
+      new.heard = Time.monotonicNanos
+    end
+  end
+
+  private do
+    foul async slot listen -> Async do
+      let now = Time.monotonicNanos
+      let datagram = match @socket do
+        Just(socket) => socket.receiveFrom(65535)
+        None         => return this.finish
+      end
+      match datagram do
+        # Only from the one it writes to.
+        Ok(found) when found.source.host == dotted(@host) && found.source.port.value == @parties.toPort => do
+          let datagram = Datagram { fromPort: @parties.toPort, toPort: @parties.port, data: found.data }
+          @router.send(deliver(@parties.address, datagram)) if found.data.length <= LARGEST
+          new.heard = now
+        end
+        _ => ()
+      end
+      return this.finish if now - @heard > SILENCE.wholeNanoseconds
+      self.listen
+      Doing
+    end
+  end
+
+  foul finish -> Async do
+    @router.conversationEnded(@parties)
+    Done
+  end
+end
+
+serving Connection do
+  # The machine wants a connection. It repeats that while the world is slow.
+  foul async slot open(first: Segment) -> Async do
+    new.heard = Time.monotonicNanos
+    match connect(@host, @parties.toPort) do
+      Ok(socket) => do
+        new.socket = Just(socket)
+        let step = accept(first, Random.integer(0..0xFFFFFFFF))
+        new.transmission = Just(step.state)
+        this.sendAll(step)
+        self.listen
+        Doing
+      end
+      Error(_) => do
+        if let Reply(answer) = refuse(@parties.address, first)
+          @router.send(answer)
+        end
+        this.finish
+      end
+    end
+  end
+
+  foul async slot hear(segment: Segment) -> Async do
+    new.heard = Time.monotonicNanos
+    new.asked = Time.monotonicNanos
+    new.tries = 0
+    match (@transmission, @socket) do
+      (Just(before), Just(socket)) => do
+        let step = before.hear(segment)
+        new.transmission = Just(step.state)
+        this.sendAll(step)
+        socket.sendAll(step.data) if !step.data.empty?
+        socket.shutdownWrite if step.state.machineDone? && !before.machineDone?
+        return Doing if !step.state.over?
+        socket.close
+        this.finish
+      end
+      _ => Doing
+    end
+  end
+
+  private do
+    # Looks whether something came from the world, and whether it is time to send
+    # the machine something again.
+    foul async slot listen -> Async do
+      match (@transmission, @socket) do
+        (Just(before), Just(socket)) => do
+          let now = Time.monotonicNanos
+          let asked = before.pending? then @asked else now
+          let step = this.stepOf(before, socket)
+          new.asked = asked
+          new.transmission = Just(step.state)
+          this.sendAll(step)
+          if step.state.pending? && now - asked > PATIENCE * 2.pow(@tries)
+            new.tries = @tries + 1
+            let again = step.state.resend
+            new.transmission = Just(again.state)
+            this.sendAll(again)
+          end
+          if step.state.over? || @tries > TRIES || now - @heard > IDLE.wholeNanoseconds
+            socket.close
+            return this.finish
+          end
+          let still? = step.state.full? || step.state.worldDone?
+          still? then self.after(PAUSE).listen else self.listen
+          Doing
+        end
+        _ => Doing
+      end
+    end
+  end
+
+  # What came from the world.
+  foul stepOf(now: Transmission, socket: TCP.TCPConnection) -> Step do
+    return Step { state: now } if now.full? || now.worldDone?
+    match socket.receiveChunk(CHUNK, WAIT_TIME) do
+      Ok(data)     => now.tell(data)
+      Error(error) => do
+        match error.kind do
+          Net.Timeout => Step { state: now }
+          Net.Closed  => now.finish
+          _           => now.breakOff
+        end
+      end
+    end
+  end
+
+  foul sendAll(step: Step) -> Void
+    = step.segments.each { |segment| @router.send(deliver(@parties.address, segment)) }
+
+  foul finish -> Async do
+    @router.connectionEnded(@parties)
+    Done
+  end
+end

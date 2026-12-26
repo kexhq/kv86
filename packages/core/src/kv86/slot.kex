@@ -116,10 +116,16 @@ let VGA_ENTRY = 2201                         # 64: which
 # The coprocessor: see KV86.Coprocessor.
 let FPU = 2300                               # 20
 
+# The network card: see KV86.NetworkCard.
+let CARD = 2400                              # 52
+
 let LOG      = 4096                          # TLB entries in use, 4096 of them
 let CODE_MAP = 8192                          # per physical page: which chunks hold code
 let TLB_READ  = 24576                        # one entry per linear page; a user's follow at USER
 let TLB_WRITE = 1073152
 let USER      = 2097152
 let VRAM      = 4218880                      # 256K offsets, four planes to a slot
-let RAM       = 4481024                      # little-endian doublewords
+let CARD_RAM  = 4481024                      # the network card's 16 KB, four bytes to a slot
+let LEAVING   = 4485120                      # 16 frames it has sent, of 384
+let ARRIVING  = 4491264                      # and 16 for it
+let RAM       = 4497408                      # little-endian doublewords

@@ -1,0 +1,134 @@
+# What the machine's two neighbours answer, without a machine and a world.
+using KV86.Neighbours
+using KV86.Packet
+
+let bytes(hex: String) -> Binary = Binary.fromHex(hex.replace(" ", "")).or(Binary.empty)
+
+# The packet in a frame that was answered.
+packetIn : Answer -> Packet?
+let packetIn(Reply(frame)) = frameOf(frame).into { |each| packetOf(each.data) }
+let packetIn(_)            = None
+
+let sent(protocol: Integer, to: Integer, data: Binary) -> Binary do
+  let packet = Packet { protocol: protocol, from: MACHINE, to: to, data: data }
+  Frame { to: ROUTER_CARD, from: MACHINE_CARD, kind: IP, data: packet.bytes }.bytes
+end
+
+let datagram(to: Integer, port: Integer, text: String) -> Binary do
+  let data = text.to(Binary).or(Binary.empty)
+  sent(PROTOCOL_UDP, to, Datagram { fromPort: 1025, toPort: port, data: data }.bytes(MACHINE, to))
+end
+
+# As mTCP asks for an address, with the options after the kind of message.
+let asking(kind: Integer, options: [(Integer, Binary)]) -> Binary do
+  let lease = Lease {
+    answer?: false, kind: kind, number: 0xB12A, flags: 0, current: 0, offered: 0, card: MACHINE_CARD, options: options
+  }
+  let data = Datagram { fromPort: 68, toPort: 67, data: lease.bytes }.bytes(0, EVERYONE)
+  let packet = Packet { protocol: PROTOCOL_UDP, from: 0, to: EVERYONE, data: data }
+  Frame { to: EVERY_CARD, from: MACHINE_CARD, kind: IP, data: packet.bytes }.bytes
+end
+
+let leaseIn(answer: Answer) -> Lease?
+  = packetIn(answer).into { |packet| datagramOf(packet.data) }.into { |each| leaseOf(each.data) }
+
+let option(lease: Lease, wanted: Integer) -> Integer?
+  = lease.options.find { |tag, _| tag == wanted }.map { |_, value| numberOf(value) }
+
+describe("the neighbours") do
+  it("say which card the router has") do
+    let question = Arp { answer?: false, card: MACHINE_CARD, address: MACHINE, asked: 0, wanted: ROUTER }
+    let frame = Frame { to: EVERY_CARD, from: MACHINE_CARD, kind: ARP, data: question.bytes }
+    let answer = Arp { answer?: true, card: ROUTER_CARD, address: ROUTER, asked: MACHINE_CARD, wanted: MACHINE }
+    let expected = Frame { to: MACHINE_CARD, from: ROUTER_CARD, kind: ARP, data: answer.bytes }
+    Assert.equal(answerTo(frame.bytes), Reply(expected.bytes))
+  end
+
+  it("let the machine have its own address") do
+    # Windows asks who has its address before it takes it.
+    let question = Arp { answer?: false, card: MACHINE_CARD, address: 0, asked: 0, wanted: MACHINE }
+    let frame = Frame { to: EVERY_CARD, from: MACHINE_CARD, kind: ARP, data: question.bytes }
+    Assert.equal(answerTo(frame.bytes), Ignore)
+  end
+
+  it("offer an address, and then give it") do
+    let offer = leaseIn(answerTo(asking(1, [])))
+    Assert.equal(offer.map(&.kind), Just(2))
+    Assert.equal(offer.map(&.offered), Just(MACHINE))
+    Assert.equal(offer.map(&.number), Just(0xB12A))
+    Assert.equal(offer.into { |lease| option(lease, 3) }, Just(ROUTER))
+    Assert.equal(offer.into { |lease| option(lease, 6) }, Just(NAMES))
+    Assert.equal(offer.into { |lease| option(lease, 1) }, Just(0xFFFFFF00))
+    Assert.equal(leaseIn(answerTo(asking(3, [(50, four(MACHINE))]))).map(&.kind), Just(5))
+  end
+
+  it("refuse an address of another network") do
+    let answer = leaseIn(answerTo(asking(3, [(50, four(0xC0A80005))])))
+    Assert.equal(answer.map(&.kind), Just(6))
+    Assert.equal(answer.map(&.offered), Just(0))
+  end
+
+  it("answer a ping") do
+    let ping = Control { kind: 8, code: 0, rest: 0x00010002, data: bytes("6b6578") }
+    let answer = packetIn(answerTo(sent(PROTOCOL_ICMP, ROUTER, ping.bytes)))
+    Assert.equal(answer.map(&.from), Just(ROUTER))
+    Assert.equal(answer.map(&.to), Just(MACHINE))
+    Assert.equal(answer.into { |packet| controlOf(packet.data) }, Just(Control { ...ping, kind: 0 }))
+  end
+
+  it("pass on what is for the world, and for the server of names") do
+    [(0x08080808, 123), (NAMES, 53)].each do |to, port|
+      match answerTo(datagram(to, port, "x")) do
+        PassDatagram(packet, data) => Assert.equal((packet.to, data.toPort, data.data.length), (to, port, 1))
+        _                  => assert(false, dotted(to))
+      end
+    end
+  end
+
+  it("say that the host and its network cannot be reached") do
+    [0x7F000001, 0xC0A80001, 0x0A000001, 0xAC1F0001, 0xA9FEA9FE, ROUTER].each do |to|
+      let answer = packetIn(answerTo(datagram(to, 80, "x")))
+      Assert.equal(answer.into { |packet| controlOf(packet.data) }.map(&.kind), Just(3))
+    end
+  end
+
+  it("pass on streams, and break off those to closed addresses") do
+    let first = Segment { fromPort: 1025, toPort: 80, number: 100, start?: true, window: 8192 }
+    match answerTo(sent(PROTOCOL_TCP, 0x08080808, first.bytes(MACHINE, 0x08080808))) do
+      PassSegment(packet, segment) => Assert.equal((packet.to, segment), (0x08080808, first))
+      _                            => assert(false)
+    end
+    let answer = packetIn(answerTo(sent(PROTOCOL_TCP, 0xC0A80001, first.bytes(MACHINE, 0xC0A80001))))
+    let segment = answer.into { |packet| segmentOf(packet.data) }
+    Assert.equal(segment.map { |each| (each.reset?, each.heard, each.toPort) }, Just((true, Just(101), 1025)))
+  end
+end
+
+describe("a packet") do
+  it("is read as others write it") do
+    # From 172.16.10.99 to 172.16.10.12, with the check sum B1E6h.
+    let header = bytes("4500003c1c4640004006b1e6ac100a63ac100a0c")
+    let whole = header + bytes("00".repeat(40))
+    Assert.equal(packetOf(whole).map { |packet| dotted(packet.from) }, Just("172.16.10.99"))
+    Assert.equal(packetOf(whole).map(&.data.length), Just(40))
+  end
+
+  it("is nothing if it is broken, cut short, or a part of one") do
+    let good = Packet { protocol: 17, from: MACHINE, to: ROUTER, data: bytes("0102030405") }.bytes
+    Assert.some(packetOf(good))
+    Assert.none(packetOf(good.take(22)))
+    Assert.none(packetOf(good.take(10)))
+    Assert.none(packetOf(bytes("46") + good.drop(1)))
+    # The same as part of a longer one, with the right check sum.
+    Assert.none(packetOf(bytes("4500001900002000401142c30a00020f0a0002020102030405")))
+  end
+end
+
+describe("an address") do
+  it("goes to text and back") do
+    Assert.equal(dotted(NAMES), "10.0.2.3")
+    Assert.equal(addressOf("10.0.2.3"), Just(NAMES))
+    Assert.equal(addressOf("fe80::1"), None)
+    Assert.equal(addressOf("1.2.3.256"), None)
+  end
+end

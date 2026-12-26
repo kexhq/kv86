@@ -4,6 +4,9 @@ using KV86.Disk
 using KV86.Machine
 using KV86.Machines, only: [withMachine]
 using KV86.Mcp, only: [talk]
+using KV86.Neighbours, only: [MACHINE_CARD]
+using KV86.NetworkCard, only: [installCard]
+using KV86.Router
 using KV86.Screen
 using KV86.Server, only: [site]
 using KV86.Session, except: [open]
@@ -21,6 +24,7 @@ let CLI = OptionParser.define("kv86", "A 486 PC, with your disk images in it")
   .string("hdb", Just('d'), "Hard disk image for a second hard disk", None, false)
   .integer("memory", Just('m'), "Megabytes of memory, 2 to 64", Just("16"), false)
   .flag("scratch", Just('s'), "Leave the images as they are: forget what is written")
+  .flag("network", None, "start, headless: put in a network card that reaches the internet")
   .flag("mute", None, "start: no sound")
   .flag("quick", Just('q'), "start: skip the start screen")
   .flag("post", None, "headless: show the start screen first")
@@ -77,7 +81,12 @@ foul insertDisks(session: Server<Session>, options: ParsedOptions) -> Integer or
 end
 
 foul createMachine(options: ParsedOptions, date: DateTime.DateTime, post?: Bool) -> Machine do
-  create(options.integerValue("memory").or(16).clamp(2, 64), date, post?)
+  let machine = create(options.integerValue("memory").or(16).clamp(2, 64), date, post?)
+  if options.flagEnabled?("network")
+    machine.installCard(MACHINE_CARD)
+    Process.spawn(Router { machine: machine })
+  end
+  machine
 end
 
 foul inWindow(options: ParsedOptions) -> Integer do
@@ -120,7 +129,9 @@ end
 
 foul headless(options: ParsedOptions) -> Integer do
   let machine = createMachine(options, SOME_DAY, options.flagEnabled?("post"))
-  let session = Session.open(machine).within(FOREVER)
+  # The world does not wait: with a network, a second is a second.
+  let pace = options.flagEnabled?("network") then Real else Counted
+  let session = Session.open(machine, pace).within(FOREVER)
   match insertDisks(session, options) do
     Error(message) => do
       IO.printError(message)
