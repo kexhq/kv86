@@ -57,10 +57,14 @@ let DEBUG   = 72                             # DR0-DR7
 let TEST    = 80                             # TR0-TR7
 let LOGGED  = 90                             # filled entries of LOG
 
-# The bits of MODE: CS and SS are of 32 bits, and the ring.
+# The bits of MODE: CS and SS are of 32 bits, the ring, and from FLAT on one each
+# for ES, CS, SS and DS that begin at 0 and have no end.
 let WIDE_CODE  = 1
 let WIDE_STACK = 2
 let RING_3     = 4
+let FLAT       = 8
+let FLAT_CODE  = 16
+let FLAT_STACK = 32
 
 # The bits of ATTN.
 let INTERRUPTED = 1                          # a device wants the processor
@@ -69,6 +73,7 @@ let HALTED      = 4
 
 # In READ, WRITE and EXEC: the segment has no end.
 let NO_LIMIT = 0x7FFFFFF
+let WHOLE = 0x7FFFFFF00000000                # no end, and begins at 0
 
 # Devices.
 let PIC     = 100                            # two controllers of 8 slots
@@ -86,6 +91,8 @@ let STOP    = 482                            # 1 when the machine was turned off
 let DATE    = 483                            # when CLOCK was 0: seconds since 1970, local time
 let ORIGIN  = 484                            # the host's clock when CLOCK was 0
 let POST    = 485                            # 1 to show the start screen; see KV86.Post
+let COMPILED = 486                           # blocks that KV86.Compiler has finished
+let DECODED = 487                            # blocks so far
 let INPUT   = 512                            # 512 events
 
 # Video adapter registers.
@@ -128,4 +135,6 @@ let VRAM      = 4218880                      # 256K offsets, four planes to a sl
 let CARD_RAM  = 4481024                      # the network card's 16 KB, four bytes to a slot
 let LEAVING   = 4485120                      # 16 frames it has sent, of 384
 let ARRIVING  = 4491264                      # and 16 for it
-let RAM       = 4497408                      # little-endian doublewords
+let TIMES     = 4497408                      # how often a block has run, by its number
+let COUNTERS  = 65536                        # so many
+let RAM       = 4562944                      # little-endian doublewords

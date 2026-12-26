@@ -70,14 +70,16 @@ make Machine do
     let size = width / 8
     let mask = stackReach(mode)
     let top = Bits.and(esp - size, mask)
-    this.wr(userOf(mode), width, this.linear(Slot.WRITE + SS, top, size), value)
+    let at = any?(mode, Slot.FLAT_STACK) then top else this.linear(Slot.WRITE + SS, top, size)
+    this.wr(userOf(mode), width, at, value)
     Bits.or(Bits.and(esp, Bits.xor(mask, 0xFFFFFFFF)), top)
   end
 
   # Reads that stack +offset+ bytes above its top.
   foul readStackAt(esp: Integer, width: Integer, offset: Integer) -> Integer do
     let mode = this.peek(Slot.MODE)
-    this.rd(userOf(mode), width, this.linear(Slot.READ + SS, Bits.and(esp + offset, stackReach(mode)), width / 8))
+    let place = Bits.and(esp + offset, stackReach(mode))
+    this.rd(userOf(mode), width, any?(mode, Slot.FLAT_STACK) then place else this.linear(Slot.READ + SS, place, width / 8))
   end
 
   # ESP with +bytes+ dropped from that stack.
@@ -102,6 +104,12 @@ make Machine do
 
   foul dropStack(bytes: Integer) -> Void = this.poke(Slot.ESP, this.espPast(this.peek(Slot.ESP), bytes))
 end
+
+# What a block is kept by. Erlang finds a number by its lowest bits, so the
+# address goes there: with the mode below it, the blocks would share an eighth
+# of the places.
+let blockKey(mode: Integer, page: Integer, at: Integer) -> Integer
+  = Bits.shiftLeft(mode, 32) + Bits.shiftLeft(page, 2) + Bits.and(at, 4095)
 
 # +Slot.USER+ if a mode is that of ring 3, else 0.
 let userOf(mode: Integer) -> Integer = Bits.shiftLeft(Bits.and(mode, 4), 19)

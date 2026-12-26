@@ -1,0 +1,111 @@
+# Compiled blocks do what the closures do.
+using KV86.Cells
+using KV86.Cpu
+using KV86.Machine, only: [create]
+using KV86.Memory, only: [store, physRead]
+using KV86.Segments, only: [setReal]
+using KV86.Slot, as: Slot
+
+# A machine with +code+ at 0000:7C00, about to run it.
+foul machineWith(code: [Integer]) -> Machine do
+  let m = create(2)
+  code.eachIndexed { |byte, i| m.store(8, 0x7C00 + i, byte) }
+  [0, 1, 2, 3].each { |segment| m.setReal(segment, 0) }
+  m.poke(Slot.ESP, 0x7000)
+  m.poke(Slot.EIP, 0x7C00)
+  m
+end
+
+# The registers and some memory after each of +count+ instructions.
+foul states(code: [Integer], count: Integer, step: Machine -> Any) -> [(String, [Integer])] do
+  let m = machineWith(code)
+  (1..count).map do |_|
+    step(m)
+    let places = [0x6FFC, 0x6FF8, 0x8000, 0x8004, 0x12350, 0xB8000]
+    (m.registersText, places.map { |at| m.physRead(32, at) })
+  end
+end
+
+foul sameBothWays?(code: [Integer], count: Integer) -> Bool
+  = states(code, count, { |m| m.stepCompiled }) == states(code, count, { |m| m.step })
+
+foul compiledBlocks -> Integer do
+  let loaded: [(Atom, Any)] = BEAM.code.all_loaded
+  loaded.count { |name, _| BEAM.erlang.atom_to_binary(name).startsWith?("kv86_") }
+end
+
+# Runs +m+ until one more block is compiled, and then some more.
+foul runUntilCompiled(m: Machine, before: Integer, tries: Integer) -> Bool do
+  m.execute(4000)
+  if m.peek(Slot.COMPILED) == 0 && compiledBlocks > before
+    m.execute(40000)
+    true
+  else
+    tries > 0 && runUntilCompiled(m, before, tries - 1)
+  end
+end
+
+describe("a compiled instruction") do
+  it("counts and sets the flags") do
+    # mov ax, 7FFFh; add ax, 1; adc bl, 0FFh; sbb cx, ax; neg cx; shl ax, 3;
+    # sar cx, 2; imul dx, cx, 5; cmp ax, dx; setl bh
+    assert(sameBothWays?([
+      0xB8, 0xFF, 0x7F, 0x05, 0x01, 0x00, 0x80, 0xD3, 0xFF, 0x19, 0xC1, 0xF7, 0xD9, 0xC1, 0xE0, 0x03,
+      0xC1, 0xF9, 0x02, 0x6B, 0xD1, 0x05, 0x39, 0xD0, 0x0F, 0x9C, 0xC7
+    ], 10))
+  end
+
+  it("reads and writes memory, also across two cells") do
+    # mov word [8000h], 1234h; mov word [8003h], 5678h; add [8003h], ax;
+    # mov eax, [8001h]; inc byte [8002h]; xchg [8000h], cx
+    assert(sameBothWays?([
+      0xC7, 0x06, 0x00, 0x80, 0x34, 0x12, 0xC7, 0x06, 0x03, 0x80, 0x78, 0x56, 0x01, 0x06, 0x03, 0x80,
+      0x66, 0xA1, 0x01, 0x80, 0xFE, 0x06, 0x02, 0x80, 0x87, 0x0E, 0x00, 0x80
+    ], 6))
+  end
+
+  it("writes to the screen") do
+    # mov ax, 0B800h; mov es, ax; mov word es:[0], 0741h; mov byte es:[2], 42h; inc ax
+    assert(sameBothWays?([
+      0xB8, 0x00, 0xB8, 0x8E, 0xC0, 0x26, 0xC7, 0x06, 0x00, 0x00, 0x41, 0x07,
+      0x26, 0xC6, 0x06, 0x02, 0x00, 0x42, 0x40
+    ], 5))
+  end
+
+  it("loads segment registers") do
+    # mov ax, 1234h; mov ds, ax; mov word [10h], 8000h; push ds; pop es;
+    # les di, [10h]; lds si, es:[0]
+    assert(sameBothWays?([
+      0xB8, 0x34, 0x12, 0x8E, 0xD8, 0xC7, 0x06, 0x10, 0x00, 0x00, 0x80, 0x1E, 0x07,
+      0xC4, 0x3E, 0x10, 0x00, 0x26, 0xC5, 0x36, 0x00, 0x00
+    ], 7))
+  end
+
+  it("jumps, calls and returns") do
+    # mov cx, 2; call +3; loop -5; hlt; push cx; pushf; cld; cli; pop ax; pop dx; ret
+    assert(sameBothWays?([
+      0xB9, 0x02, 0x00, 0xE8, 0x03, 0x00, 0xE2, 0xFB, 0xF4, 0x51, 0x9C, 0xFC, 0xFA, 0x58, 0x5A, 0xC3
+    ], 19))
+  end
+end
+
+describe("a busy block") do
+  it("is compiled, and counts its instructions") do
+    let before = compiledBlocks
+    # inc eax; add ebx, eax; jmp -7
+    let m = machineWith([0x66, 0x40, 0x66, 0x01, 0xC3, 0xEB, 0xF9])
+    assert(runUntilCompiled(m, before, 2000))
+    let turns = m.peek(Slot.EAX)
+    assert(m.peek(Slot.STEPS) == 3 * turns)
+    assert(m.peek(Slot.EBX) == Bits.and(turns * (turns + 1) / 2, 0xFFFFFFFF))
+  end
+
+  it("may change its own numbers") do
+    let before = compiledBlocks
+    # mov ax, 0; inc ax; mov [7C01h], ax; add ebx, 1; jmp -13
+    let m = machineWith([0xB8, 0x00, 0x00, 0x40, 0xA3, 0x01, 0x7C, 0x66, 0x83, 0xC3, 0x01, 0xEB, 0xF3])
+    assert(runUntilCompiled(m, before, 2000))
+    assert(m.peek(Slot.STEPS) == 5 * m.peek(Slot.EBX))
+    assert(m.peek(Slot.EAX) == Bits.and(m.peek(Slot.EBX), 0xFFFF))
+  end
+end
