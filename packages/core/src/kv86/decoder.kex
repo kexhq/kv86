@@ -19,25 +19,25 @@ foul decodeInstruction(code: Code) -> Step = decodePrefixes(code, 0)
 private do
   foul decodePrefixes(code: Code, at: Integer) -> Step do
     let opcode = byte(code, at)
-    match opcode do
-      0x26 => decodePrefixes(Code { ...code, segment: 0 }, at + 1)
-      0x2E => decodePrefixes(Code { ...code, segment: 1 }, at + 1)
-      0x36 => decodePrefixes(Code { ...code, segment: 2 }, at + 1)
-      0x3E => decodePrefixes(Code { ...code, segment: 3 }, at + 1)
-      0x64 => decodePrefixes(Code { ...code, segment: 4 }, at + 1)
-      0x65 => decodePrefixes(Code { ...code, segment: 5 }, at + 1)
-      0x66 => decodePrefixes(Code { ...code, wide?: any?(code.m.peek(Slot.MODE), Slot.WIDE_CODE) == false }, at + 1)
-      0x67 => decodePrefixes(Code { ...code, far?: any?(code.m.peek(Slot.MODE), Slot.WIDE_CODE) == false }, at + 1)
-      0xF0 => decodePrefixes(Code { ...code, locked?: true }, at + 1)
-      0xF2 => decodePrefixes(Code { ...code, repeat: opcode }, at + 1)
-      0xF3 => decodePrefixes(Code { ...code, repeat: opcode }, at + 1)
-      0x0F => do
+    match prefixOf(opcode) do
+      Just(prefix)             => decodePrefixes(withPrefix(code, prefix), at + 1)
+      None when opcode == 0x0F => do
         let second = byte(code, at + 1)
         decodeMeaning(code, second, at + 2, extendedMeaning(second))
       end
-      _    => decodeMeaning(code, opcode, at + 1, meaning(opcode))
+      None                     => decodeMeaning(code, opcode, at + 1, meaning(opcode))
     end
   end
+
+  withPrefix : Code -> Prefix -> Code
+  foul withPrefix(code, Override(segment)) = Code { ...code, segment: segment }
+  foul withPrefix(code, OtherOperands)     = Code { ...code, wide?: !wideCode?(code) }
+  foul withPrefix(code, OtherAddresses)    = Code { ...code, far?: !wideCode?(code) }
+  foul withPrefix(code, Lock)              = Code { ...code, locked?: true }
+  foul withPrefix(code, RepeatEqual)       = Code { ...code, repeat: Just(RepeatEqual) }
+  foul withPrefix(code, RepeatUnequal)     = Code { ...code, repeat: Just(RepeatUnequal) }
+
+  foul wideCode?(code: Code) -> Bool = any?(code.m.peek(Slot.MODE), Slot.WIDE_CODE)
 
   decodeMeaning : Code -> Integer -> Integer -> Meaning? -> Step
   foul decodeMeaning(code, opcode, at, Just(Single(instruction))) = decodeOperands(code, opcode, at, instruction)
@@ -49,9 +49,9 @@ private do
 
   foul decodeOperands(code: Code, opcode: Integer, at: Integer, instruction: Instruction) -> Step do
     let places = instruction.operands
-    let where = places.any?(~modrm?) then Just(operand(code, at)) else None
+    let where = operandByModrm(code, at, places)
     # A wrong LOCK comes first: before an instruction that is too long.
-    return undefined if code.locked? && !lockable?(instruction, where)
+    return undefined if code.locked? && !(lockable?(instruction) && where.map(~memory?).or(false))
     let start = Reading { code: code, opcode: opcode, where: where, past: where.map(&.past).or(at) }
     let w = instruction.bytes? then 8 else width(code)
     let reading = places.reduce(start) { |sofar, place| sofar.readOperand(place, w) }
@@ -64,13 +64,18 @@ private do
     end
   end
 
-  # LOCK is only for instructions that change memory.
-  let lockable?(instruction: Instruction, where: Operand?) -> Bool do
-    let first? = [RegisterOrMemory, Sized(8, RegisterOrMemory)].contains?(instruction.operands.first.or(Register))
-    first? && where.map(~memory?).or(false) && LOCKABLE.contains?(instruction.operation)
+  # What ModRM names, if a place needs it. For +OnlyRegister+ it is one byte,
+  # and a register, whatever its highest bits say.
+  foul operandByModrm(code: Code, at: Integer, places: [Place]) -> Operand? do
+    if places.any?(~modrm?)
+      Just(operand(code, at))
+    elif places.contains?(Sized(32, OnlyRegister))
+      let modrm = byte(code, at)
+      Just(Operand { ...registerOperand(Bits.and(modrm, 7)), field: Bits.and(Bits.shiftRight(modrm, 3), 7), past: at + 1 })
+    else
+      None
+    end
   end
-
-  let LOCKABLE = [Add, Or, Adc, Sbb, And, Sub, Xor, Inc, Dec, Not, Neg, Xchg, Bts, Btr, Btc]
 
   modrm? : Place -> Bool
   let modrm?(Sized(_, place)) = modrm?(place)
@@ -97,6 +102,10 @@ make Reading do
     foul readOperand(Segment(index), _)      = this.addArgument(Selector(index))
     foul readOperand(Field, w)               = this.addArgument(Location(w, registerOperand(this.field)))
     foul readOperand(SegmentField, _)        = this.addArgument(this.field > 5 then Missing else Selector(this.field))
+    foul readOperand(ControlField, _)        = this.addArgument([0, 2, 3].contains?(this.field) then ControlRegister(this.field) else Missing)
+    foul readOperand(DebugField, _)          = this.addArgument(SpecialRegister(Slot.DEBUG + this.field))
+    foul readOperand(TestField, _)           = this.addArgument(SpecialRegister(Slot.TEST + this.field))
+    foul readOperand(OnlyRegister, w)        = this.addFromModrm { |where| Location(w, where) }
     foul readOperand(RegisterOrMemory, w)    = this.addFromModrm { |where| Location(w, where) }
     foul readOperand(RegisterOrMemory16, w)  = this.addFromModrm { |where| Location(memory?(where) then 16 else w, where) }
     foul readOperand(X86.Memory, w)          = this.addFromModrm { |where| memory?(where) then Location(w, where) else Missing }

@@ -26,6 +26,17 @@ foul halted(code: [Integer]) -> Machine do
   m
 end
 
+# Whether the first instruction of +code+ is one the processor does not have.
+foul undefined?(code: [Integer]) -> Bool do
+  # Vector 6 is 0000:0600, where there is a HLT.
+  let m = loaded(code)
+  m.store(32, 24, 0x600)
+  m.store(8, 0x600, 0xF4)
+  m.execute(10)
+  m.execute(10)
+  m.peek(Slot.EIP) == 0x601
+end
+
 describe("the processor") do
   it("adds, and sets the flags") do
     # mov al, 7Fh; add al, 1; hlt
@@ -59,6 +70,30 @@ describe("the processor") do
     (0..7).each { |i| m.poke(Slot.VRAM + i, 0x01020304 * (i + 1)) }
     m.execute(1000)
     assert((0..7).all? { |i| m.peek(Slot.VRAM + 0x100 + i) == 0x01020304 * (i + 1) })
+  end
+
+  it("moves to and from debug and test registers") do
+    # mov eax, 12345678h; mov dr0, eax; mov esi, dr0; mov tr6, eax;
+    # mov ecx, tr6; hlt. The ModRM of the second move would be an address in
+    # memory for any other instruction.
+    let m = halted([
+      0x66, 0xB8, 0x78, 0x56, 0x34, 0x12, 0x0F, 0x23, 0xC0, 0x0F, 0x21, 0x06,
+      0x0F, 0x26, 0xF0, 0x0F, 0x24, 0xF1, 0xF4
+    ])
+    assert(m.peek(Slot.EAX + 6) == 0x12345678)
+    assert(m.peek(Slot.EAX + 1) == 0x12345678)
+  end
+
+  it("has no control register 1") do
+    assert(undefined?([0x0F, 0x20, 0xC8]))
+    assert(!undefined?([0x0F, 0x20, 0xD0, 0xF4]))
+  end
+
+  it("takes LOCK only before what changes memory") do
+    # lock add [7000h], bx; lock add ax, bx; lock mov [7000h], bx
+    assert(!undefined?([0xF0, 0x01, 0x1E, 0x00, 0x70, 0xF4]))
+    assert(undefined?([0xF0, 0x01, 0xD8]))
+    assert(undefined?([0xF0, 0x89, 0x1E, 0x00, 0x70]))
   end
 
   it("enters the handler of a division by zero") do

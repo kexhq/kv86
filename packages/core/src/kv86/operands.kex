@@ -12,6 +12,7 @@ using KV86.Memory
 using KV86.Registers
 using KV86.State
 using KV86.Alu, only: [ValueAndFlags]
+using X86, only: [Prefix]
 
 # What an instruction does: from the registers before it to those after it.
 # What it does to memory and to devices, it does to the machine.
@@ -27,7 +28,7 @@ record Code do
   wide?   : Bool                               # 32-bit operands
   far?    : Bool                               # 32-bit addresses
   segment : Integer = -1                       # an override, or -1
-  repeat  : Integer = 0                        # 0F2h, 0F3h or 0
+  repeat  : Prefix? = None
   locked? : Bool = false
 end
 

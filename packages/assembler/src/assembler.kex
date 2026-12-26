@@ -30,6 +30,8 @@ type Segment = ES | CS | SS | DS | FS | GS
 
 type Control = CR0 | CR2 | CR3
 
+type Debug = DR0 | DR1 | DR2 | DR3 | DR6 | DR7
+
 # A place in memory, made with +at+.
 record Memory do
   base     : Register? = None
@@ -45,6 +47,8 @@ end
 type Operand = General(Integer, Integer)
              | SegmentRegister(Integer)
              | ControlRegister(Integer)
+             | DebugRegister(Integer)
+             | TestRegister(Integer)
              | Stored(Memory)
              | Value(Integer)
              | Target(String)                   # a label to go to
@@ -98,6 +102,16 @@ make Control, implement: Argument do
   let operand(@CR0) = ControlRegister(0)
   let operand(@CR2) = ControlRegister(2)
   let operand(@CR3) = ControlRegister(3)
+end
+
+make Debug, implement: Argument do
+  operand :> Operand
+  let operand(@DR0) = DebugRegister(0)
+  let operand(@DR1) = DebugRegister(1)
+  let operand(@DR2) = DebugRegister(2)
+  let operand(@DR3) = DebugRegister(3)
+  let operand(@DR6) = DebugRegister(6)
+  let operand(@DR7) = DebugRegister(7)
 end
 
 make Memory, implement: Argument do
@@ -196,7 +210,7 @@ let div(by: Argument) -> Entry = code(Div, [by.operand])
 let idiv(by: Argument) -> Entry = code(Idiv, [by.operand])
 let imul(to: Argument, from: Argument, by: Integer) -> Entry = code(Imul, [to.operand, from.operand, Value(by)])
 
-let mov(to: Argument, from: Argument) -> Entry = moveEntry(to.operand, from.operand)
+let mov(to: Argument, from: Argument) -> Entry = code(Mov, [to.operand, from.operand])
 let xchg(to: Argument, from: Argument) -> Entry = code(Xchg, [to.operand, from.operand])
 let test(to: Argument, from: Argument) -> Entry = code(Test, [to.operand, from.operand])
 let lea(to: Argument, from: Memory) -> Entry = code(Lea, [to.operand, Stored(from)])
@@ -227,9 +241,9 @@ let lodsd -> Entry = code(Lods, 32)
 let scasb -> Entry = code(Scas, 8)
 let scasw -> Entry = code(Scas, 16)
 let scasd -> Entry = code(Scas, 32)
-let rep(entry: Entry) -> Entry = withRepeat(0xF3, entry)
-let repe(entry: Entry) -> Entry = withRepeat(0xF3, entry)
-let repne(entry: Entry) -> Entry = withRepeat(0xF2, entry)
+let rep(entry: Entry) -> Entry = withRepeat(RepeatEqual, entry)
+let repe(entry: Entry) -> Entry = withRepeat(RepeatEqual, entry)
+let repne(entry: Entry) -> Entry = withRepeat(RepeatUnequal, entry)
 
 let pusha -> Entry = code(Pusha, 16)
 let popa -> Entry = code(Popa, 16)
@@ -440,6 +454,10 @@ private do
   let matchOperand(X86.Memory, Stored(memory), _, _)                  = Just([AddressedOperand(Stored(memory))])
   let matchOperand(Direct, Stored(memory), w, _)                      = onlyIf(memory.fits?(w) && memory.bare?, [Offset(memory)])
   let matchOperand(SegmentField, SegmentRegister(number), _, _)       = Just([RegisterField(number)])
+  let matchOperand(ControlField, ControlRegister(number), _, _)       = Just([RegisterField(number)])
+  let matchOperand(DebugField, DebugRegister(number), _, _)           = Just([RegisterField(number)])
+  let matchOperand(TestField, TestRegister(number), _, _)             = Just([RegisterField(number)])
+  let matchOperand(OnlyRegister, General(size, number), w, _)         = onlyIf(size == w, [AddressedOperand(General(size, number))])
   let matchOperand(X86.Segment(index), SegmentRegister(number), _, _) = onlyIf(number == index, [])
   let matchOperand(Constant(value), Value(number), _, _)              = onlyIf(number == value, [])
   let matchOperand(Condition, Value(number), _, opcode)               = onlyIf(number == opcode % 16, [])
@@ -461,7 +479,7 @@ private do
     let span = spanOf(memory, mode)
     let distance = memory.distance + address
     let bytes = span == 16 then encodeAddress16(field, memory, distance) else encodeAddress32(field, memory, distance)
-    ([...segmentOverride(memory), ...(span == mode then [] else [0x67])], bytes)
+    ([...segmentOverride(memory), ...(span == mode then [] else [prefixByte(OtherAddresses)])], bytes)
   end
   let operandBytes(field, General(_, number), _, _) = ([], [0xC0 + field * 8 + number])
   let operandBytes(_, _, _, _)                      = ([], [])
@@ -523,14 +541,6 @@ private do
     end
   end
 
-  segmentPrefix : Segment -> Integer
-  let segmentPrefix(ES) = 0x26
-  let segmentPrefix(CS) = 0x2E
-  let segmentPrefix(SS) = 0x36
-  let segmentPrefix(DS) = 0x3E
-  let segmentPrefix(FS) = 0x64
-  let segmentPrefix(GS) = 0x65
-
   fieldOf : Part -> Integer?
   let fieldOf(RegisterField(number)) = Just(number)
   let fieldOf(_)             = None
@@ -552,7 +562,12 @@ private do
   let valueBytes(LabelDistance(size), at, target) = littleEndian(size, target - at - size / 8)
   let valueBytes(_, _, _)                         = []
 
-  let segmentOverride(memory: Memory) -> [Integer] = memory.segment.map { |it| [segmentPrefix(it)] }.or([])
+  let segmentOverride(memory: Memory) -> [Integer] do
+    match memory.segment.map(&.operand) do
+      Just(SegmentRegister(number)) => [prefixByte(Override(number))]
+      _                             => []
+    end
+  end
 
   # Whether a number can be written in +size+ bits, with a sign or without.
   let within?(value: Integer, size: Integer) -> Bool
@@ -573,15 +588,8 @@ private do
   let sizeOf(General(size, _)) = size
   let sizeOf(_)                = 0
 
-  # The table has no operands for a move to or from a control register: the
-  # processor takes that ModRM for one of two registers, whatever it says.
-  moveEntry : Operand -> Operand -> Entry
-  let moveEntry(General(32, number), ControlRegister(from)) = Data([0x0F, 0x20, 0xC0 + from * 8 + number])
-  let moveEntry(ControlRegister(to), General(32, number))   = Data([0x0F, 0x22, 0xC0 + to * 8 + number])
-  let moveEntry(to, from)                                   = code(Mov, [to, from])
-
-  withRepeat : Integer -> Entry -> Entry
-  let withRepeat(prefix, Coded(instruction)) = Coded(Instruction { ...instruction, repeat: [prefix] })
+  withRepeat : Prefix -> Entry -> Entry
+  let withRepeat(prefix, Coded(instruction)) = Coded(Instruction { ...instruction, repeat: [prefixByte(prefix)] })
   let withRepeat(_, _)                       = Wrong("only a string instruction can repeat")
 end
 
@@ -598,7 +606,7 @@ make Candidate do
     let encode(mode: Integer, at: Integer, target: Integer) -> [Integer] do
       let field = @parts.filterMap(~fieldOf).first.or(@encoding.extension.or(0))
       let addressing = @parts.map { |part| addressBytes(field, part, mode, target) }
-      let larger = @size + mode == 48 then [0x66] else []
+      let larger = @size + mode == 48 then [prefixByte(OtherOperands)] else []
       let start = [
         ...addressing.map { |prefixes, _| prefixes }.flatten,
         ...larger,
