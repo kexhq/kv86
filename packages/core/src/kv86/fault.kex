@@ -13,6 +13,7 @@ let NOT_PRESENT    = 11
 let STACK          = 12
 let PROTECTION     = 13
 let PAGE           = 14
+let COPROCESSOR    = 16                      # an error in an earlier instruction of it
 
 # In place of the error code, for an exception that has none.
 let NO_CODE = -1

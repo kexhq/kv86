@@ -17,10 +17,12 @@ let IO_LEVEL  = 0x03000                      # the outermost ring that may do I/
 let NESTED    = 0x04000                      # IRET goes back to another task
 let RESUME    = 0x10000
 let VIRTUAL   = 0x20000                      # virtual 8086 mode
+let ALIGNMENT = 0x40000                      # a 486 may check alignment; KV86 never does
+let IDENTIFY  = 0x200000                     # that it can change says there is a CPUID
 
 let ARITHMETIC = 0x008D5
-let SYSTEM     = 0x37700
-let ALL        = 0x37FD5
+let SYSTEM     = 0x277700
+let ALL        = 0x277FD5
 
 # What POPF and IRET may change in any ring.
-let UNPRIVILEGED = 0x04DD5
+let UNPRIVILEGED = 0x244DD5

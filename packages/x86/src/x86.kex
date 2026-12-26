@@ -1,4 +1,4 @@
-# The instruction set of the 386: which instruction each opcode is, and where
+# The instruction set of the 486: which instruction each opcode is, and where
 # its operands are. It is only data, made while Kex compiles, and says nothing
 # of how it is used. KV86.Decoder goes from an opcode to its instruction, and
 # Assembler from an instruction to the opcodes that mean it.
@@ -36,7 +36,8 @@ type Operation = Add | Or | Adc | Sbb | And | Sub | Xor | Cmp | Rol | Ror | Rcl 
                | Shld | Shrd | Ret | Retf | Daa | Das | Aaa | Aas | Pusha | Popa | Nop | Cbw
                | Cwd | Wait | Pushf | Popf | Sahf | Lahf | Leave | Salc | Xlat | Icebp | Hlt
                | Cmc | Clc | Stc | Cli | Sti | Cld | Std | Iret | Into | Clts | Movs | Cmps
-               | Stos | Lods | Scas | Ins | Outs | Undefined
+               | Stos | Lods | Scas | Ins | Outs | Bswap | Xadd | Cmpxchg | Invlpg | Invd | Wbinvd
+               | Cpuid | Undefined
 
 record Instruction do
   operation : Operation
@@ -201,6 +202,13 @@ private do
   let scas -> Instruction = of(Scas, [])
   let ins -> Instruction = of(Ins, [])
   let outs -> Instruction = of(Outs, [])
+  let bswap(to: Place) -> Instruction = of(Bswap, [to])
+  let xadd(to: Place, from: Place) -> Instruction = of(Xadd, [to, from])
+  let cmpxchg(to: Place, from: Place) -> Instruction = of(Cmpxchg, [to, from])
+  let invlpg(at: Place) -> Instruction = of(Invlpg, [at])
+  let invd -> Instruction = of(Invd, [])
+  let wbinvd -> Instruction = of(Wbinvd, [])
+  let cpuid -> Instruction = of(Cpuid, [])
   let undefined -> Instruction = of(Undefined, [])
 
   let ARITHMETIC = [Add, Or, Adc, Sbb, And, Sub, Xor, Cmp]
@@ -421,10 +429,13 @@ compiled do
       smsw(operandOrWord)
       undefined
       lmsw(word(operand))
+      invlpg(memory)
     end
     opcode(0x02)        { lar(field, word(operand)) }
     opcode(0x03)        { lsl(field, word(operand)) }
     opcode(0x06)        { clts }
+    opcode(0x08)        { invd }
+    opcode(0x09)        { wbinvd }
     opcode(0x20)        { mov(onlyRegister, controlField) }
     opcode(0x21)        { mov(onlyRegister, debugField) }
     opcode(0x22)        { mov(controlField, onlyRegister) }
@@ -436,6 +447,7 @@ compiled do
     opcodes(0x90..0x9F) { setIf(condition, byte(operand)) }
     opcode(0xA0)        { push(fs) }
     opcode(0xA1)        { pop(fs) }
+    opcode(0xA2)        { cpuid }
     opcode(0xA3)        { bt(operand, field) }
     opcode(0xA4)        { shld(operand, field, byte(immediate)) }
     opcode(0xA5)        { shld(operand, field, cl) }
@@ -445,6 +457,7 @@ compiled do
     opcode(0xAC)        { shrd(operand, field, byte(immediate)) }
     opcode(0xAD)        { shrd(operand, field, cl) }
     opcode(0xAF)        { imul(field, field, operand) }
+    pair(0xB0)          { cmpxchg(operand, field) }
     opcode(0xB2)        { loadPointer(ss, field, memory) }
     opcode(0xB3)        { btr(operand, field) }
     opcode(0xB4)        { loadPointer(fs, field, memory) }
@@ -466,6 +479,8 @@ compiled do
     opcode(0xBD)        { bsr(field, operand) }
     opcode(0xBE)        { movsx(field, byte(operand)) }
     opcode(0xBF)        { movsx(field, word(operand)) }
+    pair(0xC0)          { xadd(operand, field) }
+    opcodes(0xC8..0xCF) { bswap(register) }
   end
 end
 
@@ -506,7 +521,7 @@ let prefixOf(number: Integer) -> Prefix? = PREFIX_OF_BYTE.get(number)
 let prefixByte(prefix: Prefix) -> Integer = BYTE_OF_PREFIX.get(prefix).or(0)
 
 # What LOCK can go before, if it changes memory.
-let LOCKABLE = [Add, Or, Adc, Sbb, And, Sub, Xor, Inc, Dec, Not, Neg, Xchg, Bts, Btr, Btc]
+let LOCKABLE = [Add, Or, Adc, Sbb, And, Sub, Xor, Inc, Dec, Not, Neg, Xchg, Bts, Btr, Btc, Xadd, Cmpxchg]
 
 let lockable?(instruction: Instruction) -> Bool do
   let changesMemory? = [RegisterOrMemory, Sized(8, RegisterOrMemory)].contains?(instruction.operands.first.or(Register))

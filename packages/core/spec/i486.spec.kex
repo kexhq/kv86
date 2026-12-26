@@ -1,0 +1,319 @@
+# What a 486 has that a 386 has not. No recordings cover it.
+using Assembler
+using KV86.Cells
+using KV86.Cr0, as: Cr0
+using KV86.Slot, as: Slot
+using KV86.Word, only: [any?]
+using KV86.Cpu
+using KV86.Memory, only: [store, physRead]
+using KV86.Machine, only: [create]
+using KV86.Segments, only: [setReal]
+using X86.Flag, as: Flag
+
+let PUSHFD = db([0x66, 0x9C])
+let POPFD  = db([0x66, 0x9D])
+let POPF   = db([0x9D])
+let FLDZ   = db([0xD9, 0xEE])
+let FLD1   = db([0xD9, 0xE8])
+let FDIVP  = db([0xDE, 0xF9])
+let FWAIT  = db([0x9B])
+
+# A machine about to run +program+ at 0000:7C00. Every exception ends at
+# 0000:0600 + its vector, where there is a HLT.
+foul loaded(program: Block<[Entry]>) -> Machine do
+  let m = create(2)
+  let code = assemble(0x7C00, program).or([])
+  assert(!code.empty?)
+  code.eachIndexed { |byte, i| m.store(8, 0x7C00 + i, byte) }
+  (0..16).each do |vector|
+    m.store(32, vector * 4, 0x600 + vector)
+    m.store(8, 0x600 + vector, 0xF4)
+  end
+  [0, 1, 2, 3].each { |segment| m.setReal(segment, 0) }
+  m.poke(Slot.ESP, 0x7000)
+  m.poke(Slot.EIP, 0x7C00)
+  m
+end
+
+foul finished(m: Machine) -> Machine do
+  m.execute(1000)
+  m.execute(1000)
+  m
+end
+
+foul halted(program: Block<[Entry]>) -> Machine = finished(loaded(program))
+
+# The exception a program ended with, or None.
+foul exceptionOf(m: Machine) -> Integer? do
+  let vector = m.peek(Slot.EIP) - 0x601
+  vector >= 0 && vector <= 16 then Just(vector) else None
+end
+
+foul flagsOf(m: Machine) -> Integer = Bits.and(m.peek(Slot.FLAGS), Flag.ARITHMETIC)
+
+# Protected mode with paging: every page is where it says, and the one at 5000h
+# may only be read. Exceptions end at 0600h plus their vector here too.
+foul paged(program: Block<[Entry]>) -> Machine do
+  let m = loaded(program)
+  m.store(32, 0x10000, 0x11007)
+  (0..255).each { |page| m.store(32, 0x11000 + page * 4, page * 4096 + (page == 5 then 5 else 7)) }
+  m.store(32, 0x12008, 0x0000FFFF)
+  m.store(32, 0x1200C, 0x00009B00)
+  (0..16).each do |vector|
+    m.store(32, 0x13000 + vector * 8, 0x00080600 + vector)
+    m.store(32, 0x13004 + vector * 8, 0x00008600)
+  end
+  m.poke(Slot.GDT_BASE, 0x12000)
+  m.poke(Slot.IDT_BASE, 0x13000)
+  m.poke(Slot.CR3, 0x10000)
+  m
+end
+
+describe("CPUID") do
+  it("is there if the ID flag can change") do
+    let m = halted do
+      PUSHFD
+      pop(EAX)
+      mov(EBX, EAX)
+      xor(EAX, Flag.IDENTIFY)
+      push(EAX)
+      POPFD
+      PUSHFD
+      pop(EAX)
+      xor(EAX, EBX)
+      hlt
+    end
+    assert(m.peek(Slot.EAX) == Flag.IDENTIFY)
+  end
+
+  it("says who made the processor") do
+    let m = halted do
+      xor(EAX, EAX)
+      cpuid
+      hlt
+    end
+    let letters = [Slot.EBX, Slot.EDX, Slot.ECX].into do |cell|
+      [0, 8, 16, 24].map { |by| Bits.and(Bits.shiftRight(m.peek(cell), by), 0xFF) }
+    end
+    assert(m.peek(Slot.EAX) == 1)
+    assert(letters == "GenuineKexVM".chars.map(&.codepoint))
+  end
+
+  it("is of a 486 with a coprocessor, as DX is after a reset") do
+    let m = halted do
+      mov(SI, DX)
+      mov(EAX, 1)
+      cpuid
+      hlt
+    end
+    assert(Bits.and(Bits.shiftRight(m.peek(Slot.EAX), 8), 15) == 4)
+    assert(Bits.and(create(2).peek(Slot.EDX), 0xFFFF) == m.peek(Slot.EAX))
+    assert(m.peek(Slot.EDX) == 1)
+  end
+end
+
+describe("the new flags") do
+  it("stay as they are in a 16-bit POPF") do
+    let m = halted do
+      mov(EAX, 0x240000)
+      push(EAX)
+      POPFD
+      push(0)
+      POPF
+      PUSHFD
+      pop(EAX)
+      hlt
+    end
+    assert(m.peek(Slot.EAX) == 0x240002)
+  end
+end
+
+describe("BSWAP") do
+  it("reverses the bytes and keeps the flags") do
+    let m = halted do
+      mov(ECX, 0x12345678)
+      cmp(ECX, ECX)
+      bswap(ECX)
+      hlt
+    end
+    assert(m.peek(Slot.ECX) == 0x78563412)
+    assert(flagsOf(m) == Flag.ZERO + Flag.PARITY)
+  end
+end
+
+describe("XADD") do
+  it("adds, and leaves what was there in the register") do
+    let m = halted do
+      mov(word(at(0x6000)), 0xFFFF)
+      mov(BX, 3)
+      xadd(at(0x6000), BX)
+      hlt
+    end
+    assert(m.physRead(16, 0x6000) == 2)
+    assert(m.peek(Slot.EBX) == 0xFFFF)
+    assert(any?(m.peek(Slot.FLAGS), Flag.CARRY))
+  end
+
+  it("doubles a register that is both") do
+    let m = halted do
+      mov(EBX, 21)
+      xadd(EBX, EBX)
+      hlt
+    end
+    assert(m.peek(Slot.EBX) == 42)
+  end
+
+  it("works on two halves of a register") do
+    let m = halted do
+      mov(BX, 0x0102)
+      xadd(BL, BH)
+      hlt
+    end
+    assert(m.peek(Slot.EBX) == 0x0203)
+  end
+end
+
+describe("CMPXCHG") do
+  it("stores the register if the accumulator is what was there") do
+    let m = halted do
+      mov(word(at(0x6000)), 7)
+      mov(AX, 7)
+      mov(CX, 9)
+      cmpxchg(at(0x6000), CX)
+      hlt
+    end
+    assert(m.physRead(16, 0x6000) == 9)
+    assert(m.peek(Slot.EAX) == 7)
+    assert(flagsOf(m) == Flag.ZERO + Flag.PARITY)
+  end
+
+  it("loads the accumulator if not") do
+    let m = halted do
+      mov(word(at(0x6000)), 8)
+      mov(AX, 7)
+      mov(CX, 9)
+      cmpxchg(at(0x6000), CX)
+      hlt
+    end
+    assert(m.physRead(16, 0x6000) == 8)
+    assert(m.peek(Slot.EAX) == 8)
+    # 7 - 8
+    assert(flagsOf(m) == Flag.CARRY + Flag.PARITY + Flag.ADJUST + Flag.SIGN)
+  end
+
+  it("works between registers") do
+    let m = halted do
+      mov(EAX, 1)
+      mov(EDX, 1)
+      mov(ECX, 5)
+      cmpxchg(EDX, ECX)
+      cmpxchg(DL, CH)
+      hlt
+    end
+    assert(m.peek(Slot.EDX) == 5)
+    assert(m.peek(Slot.EAX) == 5)
+  end
+end
+
+describe("write protection") do
+  it("lets the system write a read-only page if it is off") do
+    let m = finished(paged do
+      mov(EAX, 0x80000011)
+      mov(CR0, EAX)
+      mov(word(at(0x5000)), 0x1234)
+      hlt
+    end)
+    assert(exceptionOf(m) == None)
+    assert(m.physRead(16, 0x5000) == 0x1234)
+  end
+
+  it("faults if it is on, also for a page that was written before") do
+    let m = finished(paged do
+      mov(EAX, 0x80000011)
+      mov(CR0, EAX)
+      mov(word(at(0x5000)), 0x1234)
+      mov(EAX, 0x80010011)
+      mov(CR0, EAX)
+      mov(BX, at(0x5000))
+      mov(word(at(0x5002)), 0x5678)
+      hlt
+    end)
+    assert(exceptionOf(m) == Just(14))
+    assert(m.peek(Slot.CR2) == 0x5002)
+    assert(m.peek(Slot.EBX) == 0x1234)
+    assert(m.physRead(16, 0x5002) == 0)
+  end
+end
+
+describe("INVLPG") do
+  it("makes a changed page table count") do
+    # 8000h comes to lead to the page at 9000h.
+    let m = paged do
+      mov(SI, 0x1000)
+      mov(ES, SI)
+      mov(EAX, 0x80000011)
+      mov(CR0, EAX)
+      mov(BX, 0x8000)
+      mov(AX, at(BX))
+      mov(dword(at(ES, 0x1020)), 0x9007)
+      mov(CX, at(BX))
+      invlpg(at(BX))
+      mov(DX, at(BX))
+      hlt
+    end
+    m.store(16, 0x8000, 0xAAAA)
+    m.store(16, 0x9000, 0xBBBB)
+    finished(m)
+    assert(Bits.and(m.peek(Slot.EAX), 0xFFFF) == 0xAAAA)
+    assert(Bits.and(m.peek(Slot.EDX), 0xFFFF) == 0xBBBB)
+  end
+
+  it("takes no register") do
+    assert(exceptionOf(halted { db([0x0F, 0x01, 0xF8]) }) == Just(6))
+  end
+end
+
+describe("the cache") do
+  it("can be emptied, but only by the system") do
+    let system = halted do
+      invd
+      wbinvd
+      hlt
+    end
+    assert(exceptionOf(system) == None)
+    let user = loaded { wbinvd }
+    user.poke(Slot.CPL, 3)
+    user.execute(1)
+    assert(user.peek(Slot.EIP) == 0x60D)
+  end
+
+  it("cannot be written around while it is on") do
+    let m = halted do
+      mov(EAX, 0x20000010)
+      mov(CR0, EAX)
+      hlt
+    end
+    assert(exceptionOf(m) == Just(13))
+  end
+end
+
+describe("a coprocessor error") do
+  it("is an exception at the next instruction that waits, if CR0 says so") do
+    let m = halted do
+      mov(EAX, Cr0.EXTENSION + Cr0.NUMERIC_ERROR)
+      mov(CR0, EAX)
+      mov(word(at(0x6000)), 0x37B)             # divisions by zero are not masked
+      db([0xD9, 0x2E, 0x00, 0x60])             # fldcw [6000h]
+      FLD1
+      FLDZ
+      FDIVP
+      mov(BX, 1)
+      db([0xDF, 0xE0])                         # fnstsw ax
+      FWAIT
+      mov(BX, 2)
+      hlt
+    end
+    assert(exceptionOf(m) == Just(16))
+    assert(m.peek(Slot.EBX) == 1)
+  end
+end

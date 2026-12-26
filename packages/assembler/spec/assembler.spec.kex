@@ -70,6 +70,14 @@ let CASES = [
   ("movsx(EAX, BL)", movsx(EAX, BL), "660fbec3", "0fbec3"),
   ("call(BX)", call(BX), "ffd3", "66ffd3"),
   ("push(0x1234)", push(0x1234), "683412", "6834120000"),
+  ("bswap(ECX)", bswap(ECX), "660fc9", "0fc9"),
+  ("xadd(at(BX), CL)", xadd(at(BX), CL), "0fc00f", "670fc00f"),
+  ("xadd(DX, CX)", xadd(DX, CX), "0fc1ca", "660fc1ca"),
+  ("cmpxchg(EDX, ECX)", cmpxchg(EDX, ECX), "660fb1ca", "0fb1ca"),
+  ("invlpg(at(BX))", invlpg(at(BX)), "0f013f", "670f013f"),
+  ("invd", invd, "0f08", "0f08"),
+  ("wbinvd", wbinvd, "0f09", "0f09"),
+  ("cpuid", cpuid, "0fa2", "0fa2"),
   ("lgdt(at(0x7C16))", lgdt(at(0x7C16)), "0f0116167c", "0f0115167c0000"),
 ]
 

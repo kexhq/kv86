@@ -19,7 +19,7 @@ using KV86.Strings
 using KV86.Devices, only: [portIn, portOut]
 using KV86.Bios
 using KV86.Extended
-using KV86.Coprocessor, only: [compileEscape]
+using KV86.Coprocessor, only: [compileEscape, coprocessorFailed?]
 using X86
 using X86.Behaviour
 using KV86.Calculation
@@ -53,6 +53,7 @@ make DecodedInstruction do
   perform :> Effect -> [Argument] -> Step
   foul perform(Becomes(value, kept), [to, from]) = this.updateWith(to, from, calculation(value, kept))
   foul perform(Becomes(value, kept), [to])       = this.updateOne(to, calculation(value, kept))
+  foul perform(Exchanges(value, kept), [to, from]) = this.exchange(to, from, calculation(value, kept))
   foul perform(FlagsOf(value), [a, b])           = this.compareOnly(a, b, calculation(value, 0))
   foul perform(Clears(flags), _)                 = this.changeFlags(flags) { |old| without(old, flags) }
   foul perform(Sets(flags), _)                   = this.changeFlags(flags) { |old| Bits.or(old, flags) }
@@ -98,22 +99,6 @@ make DecodedInstruction do
   foul compile(Movsx, [Location(w, to), Location(size, from)]) do
     let value = this.readerOf(Location(size, from))
     this.store(Location(w, to)) { |m, r| Bits.and(signed(value(m, r), size), ones(w)) }
-  end
-  foul compile(Xchg, [Location(w, to), Location(_, from)]) do
-    let index = from.index
-    let other = to.index
-    let place = writeAddress(to, w)
-    let user = @code.user
-    if memory?(to)
-      this.simple do |m, r|
-        let at = place(m, r)
-        let old = m.rdForWrite(user, w, at)
-        m.wr(user, w, at, r.reg(w, index))
-        r.withReg(w, index, old)
-      end
-    else
-      this.simple { |_, r| r.withReg(w, other, r.reg(w, index)).withReg(w, index, r.reg(w, other)) }
-    end
   end
   foul compile(Lea, [Location(w, to), Location(_, from)]) do
     let offset = from.offset
@@ -213,6 +198,20 @@ make DecodedInstruction do
   end
   foul compile(Aad, [Number(base)]) = this.adjustAccumulator(16) do |ax, _|
     add(8, Bits.and(Bits.shiftRight(ax, 8) * base, 0xFF), Bits.and(ax, 0xFF), 0)
+  end
+  # If the accumulator is the first operand, that becomes the second, else the
+  # accumulator becomes the first. A processor writes the first in any case.
+  foul compile(Cmpxchg, [Location(w, to), from]) do
+    let first = this.readerOf(Location(w, to))
+    let second = this.readerOf(from)
+    let update = updateOperand(@code, to, w) do |m, r, old|
+      let (difference, flags) = subtract(w, r.reg(w, AX), old, 0)
+      (difference == 0 then second(m, r) else old, flags)
+    end
+    this.simple do |m, r|
+      let after = update(m, r)
+      any?(after.flags, Flag.ZERO) then after else after.withReg(w, AX, first(m, after))
+    end
   end
 
   # ---------------------------------------------------------------------------
@@ -377,11 +376,19 @@ make DecodedInstruction do
   # ---------------------------------------------------------------------------
   foul compile(Nop, _)  = this.simple { |_, r| r }
   foul compile(Hlt, _)  = this.effect(EndBlockAndCheck) { |m, _| m.halt }
-  foul compile(Wait, _) = this.effect(Next) { |m, _| fault(Fault.NO_COPROCESSOR) if any?(m.peek(Slot.CR0), Cr0.MONITOR) && any?(m.peek(Slot.CR0), Cr0.TASK_SWITCHED) }
+  foul compile(Wait, _) = this.effect(Next) do |m, _|
+    let control = m.peek(Slot.CR0)
+    fault(Fault.NO_COPROCESSOR) if any?(control, Cr0.MONITOR) && any?(control, Cr0.TASK_SWITCHED)
+    fault(Fault.COPROCESSOR) if any?(control, Cr0.NUMERIC_ERROR) && m.coprocessorFailed?
+  end
   foul compile(Escape, [Location(_, where)]) do
-    let run = compileEscape(@code, @opcode, byte(@code, @at), where)
+    let modrm = byte(@code, @at)
+    let run = compileEscape(@code, @opcode, modrm, where)
+    let waits? = X87.waits?(@opcode, modrm)
     this.simple do |m, r|
-      fault(Fault.NO_COPROCESSOR) if any?(m.peek(Slot.CR0), Cr0.EMULATED + Cr0.TASK_SWITCHED)
+      let control = m.peek(Slot.CR0)
+      fault(Fault.NO_COPROCESSOR) if any?(control, Cr0.EMULATED + Cr0.TASK_SWITCHED)
+      fault(Fault.COPROCESSOR) if waits? && any?(control, Cr0.NUMERIC_ERROR) && m.coprocessorFailed?
       run(m, r)
     end
   end
@@ -437,6 +444,18 @@ make DecodedInstruction do
     let value = this.readerOf(from)
     this.effect(EndBlockAndCheck) { |m, r| m.loadStatusWord(value(m, r)) }
   end
+  foul compile(Cpuid, _) = this.simple { |_, r| r.withIdentity }
+  foul compile(Invlpg, [Location(_, page)]) do
+    let offset = page.offset
+    let segment = page.segment
+    this.effect(EndBlockAndCheck) do |m, r|
+      m.requireRing0
+      m.forgetPage(low32(offset(r) + m.peek(Slot.BASE + segment)))
+    end
+  end
+  # There is no cache to empty.
+  foul compile(Invd, _)   = this.effect(Next) { |m, _| m.requireRing0 }
+  foul compile(Wbinvd, _) = this.effect(Next) { |m, _| m.requireRing0 }
   # The BIOS asking for a service, which only its ROM can.
   foul compile(Service, [Number(number)]) do
     let past = @past
@@ -521,6 +540,32 @@ make DecodedInstruction do
       this.simple(updateOperand(@code, to, w) { |m, r, old| how(w, old, value(m, r), r.flags) })
     end
     foul updateWith(_, _, _) = undefined
+
+    # The first operand becomes +how+ of both, and the second, a register, what
+    # the first was.
+    exchange :> Argument -> Argument -> Calculation -> Step
+    foul exchange(Location(w, to), Location(_, from), how) do
+      let index = from.index
+      let other = to.index
+      let place = writeAddress(to, w)
+      let user = @code.user
+      if memory?(to)
+        this.simple do |m, r|
+          let at = place(m, r)
+          let old = m.rdForWrite(user, w, at)
+          let (value, flags) = how(w, old, r.reg(w, index), r.flags)
+          m.wr(user, w, at, value)
+          r.withRegAndFlags(w, index, old, flags)
+        end
+      else
+        this.simple do |_, r|
+          let old = r.reg(w, other)
+          let (value, flags) = how(w, old, r.reg(w, index), r.flags)
+          r.withReg(w, index, old).withRegAndFlags(w, other, value, flags)
+        end
+      end
+    end
+    foul exchange(_, _, _) = undefined
 
     # Only the flags of +how+ are kept.
     compareOnly :> Argument -> Argument -> Calculation -> Step

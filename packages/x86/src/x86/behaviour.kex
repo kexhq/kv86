@@ -17,8 +17,10 @@ type Value = Target                            # the first operand
            | Both(Value, Value)                # the bits that are set in both
            | Either(Value, Value)
            | OnlyOne(Value, Value)
+           | Reversed(Value)                   # its bytes in the opposite order
 
 type Effect = Becomes(Value, Integer)          # the target, and these flags stay as they were
+            | Exchanges(Value, Integer)        # the same, and the source what the target was
             | FlagsOf(Value)                   # nothing but the flags
             | Clears(Integer)                  # these flags
             | Sets(Integer)
@@ -30,13 +32,16 @@ make Value do
   let and(other: This) -> This     = Both(this, other)
   let or(other: This) -> This      = Either(this, other)
   let xor(other: This) -> This     = OnlyOne(this, other)
+  let reversed -> This             = Reversed(this)
   let becomes(value: This) -> Effect = Becomes(value, 0)
+  let exchanges(value: This) -> Effect = Exchanges(value, 0)
 end
 
 make Effect do
   keeping :> Integer -> Effect
-  let keeping(@Becomes(value, _), flags) = Becomes(value, flags)
-  let keeping(_)                         = this
+  let keeping(@Becomes(value, _), flags)   = Becomes(value, flags)
+  let keeping(@Exchanges(value, _), flags) = Exchanges(value, flags)
+  let keeping(_)                           = this
 end
 
 private do
@@ -61,6 +66,9 @@ compiled do
     (Dec,  target.becomes(target - one).keeping(Flag.CARRY)),
     (Neg,  target.becomes(zero - target)),
     (Not,  target.becomes(target.xor(allOnes)).keeping(Flag.ARITHMETIC)),
+    (Bswap, target.becomes(target.reversed).keeping(Flag.ARITHMETIC)),
+    (Xchg, target.exchanges(source).keeping(Flag.ARITHMETIC)),
+    (Xadd, target.exchanges(target + source)),
     (Cmp,  FlagsOf(target - source)),
     (Test, FlagsOf(target.and(source))),
     (Clc,  Clears(Flag.CARRY)),

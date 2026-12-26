@@ -1,0 +1,19 @@
+# What the processor says it is: a 486DX2, with a coprocessor inside.
+module KV86.Identity
+
+# Family 4, model 3, stepping 5: in DX after a reset, and what CPUID says.
+let SIGNATURE = 0x0435
+
+# What CPUID leaves in EAX, EBX, ECX and EDX, by the question that was in EAX.
+identify : Integer -> (Integer, Integer, Integer, Integer)
+let identify(0) = (1, letters("Genu"), letters("exVM"), letters("ineK"))
+let identify(1) = (SIGNATURE, 0, 0, COPROCESSOR)
+let identify(_) = (0, 0, 0, 0)
+
+private do
+  let COPROCESSOR = 0x00000001                 # a feature
+
+  # Four letters as they lie in memory, in one register.
+  let letters(four: String) -> Integer
+    = four.chars.reverse.reduce(0) { |value, letter| value * 256 + letter.codepoint }
+end

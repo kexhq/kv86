@@ -223,7 +223,15 @@ let out(port: Argument, from: Register) -> Entry = code(Out, [port.operand, from
 let lgdt(from: Memory) -> Entry = code(Lgdt, [Stored(from)])
 let int(vector: Integer) -> Entry = code(Int, [Value(vector)])
 
-# Asks KV86 for a service of its BIOS. No 386 has it.
+let bswap(to: Register) -> Entry = code(Bswap, [to.operand])
+let xadd(to: Argument, from: Register) -> Entry = code(Xadd, [to.operand, from.operand])
+let cmpxchg(to: Argument, from: Register) -> Entry = code(Cmpxchg, [to.operand, from.operand])
+let invlpg(page: Memory) -> Entry = code(Invlpg, [Stored(page)])
+let invd -> Entry = code(Invd, [])
+let wbinvd -> Entry = code(Wbinvd, [])
+let cpuid -> Entry = code(Cpuid, [])
+
+# Asks KV86 for a service of its BIOS. No 486 has it.
 let service(number: Integer) -> Entry = code(Service, [Value(number)])
 
 let movsb -> Entry = code(Movs, 8)
