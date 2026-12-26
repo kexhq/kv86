@@ -25,12 +25,20 @@ serving Compiler do
   end
 
   foul async slot build(machine: Machine, key: Integer, functions: [Any]) do
-    if @count < MOST && @owner.alive?
-      if let Just(table) = @finished
-        BEAM.ets.insert(table, (key, moduleOf(functions)))
-        new.count = @count + 1
-        machine.increase(Slot.COMPILED, 1)
+    match @finished do
+      Just(table) when @owner.alive? => do
+        let name = nameOf(functions)
+        let known? = loaded?(name)
+        if known? || @count < MOST
+          if !known?
+            load(name, functions)
+            new.count = @count + 1
+          end
+          BEAM.ets.insert(table, (key, BEAM.erlang.make_fun(name, :run, 3)))
+          machine.increase(Slot.COMPILED, 1)
+        end
       end
+      _                              => ()
     end
   end
 end
@@ -75,21 +83,29 @@ end
 
 # The function +run+ of a module that has these.
 foul moduleOf(functions: [Any]) -> BlockFunction do
-  # The same functions are the same module, so that it is never loaded twice.
-  let digest = BEAM.binary.encode_hex(BEAM.erlang.md5(BEAM.erlang.term_to_binary(functions)))
-  let name: Atom = BEAM.erlang.binary_to_atom("kv86_${digest}")
-  if BEAM.code.is_loaded(name) == false
+  let name = nameOf(functions)
+  load(name, functions) if !loaded?(name)
+  BEAM.erlang.make_fun(name, :run, 3)
+end
+
+private do
+  # The same functions are the same module, so that none is made twice.
+  let nameOf(functions: [Any]) -> Atom do
+    let digest = BEAM.binary.encode_hex(BEAM.erlang.md5(BEAM.erlang.term_to_binary(functions)))
+    BEAM.erlang.binary_to_atom("kv86_${digest}")
+  end
+
+  foul loaded?(name: Atom) -> Bool = BEAM.code.is_loaded(name) != false
+
+  foul load(name: Atom, functions: [Any]) -> Void do
     let head = [(:attribute, 1, :module, name), (:attribute, 1, :export, [(:run, 3)])]
     let built: (Atom, Atom, Any) = BEAM.compile.forms([...head, ...functions], [])
     let (_, _, code) = built
     BEAM.code.load_binary(name, [], code)
   end
-  BEAM.erlang.make_fun(name, :run, 3)
-end
 
-private do
-  # For each compiler. Modules are never unloaded, and Erlang has room for only
-  # so many names.
+  # Modules for each compiler. They are never unloaded, and Erlang has room for
+  # only so many names.
   let MOST = 5000
 
   # One is not enough when a program starts: hundreds of blocks are waiting then.

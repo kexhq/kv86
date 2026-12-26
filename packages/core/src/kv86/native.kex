@@ -1,10 +1,13 @@
 # Compiling: from the instructions of a block to one Erlang function.
 #
-# Only what an instruction mostly does is compiled. Whatever else can happen, a
-# page that the TLB does not know, a limit, a write beside code, leaves the
-# compiled block before the instruction has changed anything. KV86.Cpu then
-# goes on from there with the closures, as it does for the instructions that are
-# not compiled at all.
+# Only what an instruction mostly does is compiled. For the rest there are the
+# closures of KV86.Cpu, in one of two ways:
+#
+# - The closure does this one instruction, and the block goes on. So it is for
+#   an instruction that is not compiled, and for a write to the screen.
+# - The block is left before the instruction has changed anything, and the
+#   closures do all that is left of it. So it is for a page that the TLB does
+#   not know, a limit, or a jump that is not compiled.
 #
 # A function here takes the block of code that comes after what it does, and
 # passes it the +Point+ where that is. So a test can leave with all that follows
@@ -13,7 +16,6 @@ module KV86.Native
 
 using KV86.Access, as: Access
 using KV86.Cr0, as: Cr0
-using KV86.Fault, as: Fault
 using KV86.Names
 using KV86.Registers
 using KV86.Word

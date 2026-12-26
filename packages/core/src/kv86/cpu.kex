@@ -358,6 +358,8 @@ make Machine do
       # There are more blocks than counters, but few that share one run often.
       let number = Bits.and(this.peek(Slot.DECODED), Slot.COUNTERS - 1)
       this.increase(Slot.DECODED, 1)
+      # The counter may have been that of an older block.
+      this.poke(Slot.TIMES + number, 0)
       this.poke(Slot.TIMES + number, 0)
       let block = CodeBlock { ...this.decodeInstructions(at, mode, room, 0, LONGEST), number: number }
       let physical = low32(key) - Bits.shiftLeft(Slot.RAM, 2)
