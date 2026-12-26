@@ -520,6 +520,7 @@ make DecodedInstruction do
     readerOf :> Argument -> Reader
     foul readerOf(Location(w, where)) = reader(@code, where, w)
     foul readerOf(Number(number))     = { |_, _| number }
+    foul readerOf(Patched(size, at))  = { |m, _| m.physRead(size, at) }
     foul readerOf(_)                  = { |_, _| 0 }
 
     writerOf :> Argument -> Writer

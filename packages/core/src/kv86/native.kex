@@ -90,7 +90,7 @@ private do
   let NAMES = [:Eax, :Ecx, :Edx, :Ebx, :Esp, :Ebp, :Esi, :Edi]
 
   # What the function is passed besides: see +Links+.
-  let LINKS = [:Cells, :GoOn, :Leave, :Perform, :Rests]
+  let LINKS = [:Cells, :GoOn, :Leave, :Perform, :Rests, :Singles]
 
   let cell(at: Form) -> Form = callOf(:atomics, :get, [named(:Cells), at])
   let setCell(at: Form, value: Form) -> Form = callOf(:atomics, :put, [named(:Cells), at, value])
@@ -104,6 +104,7 @@ private do
     match argument do
       Location(_, where) => !memory?(where) || where.address.set?
       Number(_)          => true
+      Patched(_, _)      => true
       Distance(_)        => true
       Selector(_)        => true
       _                  => false
@@ -156,11 +157,11 @@ private do
     end
   end
 
+  let inPage(width: Integer, at: Form) -> Form
+    = width == 8 then atom(true) else operation(:"=<", cut(at, 4095), number(4096 - width / 8))
+
   # How far into its cell an address is, in bits.
   let shiftAt(at: Form) -> Form = left(cut(at, 3), number(3))
-
-  let fromCell(width: Integer, at: Form, value: Form) -> Form
-    = width == 32 then value else cut(operation(:bsr, value, shiftAt(at)), ones(width))
 
   # What +place+ has when +value+ is put in it.
   let intoCell(width: Integer, at: Form, place: Form, value: Form) -> Form do
@@ -193,8 +194,8 @@ end
 
 # What a compiled block is passed besides the registers: the machine's cells;
 # +goOn+, to run the blocks after it; +leave+, for the rest of the block by
-# closures; +perform+, for one instruction by its closure; and what is left of
-# the block at each instruction.
+# closures; +perform+, for one instruction by its closure; what is left of the
+# block at each instruction; and each instruction alone.
 type Links = Any
 
 # The functions of a module that has the block +steps+, decoded for +mode+, as
@@ -366,13 +367,13 @@ make Point do
     let newRegisters(eip: Form) -> Form
       = tuple([atom(:"KV86.State.Registers"), ...@registers, this.fullFlags, eip])
 
-    let restHere -> Form = callOf(:erlang, :element, [number(@index + 1), named(:Rests)])
+    let here(from: Atom) -> Form = callOf(:erlang, :element, [number(@index + 1), named(from)])
 
     let leftAfter -> Form = minus(named(LEFT), number(@count))
 
     # To the closures, for this instruction and those after it.
     let leave -> [Form] do
-      let go = apply(named(:Leave), [this.leftAfter, this.restHere, this.newRegisters(named(:Eip))])
+      let go = apply(named(:Leave), [this.leftAfter, this.here(:Rests), this.newRegisters(named(:Eip))])
       [...countSteps(@counted? then 0 else @count), go]
     end
 
@@ -388,7 +389,7 @@ make Point do
     # One instruction by its closure.
     let perform(step: Step, before: Integer, go: Point -> [Form]) -> [Form] do
       let counting = countSteps(@counted? then 0 else @count)
-      let result = apply(named(:Perform), [this.restHere, this.newRegisters(named(:Eip))])
+      let result = apply(named(:Perform), [this.here(:Singles), this.newRegisters(named(:Eip))])
       if step.continuation == EndBlock
         [...counting, apply(named(:GoOn), [this.leftAfter, result])]
       else
@@ -489,15 +490,25 @@ make Point do
 
     let load(width: Integer, at: Form, go: Point -> Form -> [Form]) -> [Form] do
       this.bind(cell(plus(right(at, 12), number(Slot.TLB_READ + this.user)))) do |point, page|
-        let value = cell(plus(page, right(cut(at, 4095), 2)))
-        point.require(all(differs(page, number(0)), inCell(width, at)), point.bind(fromCell(width, at, value), go))
+        let place = plus(page, right(cut(at, 4095), 2))
+        # Across two cells of the page is the rare case.
+        let whole = choose(inCell(width, at), [cell(place)], [either(cell(place), left(cell(plus(place, number(1))), number(32)))])
+        let value = width == 8 then cell(place) else whole
+        point.require(all(differs(page, number(0)), inPage(width, at)), point.bind(value) do |inner, found|
+          inner.bind(cut(operation(:bsr, found, shiftAt(at)), ones(width)), go)
+        end)
       end
     end
 
     let store(width: Integer, at: Form, value: Form, go: Point -> [Form]) -> [Form] do
-      this.bind(cell(plus(right(at, 12), number(Slot.TLB_WRITE + this.user)))) do |point, page|
-        # Below 0 there is code in the page.
-        point.require(all(below(number(0), page), inCell(width, at)), point.bind(plus(page, right(cut(at, 4095), 2))) do |inner, place|
+      this.bind(cell(plus(right(at, 12), number(Slot.TLB_WRITE + this.user)))) do |point, entry|
+        # Below 0 there is code in the page, but mostly not where this goes.
+        let page = operation(:"-", number(0), entry)
+        let map = cell(plus(number(Slot.CODE_MAP), right(minus(page, number(Slot.RAM)), 10)))
+        let chunk = right(cut(at, 4095), 7)
+        let beside = same(cut(operation(:bsr, map, chunk), 1), number(0))
+        let free = some(below(number(0), entry), all(below(entry, number(0)), beside))
+        point.require(all(inCell(width, at), free), point.bind(plus(callOf(:erlang, :abs, [entry]), right(cut(at, 4095), 2))) do |inner, place|
           [setCell(place, intoCell(width, at, place, value)), ...go(inner)]
         end)
       end
@@ -508,6 +519,13 @@ make Point do
     # -------------------------------------------------------------------------
     read :> Argument -> (Point -> Form -> [Form]) -> [Form]
     let read(Number(value), go)     = go(this, number(value))
+    let read(Patched(size, at), go) do
+      let place = Slot.RAM + Bits.shiftRight(at, 2)
+      let shift = Bits.and(at, 3) * 8
+      let first = cell(number(place))
+      let whole = shift + size > 32 then either(first, left(cell(number(place + 1)), number(32))) else first
+      this.bind(cut(right(whole, shift), ones(size)), go)
+    end
     let read(Selector(index), go)   = this.bind(cell(number(Slot.SELECTOR + index)), go)
     let read(Location(width, where), go) do
       if memory?(where)

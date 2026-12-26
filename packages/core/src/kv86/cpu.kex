@@ -34,6 +34,7 @@ record CodeBlock do
   number     : Integer = 0                     # its own, among the counters of +Slot.TIMES+
   executions : [(Execution, Integer)]
   length     : Integer                         # in bytes
+  patched    : [(Integer, Integer)] = []       # numbers in it that are read when it runs: where, and bytes
   native     : NativeBlock? = None
 end
 
@@ -73,6 +74,10 @@ private do
   end
   let blockOf([]) = CodeBlock { count: 0, executions: [], length: 0 }
 
+  placeOf : Argument -> [(Integer, Integer)]
+  let placeOf(Patched(size, at)) = [(at, size / 8)]
+  let placeOf(_)                 = []
+
   # How far into its block the first of these is.
   startOf : [(Execution, Integer)] -> Integer
   let startOf([(_, before) | _]) = before
@@ -83,7 +88,11 @@ make CodeBlock do
   private do
     let startingWith(step: Step, before: Integer, execution: Execution) -> This do
       let end? = @executions.empty?
-      New { count: @count + 1, executions: [(execution, before) | @executions], length: end? then before + step.length else @length }
+      let numbers = step.operands.into { |operand| placeOf(operand) }
+      New {
+        count: @count + 1, executions: [(execution, before) | @executions], patched: [...numbers, ...@patched],
+        length: end? then before + step.length else @length
+      }
     end
   end
 end
@@ -129,11 +138,11 @@ make Machine do
     let steps = this.decodeSteps(low32(r.eip + exec), mode, Bits.shiftRight(exec, 32) - r.eip, 0, 1)
     match compileBlock(steps, mode) do
       Just(functions) => do
-        let (cells, _, _, perform, rests) = this.links(blockOf(steps).executions)
+        let (cells, _, _, perform, rests, singles) = this.links(blockOf(steps).executions)
         let goOn: Integer -> Registers -> Registers = { |_, last| last }
         let leave: Integer -> [(Execution, Integer)] -> Registers -> Registers = { |_, rest, last| this.executeInstructions(rest, last) }
         let run = moduleOf(functions)
-        this.storeRegisters(run(1, r, (cells, goOn, leave, perform, rests)))
+        this.storeRegisters(run(1, r, (cells, goOn, leave, perform, rests, singles)))
         Ran
       end
       None            => this.step
@@ -333,9 +342,10 @@ make Machine do
       let leave: Integer -> [(Execution, Integer)] -> Registers -> Registers = do |left, rest, r|
         this.executeBlocks(left, this.executeInstructions(rest, r))
       end
-      let perform: [(Execution, Integer)] -> Registers -> Registers = { |rest, r| this.executeInstructions(rest.take(1), r) }
+      let perform: [(Execution, Integer)] -> Registers -> Registers = { |one, r| this.executeInstructions(one, r) }
       let rests = (0..executions.count).map { |i| executions.drop(i) }
-      let links: Any = (@cells, goOn, leave, perform, BEAM.erlang.list_to_tuple(rests))
+      let singles = executions.map { |execution| [execution] }
+      let links: Any = (@cells, goOn, leave, perform, BEAM.erlang.list_to_tuple(rests), BEAM.erlang.list_to_tuple(singles))
       links
     end
 
@@ -358,7 +368,7 @@ make Machine do
       let block = CodeBlock { ...this.decodeInstructions(at, mode, room, 0, LONGEST), number: number }
       let physical = low32(key) - Bits.shiftLeft(Slot.RAM, 2)
       # An instruction across two pages is decoded afresh each time.
-      this.keepCode(key, physical, physical + block.length, block) if Bits.and(at, 4095) + block.length <= 4096
+      this.keepCode(key, physical, physical + block.length, block.patched, block) if Bits.and(at, 4095) + block.length <= 4096
       block
     end
 
@@ -375,9 +385,12 @@ make Machine do
       else
         let wide? = any?(mode, Slot.WIDE_CODE)
         let left = room < 0 then 15 else room - before
+        let start = low32(at + before)
+        let page = this.peek(Bits.shiftRight(start, 12) + userOf(mode) + Slot.TLB_READ)
         let step = decodeInstruction(Code {
           m: this, mode: mode, user: userOf(mode),
-          start: low32(at + before), before: before, room: left,
+          start: start, before: before, room: left,
+          place: page == 0 then -1 else Bits.shiftLeft(page - Slot.RAM, 2) + Bits.and(start, 4095),
           wide?: wide?, far?: wide?
         })
         let past = before + step.length

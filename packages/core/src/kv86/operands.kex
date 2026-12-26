@@ -25,6 +25,7 @@ record Code do
   mode    : Integer                            # as in +Slot.MODE+
   user    : Integer                            # as in KV86.Memory
   start   : Integer                            # linear address of the first byte
+  place   : Integer = -1                       # the same in physical memory, or -1 if it is not plain
   before  : Integer                            # bytes of its block that come first
   room    : Integer                            # bytes left in the code segment
   wide?   : Bool                               # 32-bit operands
@@ -82,6 +83,7 @@ end
 # An operand that has been read.
 type Argument = Location(Integer, Operand)     # so many bits, in a register or memory
            | Number(Integer)
+           | Patched(Integer, Integer)         # a number of so many bits that the program keeps changing, in physical memory
            | Distance(Integer)                 # from the next instruction
            | Selector(Integer)                 # a segment register
            | ControlRegister(Integer)
