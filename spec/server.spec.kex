@@ -1,5 +1,8 @@
 # Machines over HTTP. With no disk, the BIOS says so and waits for a key.
+using KV86.Machine, only: [create]
+using KV86.Machines, only: [Machines, withMachine]
 using KV86.Server, only: [site]
+using KV86.Session, only: [open]
 using Net.HTTP, only: [Client, Headers, Server]
 
 record Caller do
@@ -29,8 +32,11 @@ make Caller do
 end
 
 # Runs +act+ against a server of its own. Its folder has no disk images.
-foul served(act: Caller -> Void) -> Void or! Net.NetError do
-  let server = site("spec").background("127.0.0.1", 0).try
+foul served(act: Caller -> Void) -> Void or! Net.NetError
+  = served(Machines { images: "spec" }, act)
+
+foul served(offered: Machines, act: Caller -> Void) -> Void or! Net.NetError do
+  let server = site(offered).background("127.0.0.1", 0).try
   let client = Client.open.try
   act(Caller { client: client, port: server.localAddress.port.value })
   client.close
@@ -39,6 +45,22 @@ foul served(act: Caller -> Void) -> Void or! Net.NetError do
 end
 
 describe("the server") do
+  it("shows a machine that was running already") do
+    let machine = create(2)
+    let session = open(machine)
+    session.pass(2.second)
+    let outcome = served(withMachine("spec", machine, session)) do |caller|
+      let (_, screen) = caller.get("/machines/1/screen.txt")
+      assert(screen.contains?("No bootable disk."))
+      let (found, _) = caller.get("/machines/1/cpu")
+      assert(found == 200)
+      let (_, another) = caller.post("/machines", `{"memory": 2}`)
+      assert(another.contains?(`"machine":2`))
+    end
+    assert(outcome == Ok(()))
+    session.close
+  end
+
   it("starts a machine, runs it and shows its screen") do
     let outcome = served do |caller|
       let (made, about) = caller.post("/machines", `{"memory": 2}`)

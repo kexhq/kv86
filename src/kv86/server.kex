@@ -194,8 +194,11 @@ private do
 end
 
 # What the server at +images+, a folder with disk images, answers.
-foul site(images: String) -> Rodolfo.Router do
-  let machines = Process.spawn(Machines { images: images })
+foul site(images: String) -> Rodolfo.Router = site(Machines { images: images })
+
+# The same for a program that has +offered+ already.
+foul site(offered: Machines) -> Rodolfo.Router do
+  let machines = Process.spawn(offered)
   Rodolfo.router do
     plug(localOnly)
     plug(Plug.sameOrigin())

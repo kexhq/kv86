@@ -2,6 +2,7 @@
 using KV86.Cpu, only: [registersText]
 using KV86.Disk
 using KV86.Machine
+using KV86.Machines, only: [withMachine]
 using KV86.Mcp, only: [talk]
 using KV86.Screen
 using KV86.Server, only: [site]
@@ -27,7 +28,7 @@ let CLI = OptionParser.define("kv86", "A 386 PC, with your disk images in it")
   .command("headless", "Start it without a window, for tests", ~headless)
   .command("serve", "Answer requests over HTTP, for programs to drive machines", ~serve)
   .command("mcp", "Give language models tools to use machines, over standard input", ~mcp)
-  .integer("port", None, "serve: the port to listen on, on this computer only", Just("8086"), false)
+  .integer("port", None, "start, serve: answer requests over HTTP on this port, to this computer only [serve: 8086]", None, false)
   .string("images", None, "serve, mcp: the folder with the disk images", Just("."), false)
   .integer(
     "seconds",
@@ -88,6 +89,10 @@ foul inWindow(options: ParsedOptions) -> Integer do
       1
     end
     Ok(_)          => do
+      if let Error(message) = offerMachine(machine, session, options)
+        IO.printError(message)
+        return 1
+      end
       Window.open(machine)
       Process.spawn(Speaker { machine: machine }) if !options.flagEnabled?("mute")
       session.resume
@@ -98,6 +103,17 @@ foul inWindow(options: ParsedOptions) -> Integer do
       # runs, and now and then that crashes.
       BEAM.erlang.halt(0, [(:flush, false)])
       0
+    end
+  end
+end
+
+# With --port, other programs reach the machine in the window too.
+foul offerMachine(machine: Machine, session: Server<Session>, options: ParsedOptions) -> Void or! String do
+  match options.integerValue("port") do
+    None       => Ok(())
+    Just(port) => do
+      let offered = withMachine(options.value("images", "."), machine, session)
+      site(offered).background("127.0.0.1", port).map { |_| () }.mapError(&.message)
     end
   end
 end
