@@ -58,12 +58,14 @@ compiled do
     iret
   end.try
 
-  let SERVICES = (0x10..0x1A).map do |vector|
-    assemble do
+  # Each assembled, or the first failure.
+  let SERVICES = (0x10..0x1A).reduce(Ok([])) do |done, vector|
+    let code = assemble do
       service(vector)
       iret
-    end.try
-  end
+    end
+    done.mapWith(code) { |codes, more| [...codes, more] }
+  end.try
 
   let NOTHING = assemble { iret }.try
 

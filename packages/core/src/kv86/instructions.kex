@@ -465,7 +465,7 @@ make DecodedInstruction do
       undefined
     end
   end
-  foul compile(_, _, _) = undefined
+  foul compile(_, _) = undefined
 
   private do
     # -----------------------------------------------------------------------
