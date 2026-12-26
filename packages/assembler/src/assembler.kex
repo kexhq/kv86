@@ -415,16 +415,32 @@ private do
     return None if places.count != operands.count
     let pairs = places.zip(operands)
     return None if pairs.any?(~unsized?) && !pairs.any?(~setsSize?)
-    let sizes = instruction.size.map { |size| [size] }.or([8, mode, 48 - mode])
-      .filter { |size| (size == 8) == encoding.instruction.bytes? }
-    sizes.filterMap { |size| matchSize(encoding, instruction, pairs, size) }.first
+    let sizes = match instruction.size do
+      Just(size) => (size == 8) == encoding.instruction.bytes? then [size] else []
+      None       => encoding.instruction.bytes? then [8] else [mode, 48 - mode]
+    end
+    matchSizes(encoding, instruction, pairs, sizes)
   end
 
-  let matchSize(encoding: Encoding, instruction: Instruction, pairs: [(Place, Operand)], size: Integer) -> Candidate? do
-    let opcode = encoding.opcode.last.or(0)
-    let parts = pairs.map { |place, operand| matchOperand(place, operand, size, opcode) }
-    return None if parts.any?(&.none?)
-    Just(Candidate { encoding: encoding, size: size, repeat: instruction.repeat, parts: parts.filterMap { |it| it }.flatten })
+  # In the first of +sizes+ that the operands can have.
+  matchSizes : Encoding -> Instruction -> [(Place, Operand)] -> [Integer] -> Candidate?
+  let matchSizes(_, _, _, []) = None
+  let matchSizes(encoding, instruction, pairs, [size | others]) do
+    match matchOperands(pairs, size, encoding.opcode.last.or(0)) do
+      Just(parts) => Just(Candidate { encoding: encoding, size: size, repeat: instruction.repeat, parts: parts })
+      None        => matchSizes(encoding, instruction, pairs, others)
+    end
+  end
+
+  # What all of them add. Most encodings do not match, and the first operand
+  # mostly says so.
+  matchOperands : [(Place, Operand)] -> Integer -> Integer -> [Part]?
+  let matchOperands([], _, _) = Just([])
+  let matchOperands([(place, operand) | others], size, opcode) do
+    match matchOperand(place, operand, size, opcode) do
+      Just(parts) => matchOperands(others, size, opcode).map { |rest| [...parts, ...rest] }
+      None        => None
+    end
   end
 
   # Whether an operand is memory of a size that is not said, and whether one
