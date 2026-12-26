@@ -48,6 +48,10 @@ Click in the window to give the mouse to the machine. Right Command on a Mac,
 or Right Control on any computer, takes it back; so does switching to another
 window. The title says which.
 
+Windows makes fast movements twice as long, so its pointer runs away from your
+hand. To turn that off in Windows 95, open the mouse's settings in the Control
+Panel and move the pointer's speed, under Motion, to the slowest.
+
 For a new hard disk, make an empty file and partition it from DOS:
 
 ```sh
