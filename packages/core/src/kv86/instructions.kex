@@ -24,16 +24,6 @@ using X86
 using X86.Behaviour
 using KV86.Calculation
 
-# An operand that has been read.
-type Argument = Location(Integer, Operand)     # so many bits, in a register or memory
-           | Number(Integer)
-           | Distance(Integer)                 # from the next instruction
-           | Selector(Integer)                 # a segment register
-           | ControlRegister(Integer)
-           | SpecialRegister(Integer)          # a debug or test register, by its cell
-           | FarPointer(Integer, Integer)      # a selector and an offset
-           | Missing                           # not allowed here
-
 # Far calls and jumps, in real mode and in protected mode: passed the width,
 # the selector, the offset, and where the next instruction is.
 type RealFarJump = Machine -> Registers -> Integer -> Integer -> Integer -> Integer -> Registers

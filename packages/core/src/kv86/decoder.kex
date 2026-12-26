@@ -61,10 +61,11 @@ private do
       undefined
     else
       let form = DecodedInstruction { code: code, opcode: opcode, at: at, past: reading.past, width: w }
-      match effectOf(instruction.operation) do
+      let step = match effectOf(instruction.operation) do
         Just(effect) => form.perform(effect, operands)
         None         => form.compile(instruction.operation, operands)
       end
+      Step { ...step, operation: instruction.operation, operands: operands, width: w, span: code.far? then 32 else 16 }
     end
   end
 

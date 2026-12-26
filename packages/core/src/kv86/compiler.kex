@@ -1,0 +1,70 @@
+# The process that has Erlang compile blocks, while the machine goes on with
+# their closures.
+module KV86.Compiler
+
+using KV86.Cells
+using KV86.Slot, as: Slot
+
+using KV86.State, only: [Registers]
+
+# A compiled block.
+type BlockFunction = Integer -> Registers -> Any -> Registers
+
+record Compiler do
+  finished : Any                               # an Erlang table: functions by the keys of their blocks
+  count    : Integer = 0
+end
+
+# A process that compiles for this one. What it has finished is in a table and
+# not in an answer, as it may be busy with the next block.
+foul startCompiler -> Compilation do
+  let finished: Any = BEAM.ets.new(:finished, [:public])
+  Compilation { server: Process.spawn(Compiler { finished: finished }), finished: finished }
+end
+
+record Compilation do
+  server   : Server<Compiler>
+  finished : Any
+end
+
+make Compilation do
+  # Has the functions of the block +key+ compiled. +Slot.COMPILED+ of the machine
+  # goes up when they are.
+  foul request(machine: Machine, key: Integer, functions: [Any]) -> Void = @server.build(machine, key, functions)
+
+  # What is finished, once.
+  foul takeFinished -> [(Integer, BlockFunction)] do
+    let all: [(Integer, BlockFunction)] = BEAM.ets.tab2list(@finished)
+    all.each { |key, _| BEAM.ets.delete(@finished, key) }
+    all
+  end
+end
+
+serving Compiler do
+  foul async slot build(machine: Machine, key: Integer, functions: [Any]) do
+    if @count < MOST
+      BEAM.ets.insert(@finished, (key, moduleOf(functions)))
+      new.count = @count + 1
+      machine.increase(Slot.COMPILED, 1)
+    end
+  end
+end
+
+# The function +run+ of a module that has these.
+foul moduleOf(functions: [Any]) -> BlockFunction do
+  # The same functions are the same module, so that it is never loaded twice.
+  let digest = BEAM.binary.encode_hex(BEAM.erlang.md5(BEAM.erlang.term_to_binary(functions)))
+  let name: Atom = BEAM.erlang.binary_to_atom("kv86_${digest}")
+  if BEAM.code.is_loaded(name) == false
+    let head = [(:attribute, 1, :module, name), (:attribute, 1, :export, [(:run, 3)])]
+    let built: (Atom, Atom, Any) = BEAM.compile.forms([...head, ...functions], [:report_errors])
+    let (_, _, code) = built
+    BEAM.code.load_binary(name, [], code)
+  end
+  BEAM.erlang.make_fun(name, :run, 3)
+end
+
+private do
+  # Modules are never unloaded, and Erlang has room for only so many names.
+  let MOST = 5000
+end

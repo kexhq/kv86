@@ -18,6 +18,7 @@ using KV86.State
 using KV86.Operands
 using KV86.Segments
 using KV86.Bios
+using X86, only: [Operation, Undefined]
 
 private do
   let TASKS = [
@@ -57,7 +58,14 @@ record Step do
   continuation : Continuation
   length       : Integer
   execution    : Execution
+  operation    : Operation = Undefined
+  operands     : [Argument] = []
+  width        : Integer = 32                  # of its operands, if they do not say
+  span         : Integer = 32                  # of its addresses
 end
+
+# The end of a block that has not set EIP.
+let finish -> Step = Step { continuation: EndBlock, length: 0, execution: Finish }
 
 foul undefined -> Step = Step { continuation: EndBlock, length: 0, execution: OnRegisters({ |_, _| fault(Fault.INVALID_OPCODE) }) }
 

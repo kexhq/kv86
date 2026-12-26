@@ -58,15 +58,36 @@ foul immediate(code: Code, at: Integer, width: Integer) -> Integer do
   value
 end
 
+# An offset within a segment, of two registers (-1 for none) and a number:
+# base + index * 2^scale + displacement, and of that the bits of +mask+.
+record Address do
+  base         : Integer = -1
+  index        : Integer = -1
+  scale        : Integer = 0
+  displacement : Integer = 0
+  mask         : Integer
+end
+
 # A register or a place in memory, as ModRM names it.
 record Operand do
   field   : Integer                            # the middle three bits
   index   : Integer                            # the register, or -1 for memory
   offset  : Registers -> Integer               # the address within the segment
+  address : Address? = None                    # the same as data, if it can be said so
   segment : Integer
   flat?   : Bool = false                       # the segment is all of memory
   past    : Integer                            # where the next byte is
 end
+
+# An operand that has been read.
+type Argument = Location(Integer, Operand)     # so many bits, in a register or memory
+           | Number(Integer)
+           | Distance(Integer)                 # from the next instruction
+           | Selector(Integer)                 # a segment register
+           | ControlRegister(Integer)
+           | SpecialRegister(Integer)          # a debug or test register, by its cell
+           | FarPointer(Integer, Integer)      # a selector and an offset
+           | Missing                           # not allowed here
 
 # Register number +index+ as an operand.
 let registerOperand(index: Integer) -> Operand
@@ -88,7 +109,7 @@ foul operand(code: Code, at: Integer) -> Operand do
 end
 
 # The operand in memory that has its offset in the instruction.
-let memoryOperand(code: Code, offset: Integer) -> Operand = operandInMemory(code, 0, { |_| offset }, DS, 0)
+let memoryOperand(code: Code, offset: Integer) -> Operand = operandInMemory(code, 0, Address { displacement: offset, mask: 0xFFFFFFFF }, DS, 0)
 
 # The operand in memory that the bit number in register +index+ picks: it
 # reaches beyond the one at +where+, either way.
@@ -98,6 +119,7 @@ foul bitOperand(code: Code, where: Operand, index: Integer) -> Operand do
   let span = code.far? then 32 else 16
   Operand {
     ...where,
+    address: None,
     offset: do |r|
       let words = Bits.shiftRight(signed(r.reg(w, index), w), (w == 32 then 5 else 4))
       Bits.and(offset(r) + words * (w / 8), ones(span))
@@ -185,21 +207,21 @@ private do
     let absolute? = mode == 0 && rm == 6
     let size = absolute? then 16 else mode * 8
     let displacement = size == 0 then 0 else signed(immediate(code, at, size), size)
-    let (offset, segment) = if absolute?
-      (fixedOffset(Bits.and(displacement, 0xFFFF)), 3)
+    let (address, segment) = if absolute?
+      (Address { displacement: displacement, mask: 0xFFFF }, 3)
     else
       match rm do
-        0 => (twoRegisterOffset(3, 6, displacement, 0xFFFF), 3)
-        1 => (twoRegisterOffset(3, 7, displacement, 0xFFFF), 3)
-        2 => (twoRegisterOffset(5, 6, displacement, 0xFFFF), 2)
-        3 => (twoRegisterOffset(5, 7, displacement, 0xFFFF), 2)
-        4 => (registerOffset(6, displacement, 0xFFFF), 3)
-        5 => (registerOffset(7, displacement, 0xFFFF), 3)
-        6 => (registerOffset(5, displacement, 0xFFFF), 2)
-        _ => (registerOffset(3, displacement, 0xFFFF), 3)
+        0 => (twoRegisters(BX, SI, displacement), DS)
+        1 => (twoRegisters(BX, DI, displacement), DS)
+        2 => (twoRegisters(BP, SI, displacement), SS)
+        3 => (twoRegisters(BP, DI, displacement), SS)
+        4 => (Address { base: SI, displacement: displacement, mask: 0xFFFF }, DS)
+        5 => (Address { base: DI, displacement: displacement, mask: 0xFFFF }, DS)
+        6 => (Address { base: BP, displacement: displacement, mask: 0xFFFF }, SS)
+        _ => (Address { base: BX, displacement: displacement, mask: 0xFFFF }, DS)
       end
     end
-    operandInMemory(code, field, offset, segment, at + size / 8)
+    operandInMemory(code, field, address, segment, at + size / 8)
   end
 
   foul address32(code: Code, at: Integer, mode: Integer, rm: Integer, field: Integer) -> Operand do
@@ -210,47 +232,44 @@ private do
     let size = absolute? || mode == 2 then 32 else mode * 8
     let displacement = size == 0 then 0 else signed(immediate(code, rest, size), size)
     let segment = (base == 4 || base == 5) && !absolute? then 2 else 3
-    let offset = if sib < 0
-      absolute? then fixedOffset(low32(displacement)) else registerOffset(base, displacement, 0xFFFFFFFF)
+    let chosen = absolute? then -1 else base
+    let index = sib < 0 then 4 else Bits.and(Bits.shiftRight(sib, 3), 7)
+    let plain = Address { displacement: displacement, mask: 0xFFFFFFFF }
+    let address = if index != 4
+      Address { ...plain, base: chosen, index: index, scale: Bits.shiftRight(sib, 6) }
+    elif sib < 0
+      Address { ...plain, base: chosen }
     else
-      scaledOffset(
-        absolute? then -1 else base,
-        Bits.and(Bits.shiftRight(sib, 3), 7),
-        Bits.shiftRight(sib, 6),
-        displacement
-      )
+      # No index: a 386 scales the base instead, which Intel leaves out.
+      Address { ...plain, index: chosen, scale: Bits.shiftRight(sib, 6) }
     end
-    operandInMemory(code, field, offset, segment, rest + size / 8)
+    operandInMemory(code, field, address, segment, rest + size / 8)
   end
 
-  let operandInMemory(code: Code, field: Integer, offset: Registers -> Integer, segment: Integer, past: Integer) -> Operand do
+  let operandInMemory(code: Code, field: Integer, address: Address, segment: Integer, past: Integer) -> Operand do
     let chosen = code.segment < 0 then segment else code.segment
     let flat? = any?(code.mode, Bits.shiftLeft(Slot.FLAT, chosen))
-    Operand { field: field, index: -1, offset: offset, segment: chosen, flat?: flat?, past: past }
+    Operand {
+      field: field, index: -1, offset: offsetAt(address), address: Just(address),
+      segment: chosen, flat?: flat?, past: past
+    }
   end
 
-  let fixedOffset(at: Integer) -> (Registers -> Integer) = { |_| at }
+  let twoRegisters(base: Integer, index: Integer, displacement: Integer) -> Address
+    = Address { base: base, index: index, displacement: displacement, mask: 0xFFFF }
 
-  let registerOffset(base: Integer, displacement: Integer, mask: Integer) -> (Registers -> Integer) do
-    { |r| Bits.and(r.reg(32, base) + displacement, mask) }
-  end
-
-  let twoRegisterOffset(first: Integer, second: Integer, displacement: Integer, mask: Integer) -> (Registers -> Integer) do
-    { |r| Bits.and(r.reg(32, first) + r.reg(32, second) + displacement, mask) }
-  end
-
-  let scaledOffset(base: Integer, index: Integer, scale: Integer, displacement: Integer) -> (Registers -> Integer) do
-    if index == 4
-      # No index: a 386 scales the base instead, which Intel leaves out.
-      if base < 0
-        fixedOffset(low32(displacement))
-      else
-        { |r| low32(Bits.shiftLeft(r.reg(32, base), scale) + displacement) }
-      end
+  # The function that works out an address.
+  let offsetAt(address: Address) -> (Registers -> Integer) do
+    let Address { base, index, scale, displacement, mask } = address
+    if index < 0 && base < 0
+      let at = Bits.and(displacement, mask)
+      { |_| at }
+    elif index < 0
+      { |r| Bits.and(r.reg(32, base) + displacement, mask) }
     elif base < 0
-      { |r| low32(Bits.shiftLeft(r.reg(32, index), scale) + displacement) }
+      { |r| Bits.and(Bits.shiftLeft(r.reg(32, index), scale) + displacement, mask) }
     else
-      { |r| low32(r.reg(32, base) + Bits.shiftLeft(r.reg(32, index), scale) + displacement) }
+      { |r| Bits.and(r.reg(32, base) + Bits.shiftLeft(r.reg(32, index), scale) + displacement, mask) }
     end
   end
 

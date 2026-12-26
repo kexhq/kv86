@@ -91,6 +91,8 @@ let STOP    = 482                            # 1 when the machine was turned off
 let DATE    = 483                            # when CLOCK was 0: seconds since 1970, local time
 let ORIGIN  = 484                            # the host's clock when CLOCK was 0
 let POST    = 485                            # 1 to show the start screen; see KV86.Post
+let COMPILED = 486                           # blocks that KV86.Compiler has finished
+let DECODED = 487                            # blocks so far
 let INPUT   = 512                            # 512 events
 
 # Video adapter registers.
@@ -133,4 +135,6 @@ let VRAM      = 4218880                      # 256K offsets, four planes to a sl
 let CARD_RAM  = 4481024                      # the network card's 16 KB, four bytes to a slot
 let LEAVING   = 4485120                      # 16 frames it has sent, of 384
 let ARRIVING  = 4491264                      # and 16 for it
-let RAM       = 4497408                      # little-endian doublewords
+let TIMES     = 4497408                      # how often a block has run, by its number
+let COUNTERS  = 65536                        # so many
+let RAM       = 4562944                      # little-endian doublewords
