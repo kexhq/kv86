@@ -1,6 +1,6 @@
 # kv86
 
-A i386 PC emulator written in Kex: processor, chipset, VGA, BIOS, disks, keyboard and
+A 486 PC emulator written in Kex: processor, chipset, VGA, BIOS, disks, keyboard and
 mouse.
 
 ![An MS-DOS 6.22 prompt in a window on Windows 3.11](screenshots/windows.png)
@@ -35,7 +35,7 @@ not given.
 
 ![The start screen: a biscuit, a memory count and the drives](screenshots/post.png)
 
-The start screen is a program for the 386 in the machine's ROM, written with
+The start screen is a program for the 486 in the machine's ROM, written with
 `packages/assembler`; its pictures are drawn with letters in
 `packages/core/src/kv86/art.kex`. Any key skips the tests, and `--quick` the
 whole screen. `headless` shows it only with `--post`.
@@ -155,10 +155,11 @@ a game. Images stay as they are unless `scratch` is `false`.
 
 ## What is in the machine
 
-- An 80386: real, protected and virtual 8086 mode, paging, task switching,
-  privilege levels, debug traps.
-- An 80387: 80-bit registers, every rounding and precision, the errors, and the
-  sines, logarithms and arctangents.
+- An 80486: real, protected and virtual 8086 mode, paging, task switching,
+  privilege levels, debug traps. `CPUID` says `GenuineKexVM`. It has no cache,
+  and never checks alignment.
+- Its coprocessor, as the 80387: 80-bit registers, every rounding and
+  precision, the errors, and the sines, logarithms and arctangents.
 - Two 8259 interrupt controllers, an 8254 timer, a CMOS clock, a PS/2 keyboard
   and mouse.
 - A Tseng ET4000 with 1 MB: all of VGA's modes, 800 by 600 in 16 colours (mode
@@ -212,10 +213,12 @@ tey test --workspace
 runs the specs. Two larger suites are not part of the package:
 
 - [SingleStepTests/80386](https://github.com/SingleStepTests/80386), recorded
-  from a real 386: `tey vectors v1_ex_real_mode --limit 500`.
+  from a real 386: `tey vectors v1_ex_real_mode --limit 500`. What only a 486
+  has is in `packages/core/spec/i486.spec.kex`.
 - [test386.asm](https://github.com/barotto/test386.asm), for protected mode.
-  Build it with `POST_PORT` 80h and `OUT_PORT` E9h; `tey rom test386.bin`
-  ends with code FF, and prints what its reference file holds.
+  Build it with `POST_PORT` 80h and `OUT_PORT` E9h;
+  `tey rom test386.bin --limit 40000` ends with code FF, and prints what its
+  reference file holds.
 
 ## Measure it
 

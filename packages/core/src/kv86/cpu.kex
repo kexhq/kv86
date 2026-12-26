@@ -5,6 +5,7 @@ module KV86.Cpu
 using KV86.Coprocessor, only: [resetCoprocessor]
 using KV86.Access, as: Access
 using KV86.Cr0, as: Cr0
+using KV86.Identity, as: Identity
 using KV86.Fault, as: Fault
 using X86.Flag, as: Flag
 using KV86.Names
@@ -41,7 +42,7 @@ make Machine do
   foul resetRegisters -> Void do
     (1..90).each { |cell| this.poke(cell, 0) if cell != Slot.A20 && cell != Slot.RAM_TOP && cell != Slot.CLOCK }
     this.poke(Slot.CR0, Cr0.EXTENSION)
-    this.poke(Slot.EDX, 0x0308)                    # a 386DX, stepping D1
+    this.poke(Slot.EDX, Identity.SIGNATURE)
     this.poke(Slot.IDT_LIMIT, 0x3FF)
     this.poke(Slot.GDT_LIMIT, 0xFFFF)
     this.poke(Slot.SAVED_ESP, -1)

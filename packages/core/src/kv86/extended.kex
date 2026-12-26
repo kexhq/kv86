@@ -5,6 +5,7 @@ module KV86.Extended
 using KV86.Cells
 using KV86.Access, as: Access
 using KV86.Cr0, as: Cr0
+using KV86.Identity
 using KV86.Fault, as: Fault
 using X86.Flag, as: Flag
 using KV86.Names
@@ -115,7 +116,13 @@ make Registers do
     fault(Fault.PROTECTION, 0) if !real? && m.virtual? && m.ioLevel < 3
     let io = real? || cpl == 0 then Flag.IO_LEVEL else 0
     let enable = real? || cpl <= m.ioLevel then Flag.INTERRUPT else 0
-    this.withoutTop(m, w / 8).withEflags(m, this.stackTop(m, w), Flag.UNPRIVILEGED + io + enable)
+    this.withoutTop(m, w / 8).withEflags(m, this.stackTop(m, w), Bits.and(Flag.UNPRIVILEGED + io + enable, ones(w)))
+  end
+
+  # CPUID.
+  let withIdentity -> This do
+    let (eax, ebx, ecx, edx) = identify(@eax)
+    New { eax: eax, ebx: ebx, ecx: ecx, edx: edx }
   end
 
   # MUL and IMUL into AX, DX:AX or EDX:EAX.
@@ -136,16 +143,21 @@ make Registers do
     let number = this.accumulatorPair(w)
     let quotient = number / by
     fault(Fault.DIVIDE) if quotient > ones(w)
-    this.withQuotient(w, quotient, number % by)
+    let rest = number % by
+    this.withQuotient(w, quotient, rest).withFlags(divisionFlags(w, quotient, rest, by))
   end
 
   foul divideAccumulatorSigned(w: Integer, by: Integer) -> This do
     fault(Fault.DIVIDE) if by == 0
     let number = this.accumulatorPair(w)
     let whole = number - Bits.shiftLeft(Bits.and(number, Bits.shiftLeft(1, 2 * w - 1)), 1)
-    let quotient = whole / signed(by, w)
+    let divisor = signed(by, w)
+    let quotient = whole / divisor
     fault(Fault.DIVIDE) if quotient != signed(quotient, w)
-    this.withQuotient(w, Bits.and(quotient, ones(w)), Bits.and(whole % signed(by, w), ones(w)))
+    let rest = whole % divisor
+    this
+      .withQuotient(w, Bits.and(quotient, ones(w)), Bits.and(rest, ones(w)))
+      .withFlags(divisionFlagsSigned(w, whole, rest, divisor))
   end
 
   # BSF and BSR. The destination keeps its value when no bit is set.
@@ -288,9 +300,10 @@ make Machine do
   setControl :> Integer -> Integer -> Void
   foul setControl(0, value) do
     fault(Fault.PROTECTION, 0) if any?(value, Cr0.PAGING) && !any?(value, Cr0.PROTECTED)
+    fault(Fault.PROTECTION, 0) if any?(value, Cr0.WRITE_AROUND) && !any?(value, Cr0.NO_CACHE)
     let old = this.peek(Slot.CR0)
-    this.poke(Slot.CR0, Bits.or(Bits.and(value, Cr0.PAGING + 0xF), Cr0.EXTENSION))
-    this.flushTlb if any?(Bits.xor(old, value), Cr0.PAGING + Cr0.PROTECTED)
+    this.poke(Slot.CR0, Bits.or(Bits.and(value, Cr0.WRITABLE), Cr0.EXTENSION))
+    this.flushTlb if any?(Bits.xor(old, value), Cr0.PAGING + Cr0.PROTECTED + Cr0.WRITE_PROTECT)
   end
   foul setControl(2, value) = this.poke(Slot.CR2, value)
   foul setControl(_, value) do

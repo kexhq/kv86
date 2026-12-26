@@ -211,7 +211,7 @@ make Registers do
       .push(m, 16, Bits.and(this.eflags(m), 0xFFFF))
       .push(m, 16, m.peek(Slot.SELECTOR + CS))
       .push(m, 16, Bits.and(following, 0xFFFF))
-    m.setSystem(without(m.peek(Slot.SYSTEM), Flag.TRAP + Flag.INTERRUPT))
+    m.setSystem(without(m.peek(Slot.SYSTEM), Flag.TRAP + Flag.INTERRUPT + Flag.ALIGNMENT))
     pushed.jumpReal(m, Bits.shiftRight(target, 16), Bits.and(target, 0xFFFF))
   end
 
@@ -219,7 +219,7 @@ make Registers do
     let flags = m.readStackAt(@esp, width, width / 4)
     this
       .returnReal(m, width, width / 8)
-      .withEflags(m, flags, width == 32 then 0x17FD5 else 0x7FD5)
+      .withEflags(m, flags, Bits.and(without(Flag.ALL, Flag.VIRTUAL), ones(width)))
   end
 end
 
@@ -310,8 +310,7 @@ make Machine do
       if this.virtual?
         fault(Fault.PROTECTION, 0) if this.ioLevel < 3
         this.storeRegisters(this.registers.returnReal(this, width, size))
-        let mask = Flag.UNPRIVILEGED + Flag.INTERRUPT
-        this.setEflags(flags, width == 32 then mask + Flag.RESUME else mask)
+        this.setEflags(flags, Bits.and(Flag.UNPRIVILEGED + Flag.INTERRUPT + Flag.RESUME, ones(width)))
       elif width == 32 && any?(flags, Flag.VIRTUAL) && this.peek(Slot.CPL) == 0
         this.returnToVirtual(selector, offset, flags)
       else
@@ -319,7 +318,7 @@ make Machine do
         let cpl = this.peek(Slot.CPL)
         let io = cpl == 0 then Flag.IO_LEVEL else 0
         let enable = cpl <= this.ioLevel then Flag.INTERRUPT else 0
-        let mask = Flag.UNPRIVILEGED + io + enable + (width == 32 then Flag.RESUME else 0)
+        let mask = Bits.and(Flag.UNPRIVILEGED + io + enable + Flag.RESUME, ones(width))
         this.returnToSegment(width, selector, offset, 3 * size, 0)
         this.setEflags(flags, mask)
       end

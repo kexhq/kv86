@@ -1,6 +1,6 @@
 # The start screen: what a PC of the nineties showed while it tested itself.
 #
-# It is a program for the 386, at F000:0000 in the ROM. It finds out what it
+# It is a program for the 486, at F000:0000 in the ROM. It finds out what it
 # says through the BIOS, as any program would: the memory by interrupt 15h
 # and the drives by interrupt 13h. A key skips the waiting. At the end it asks
 # KV86.Bios.serve to go on, with service 77h.
@@ -303,11 +303,11 @@ compiled do
     line(4, 25, WHITE, "Pragmatically functional.")
     line(5, 25, GREY, "https://kex.run")
     line(8, 2, GREY, "Main Processor  : ")
-    line(8, 20, WHITE, "GenuineKex 80386DX")
+    line(8, 20, WHITE, "GenuineKex 80486DX2")
     line(9, 2, GREY, "Coprocessor     : ")
-    line(9, 20, WHITE, "GenuineKex 80387")
+    line(9, 20, WHITE, "Integrated")
     line(27, 2, GREY, "Press any key to skip the tests")
-    line(28, 2, GREY, "12/22/94-i386-KV86-2A5KEX86C-00")
+    line(28, 2, GREY, "12/22/94-i486-KV86-2A5KEX86C-00")
     END
   label("memory")
     line(10, 2, GREY, "Memory Testing  : ")

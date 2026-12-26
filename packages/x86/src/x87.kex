@@ -181,3 +181,8 @@ end
 # The instruction that +opcode+ and the ModRM byte after it make, if any.
 let meaning(opcode: Integer, modrm: Integer) -> Instruction?
   = ESCAPES.get(opcode * 256 + (modrm < 0xC0 then modrm / 8 % 8 else modrm))
+
+# Whether an instruction reports the errors of those before it. The others are
+# there to look into them, or to forget them.
+let waits?(opcode: Integer, modrm: Integer) -> Bool
+  = !meaning(opcode, modrm).map { |each| [Fclex, Finit, Fstcw, Fstsw, Fstenv, Fsave].contains?(each.operation) }.or(false)

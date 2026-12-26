@@ -1,4 +1,4 @@
-# A 386 PC as a library. +KV86.Machine.create+ makes a machine, and
+# A 486 PC as a library. +KV86.Machine.create+ makes a machine, and
 # +KV86.Session.open+ gives it a process of its own, which runs it on request:
 #
 #   using KV86.Screen, only: [text]

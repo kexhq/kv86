@@ -1,6 +1,6 @@
 package "kv86" do
   version("0.1.0")
-  description("A 386 PC in a window: runs DOS and protected-mode software from disk images")
+  description("A 486 PC in a window: runs DOS and protected-mode software from disk images")
   license("MIT")
   kex(">= 0.4.0-rc.7")
 

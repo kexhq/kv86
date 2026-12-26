@@ -50,6 +50,10 @@ private do
   let numberOf(Known(number)) = { |_, _, _, _| number }
   let numberOf(AllOnes)       = { |w, _, _, _| ones(w) }
   let numberOf(Carry)         = { |_, _, _, flags| carry(flags) }
+  let numberOf(Reversed(value)) do
+    let number = numberOf(value)
+    { |w, a, b, flags| Bits.and(reverseBytes(number(w, a, b, flags)), ones(w)) }
+  end
   let numberOf(value) do
     let run = calculation(value)
     do |w, a, b, flags|

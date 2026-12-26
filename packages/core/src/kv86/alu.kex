@@ -140,6 +140,30 @@ let multiplySigned(width: Integer, a: Integer, b: Integer) -> ValueAndFlags do
 end
 
 # ---------------------------------------------------------------------------
+# Division
+# ---------------------------------------------------------------------------
+# Intel calls the flags after a division undefined, but a 386 always leaves those
+# of the last step of the long division it does. Programs tell processors apart
+# by them.
+
+# The last step of DIV takes +by+ from what is left. The quotient ends in 1 if it
+# went in, and what was left is then the remainder and +by+.
+let divisionFlags(width: Integer, quotient: Integer, remainder: Integer, by: Integer) -> Integer do
+  let left = Bits.and(quotient, 1) == 1 then remainder + by else remainder
+  let (_, flags) = subtract(width, Bits.and(left, ones(width)), by, 0)
+  flags
+end
+
+# The last step of IDIV brings what is left one +by+ nearer to 0. A negative
+# number that divides evenly has one +by+ left, the others the remainder.
+let divisionFlagsSigned(width: Integer, number: Integer, remainder: Integer, by: Integer) -> Integer do
+  let left = number < 0 && remainder == 0 then 0 - by.abs else remainder
+  let nearer = number < 0 == by < 0 then ~subtract else ~add
+  let (_, flags) = nearer(width, Bits.and(left, ones(width)), Bits.and(by, ones(width)), 0)
+  flags
+end
+
+# ---------------------------------------------------------------------------
 # Decimal adjustment
 # ---------------------------------------------------------------------------
 

@@ -16,6 +16,13 @@ let bit(a: Integer, index: Integer) -> Integer = Bits.and(Bits.shiftRight(a, ind
 # The low 32 bits of +a+: an address past the top wraps around to 0.
 let low32(a: Integer) -> Integer = Bits.and(a, 0xFFFFFFFF)
 
+# The four bytes of +a+ in the opposite order.
+let reverseBytes(a: Integer) -> Integer do
+  let outer = Bits.or(Bits.shiftLeft(Bits.and(a, 0xFF), 24), Bits.and(Bits.shiftRight(a, 24), 0xFF))
+  let inner = Bits.or(Bits.shiftLeft(Bits.and(a, 0xFF00), 8), Bits.and(Bits.shiftRight(a, 8), 0xFF00))
+  Bits.or(outer, inner)
+end
+
 # All ones in +width+ bits.
 ones : Integer -> Integer
 let ones(8)  = 0xFF

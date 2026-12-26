@@ -23,7 +23,7 @@ private do
   let WITH_HANDSHAKE = ["2025-11-25", "2025-06-18", "2025-03-26"]
 
   let ABOUT = `
-    These are 386 PCs, without a disk unless you give them one: see "images", then "start".
+    These are 486 PCs, without a disk unless you give them one: see "images", then "start".
     A machine stands still between calls, and all seconds are on its own clock.
     Wait for a text such as a prompt with "wait"; in a graphics mode "run" and look.
     Use "type" for text and "press" for all other keys, and to hold keys down in games.

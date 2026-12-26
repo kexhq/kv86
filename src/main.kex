@@ -13,7 +13,7 @@ using KV86.Window, except: [open]
 using KV86.Cells, only: [peek]
 using OptionParser
 
-let CLI = OptionParser.define("kv86", "A 386 PC, with your disk images in it")
+let CLI = OptionParser.define("kv86", "A 486 PC, with your disk images in it")
   .flag("help", Just('h'), "Show this help")
   .string("fda", Just('a'), "Floppy disk image for drive A:", None, false)
   .string("fdb", Just('b'), "Floppy disk image for drive B:", None, false)

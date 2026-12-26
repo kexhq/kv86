@@ -129,6 +129,16 @@ make Machine do
     address
   end
 
+  # Forgets how to get to the page of +at+. Its entries stay in the log, where
+  # a second time does no harm.
+  foul forgetPage(at: Integer) -> Void do
+    let page = Bits.shiftRight(at, 12)
+    [Slot.TLB_READ, Slot.TLB_WRITE].each do |table|
+      this.poke(table + page, 0)
+      this.poke(table + page + Slot.USER, 0)
+    end
+  end
+
   # Forgets every translation.
   foul flushTlb -> Void do
     var i = this.peek(Slot.LOGGED) - 1
@@ -292,9 +302,11 @@ make Machine do
       let entryAt = Bits.and(directory, 0xFFFFF000) + Bits.shiftLeft(page, 2)
       let entry = this.physRead(32, entryAt)
       this.pageFault(at, code) if !any?(entry, PAGE_PRESENT)
-      # A 386 supervisor may write any page: there is no CR0.WP.
       let rights = Bits.and(directory, entry)
-      if user != 0 && (!any?(rights, PAGE_USER) || (write == 1 && !any?(rights, PAGE_WRITABLE)))
+      let hidden? = user != 0 && !any?(rights, PAGE_USER)
+      # The system may write any page, unless it asked for them to be protected.
+      let strict? = user != 0 || any?(this.peek(Slot.CR0), Cr0.WRITE_PROTECT)
+      if hidden? || (write == 1 && strict? && !any?(rights, PAGE_WRITABLE))
         this.pageFault(at, code + PAGE_PRESENT)
       end
       this.physWrite(32, directoryAt, Bits.or(directory, PAGE_USED)) if !any?(directory, PAGE_USED)

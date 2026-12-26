@@ -9,6 +9,7 @@
 module KV86.Coprocessor
 
 using KV86.Cells
+using KV86.Cr0, as: Cr0
 using KV86.Curves
 using KV86.Devices, only: [raiseInterrupt]
 using KV86.Floating
@@ -17,7 +18,7 @@ using KV86.Operands
 using KV86.Slot, as: Slot
 using KV86.State
 using KV86.Word
-using X87, except: [meaning]
+using X87, except: [meaning, waits?]
 
 private do
   # Every register takes two cells: its 64 significant bits, and above them its
@@ -208,6 +209,10 @@ make Machine do
     this.poke(EMPTY, 0xFF)
   end
 
+  # Whether an instruction had an error that is not masked, and nobody has
+  # cleared it.
+  foul coprocessorFailed? -> Bool = any?(this.peek(STATUS), ERROR)
+
   private do
     # -----------------------------------------------------------------------
     # The words
@@ -231,14 +236,16 @@ make Machine do
     end
 
     # Adds to the status word what an instruction did. An error that is not
-    # masked interrupts, over line 13, as on an AT.
+    # masked interrupts over line 13, as on an AT, or waits for the next
+    # instruction to fault, as CR0 says.
     foul recordErrors(what: Integer) -> Void do
       let before = this.peek(STATUS)
       let known = Bits.or(Bits.and(before, 0xFFFFFFFF - C1 - ERROR), what)
       let loose? = any?(Bits.and(known, ERRORS), Bits.xor(Bits.and(this.peek(CONTROL), ERRORS), ERRORS))
       let after = loose? then Bits.or(known, ERROR) else known
       this.poke(STATUS, after) if after != before
-      this.raiseInterrupt(13) if loose? && !any?(before, 0x80)
+      let interrupts? = !any?(this.peek(Slot.CR0), Cr0.NUMERIC_ERROR)
+      this.raiseInterrupt(13) if loose? && interrupts? && !any?(before, 0x80)
     end
 
     # The four conditions, after a comparison and its like.

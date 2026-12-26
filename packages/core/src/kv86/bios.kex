@@ -1,7 +1,7 @@
 # The BIOS: a ROM of small stubs, and the services behind them in Kex.
 #
 # Every interrupt vector points at a stub in the ROM. Where it needs a
-# service it runs the bytes 0F 3F n, which no 386 has and the decoder takes
+# service it runs the bytes 0F 3F n, which no 486 has and the decoder takes
 # as a call to +serve+, only inside the ROM. The stubs, in
 # KV86.Rom, do what must be seen to happen by whoever watches the ports, such
 # as the end of an interrupt, in real instructions.
