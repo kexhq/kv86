@@ -103,14 +103,15 @@ foul set(m: Machine, start: State) -> Void do
 end
 
 # The flags Intel leaves undefined after an instruction, by its mnemonic: OF
-# 800h, SF 80h, ZF 40h, AF 10h, PF 4, CF 1.
-let undefinedFlags(name: String) -> Integer do
+# 800h, SF 80h, ZF 40h, AF 10h, PF 4, CF 1. Those a division leaves are known,
+# but not those of one that faults.
+let undefinedFlags(name: String, faults?: Bool) -> Integer do
   let prefixes = ["lock", "o32", "a32", "rep", "repe", "repne", "cs", "ds", "es", "fs", "gs", "ss"]
   match name.split(" ").find { |word| !prefixes.contains?(word) }.or("") do
     "bt", "bts", "btr", "btc" => 0x894
     "bsf", "bsr"              => 0x895
     "mul", "imul"             => 0xD4
-    "div", "idiv"             => 0x8D5
+    "div", "idiv"             => faults? then 0x8D5 else 0
     "shld", "shrd"            => 0x810
     _                         => 0
   end
@@ -163,16 +164,17 @@ foul test(m: Machine, data: Any, fileMasks: Values, show?: Bool) -> Bool? do
   let last = state(payload(parts, "FINA"))
   let own = registers(payload(chunks(payload(parts, "FINA"), 0), "RM32"))
   let name: String = BEAM.erlang.binary_part(payload(parts, "NAME"), 4, size(payload(parts, "NAME")) - 4)
+  let exception = payload(parts, "EXCP")
+  let faults? = size(exception) > 0
   let given = own.empty? then fileMasks else own
-  let masks = given.put(17, Bits.and(given.get(17).or(0xFFFFFFFF), Bits.xor(undefinedFlags(name), 0xFFFFFFFF)))
+  let masks = given.put(17, Bits.and(given.get(17).or(0xFFFFFFFF), Bits.xor(undefinedFlags(name, faults?), 0xFFFFFFFF)))
   let addresses = [...first.ram, ...last.ram]
   # Nothing answers at most ports of the recorded machine.
   let input? = name.contains?("in ") || name.contains?("ins")
   if input? || addresses.any? { |at, _| at >= 0xA0000 && at < 0x100000 }
     None
   else
-    let exception = payload(parts, "EXCP")
-    let flagsAt = size(exception) == 0 then -10 else word(exception, 1)
+    let flagsAt = faults? then word(exception, 1) else -10
     set(m, first)
     finished(m, 100)
     let wrong = differences(m, first, last, masks, flagsAt)

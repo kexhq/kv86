@@ -136,16 +136,21 @@ make Registers do
     let number = this.accumulatorPair(w)
     let quotient = number / by
     fault(Fault.DIVIDE) if quotient > ones(w)
-    this.withQuotient(w, quotient, number % by)
+    let rest = number % by
+    this.withQuotient(w, quotient, rest).withFlags(divisionFlags(w, quotient, rest, by))
   end
 
   foul divideAccumulatorSigned(w: Integer, by: Integer) -> This do
     fault(Fault.DIVIDE) if by == 0
     let number = this.accumulatorPair(w)
     let whole = number - Bits.shiftLeft(Bits.and(number, Bits.shiftLeft(1, 2 * w - 1)), 1)
-    let quotient = whole / signed(by, w)
+    let divisor = signed(by, w)
+    let quotient = whole / divisor
     fault(Fault.DIVIDE) if quotient != signed(quotient, w)
-    this.withQuotient(w, Bits.and(quotient, ones(w)), Bits.and(whole % signed(by, w), ones(w)))
+    let rest = whole % divisor
+    this
+      .withQuotient(w, Bits.and(quotient, ones(w)), Bits.and(rest, ones(w)))
+      .withFlags(divisionFlagsSigned(w, whole, rest, divisor))
   end
 
   # BSF and BSR. The destination keeps its value when no bit is set.
