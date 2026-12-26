@@ -108,6 +108,10 @@ curl localhost:8086/machines/1/run -d '{"seconds": 1}'
 curl localhost:8086/machines/1/screen.txt
 ```
 
+`kv86 start --port 8086` answers the same requests while you use the machine in
+its window, which is machine 1: look at its processor and memory from outside
+when something in it is stuck.
+
 | Request | Body or query | |
 | --- | --- | --- |
 | `POST /machines` | `memory`, `fda`, `fdb`, `hda`, `hdb`, `scratch`, `realTime` | Start one, standing still |

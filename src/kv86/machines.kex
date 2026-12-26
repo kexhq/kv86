@@ -43,6 +43,12 @@ record Machines do
   newest  : Integer = 0
 end
 
+# The machines of a program that has one already, which is number 1.
+let withMachine(images: String, machine: Machine, session: Server<Session>) -> Machines do
+  let it = Running { number: 1, machine: machine, session: session.within(FOREVER) }
+  Machines { images: images, running: Map.from([(1, it)]), newest: 1 }
+end
+
 serving Machines do
   slot all -> [Running] = @running.values.sortBy(&.number)
 
