@@ -70,6 +70,8 @@ private do
     let size: (Integer, Integer) = BEAM.wxWindow.getClientSize(window.canvas)
     let (width, height) = size
     showPointer(window, BLANK_CURSOR)
+    # A fast movement leaves the window before the pointer is put back.
+    BEAM.wxWindow.captureMouse(window.canvas)
     BEAM.wxFrame.setTitle(window.frame, capturedTitle)
     BEAM.wxWindow.warpPointer(window.canvas, width / 2, height / 2)
     sentPointer(place, Point { x: width / 2, y: height / 2 })
@@ -80,6 +82,7 @@ private do
     window.held.each { |code| scansOf(code, false).each { |scan| window.machine.sendScan(scan) } }
     if window.pointer.set?
       window.machine.sendMouse(0, 0, 0) if window.buttons != 0
+      BEAM.wxWindow.releaseMouse(window.canvas) if BEAM.wxWindow.hasCapture(window.canvas)
       showPointer(window, ARROW_CURSOR)
       BEAM.wxFrame.setTitle(window.frame, freeTitle)
       ()
@@ -122,6 +125,7 @@ serving Window do
     let canvas = @canvas
     onEvent(@frame, :close_window) { |_, _| self.close }
     onEvent(canvas, :kill_focus) { |_, _| self.leave }
+    onEvent(canvas, :mouse_capture_lost) { |_, _| self.leave }
     onEvent(canvas, :key_down) { |event, _| self.key(keyOf(event), true) }
     onEvent(canvas, :key_up) { |event, _| self.key(keyOf(event), false) }
     onEvent(canvas, :motion) { |event, _| self.move(placeOf(event)) }

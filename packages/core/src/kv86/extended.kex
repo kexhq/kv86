@@ -38,11 +38,15 @@ type Continuation = Next | EndBlock | EndBlockAndCheck | HoldInterrupts
 # How an instruction is executed. Most go from registers to registers. The
 # others have the machine hold the registers: OnMachine changes them there,
 # and Transfer sets EIP there too. ByMode goes from registers to registers in
-# real mode, and is a transfer in protected mode.
+# real mode, and is a transfer in protected mode. Branch leaves the block if the
+# flags are so, and else goes on with it: with it is how many instructions of the
+# block come after. Finish is the end of a block that has not set EIP.
 type Execution = OnRegisters(Action)
                | OnMachine(Machine -> Void)
                | Transfer(MachineAction)
                | ByMode(Action, MachineAction)
+               | Branch(Integer -> Bool, Action, Integer)
+               | Finish
 
 # It is passed the registers that the machine holds, with EIP at itself.
 type MachineAction = Machine -> Registers -> Void

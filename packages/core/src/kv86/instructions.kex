@@ -257,10 +257,7 @@ make DecodedInstruction do
     let met? = condition(number)
     let nextOffset = this.nextOffset
     let mask = ones(@width)
-    this.jump do |m, r|
-      let following = r.eip + nextOffset
-      r.withEip(met?(r.flags) then m.checkJumpTarget(Bits.and(following + distance, mask)) else following)
-    end
+    this.branch(met?) { |m, r| r.withEip(m.checkJumpTarget(Bits.and(r.eip + nextOffset + distance, mask))) }
   end
   # LOOPNE, LOOPE, LOOP and JCXZ.
   foul compile(LoopIf, [Number(kind), Distance(distance)]) do
@@ -478,6 +475,10 @@ make DecodedInstruction do
 
     # It ends the block, and says where to go on with +withEip+.
     let jump(run: Action) -> Step = this.step(EndBlock, run)
+
+    # A jump only if the flags are so.
+    let branch(met?: Integer -> Bool, run: Action) -> Step
+      = Step { continuation: Next, length: @past, execution: Branch(met?, run, 0) }
 
     # It changes something else than the registers.
     foul effect(continuation: Continuation, run: Machine -> Registers -> Void) -> Step do

@@ -27,10 +27,9 @@ type Outcome = Ran | Reset
 # A decoded block: some instructions, each with how many bytes of the block
 # come before it.
 record CodeBlock do
-  count      : Integer
+  count      : Integer                         # if no jump leaves it early
   executions : [(Execution, Integer)]
   length     : Integer                         # in bytes
-  setsEip?   : Bool                            # the last instruction sets EIP
 end
 
 private do
@@ -117,8 +116,7 @@ make Machine do
     # The registers after a block that starts with these.
     foul executeBlock(block: CodeBlock, r: Registers) -> Registers do
       this.increase(Slot.STEPS, block.count)
-      let last = this.executeInstructions(block.executions, r)
-      block.setsEip? then last else last.withEip(last.eip + block.length)
+      this.executeInstructions(block.executions, r)
     end
 
     executeInstructions :> [(Execution, Integer)] -> Registers -> Registers
@@ -133,6 +131,15 @@ make Machine do
       let here = r.withEip(r.eip + before)
       this.protected? then this.transfer(run, here) else this.executeOnRegisters(real, here, 0)
     end
+    foul executeInstructions([(Branch(met?, run, after), before) | rest], r) do
+      if met?(r.flags)
+        this.increase(Slot.STEPS, 0 - after)
+        this.executeOnRegisters(run, r, before)
+      else
+        this.executeInstructions(rest, r)
+      end
+    end
+    foul executeInstructions([(Finish, length) | _], r) = r.withEip(r.eip + length)
     foul executeInstructions([], r) = r
 
     foul transfer(run: MachineAction, here: Registers) -> Registers do
@@ -162,7 +169,9 @@ make Machine do
         fault(Fault.PROTECTION, 0) if r.eip >= limit && limit != Slot.NO_LIMIT
         this.fetchBlock(at, mode, limit - r.eip)
       else
-        let key = Bits.shiftLeft(Bits.shiftLeft(page, 2) + Bits.and(at, 4095), 3) + mode
+        # Erlang finds a number by its lowest bits, so the address goes there: with
+        # the mode below it, the blocks would share an eighth of the places.
+        let key = Bits.shiftLeft(mode, 32) + Bits.shiftLeft(page, 2) + Bits.and(at, 4095)
         # Not a +KV86.Local+: this is done for every block.
         match BEAM.erlang.get(key) do
           :undefined => do
@@ -187,7 +196,7 @@ make Machine do
 
     foul decodeBlock(key: Integer, at: Integer, mode: Integer, room: Integer) -> CodeBlock do
       let block = this.decodeInstructions(at, mode, room, 0, LONGEST)
-      let physical = Bits.shiftRight(key, 3) - Bits.shiftLeft(Slot.RAM, 2)
+      let physical = low32(key) - Bits.shiftLeft(Slot.RAM, 2)
       # An instruction across two pages is decoded afresh each time.
       this.keepCode(key, physical, physical + block.length, block) if Bits.and(at, 4095) + block.length <= 4096
       block
@@ -198,7 +207,7 @@ make Machine do
       let edge = 4096 - Bits.and(at, 4095)
       # Only a block's first instruction may turn out not to be all there.
       if most == 0 || (before > 0 && (before + 15 > edge || (before + 15 > room && room > 0)))
-        CodeBlock { count: 0, executions: [], length: before, setsEip?: false }
+        CodeBlock { count: 0, executions: [(Finish, before)], length: before }
       else
         let wide? = any?(mode, Slot.WIDE_CODE)
         let left = room < 0 then 15 else room - before
@@ -209,12 +218,16 @@ make Machine do
         })
         let past = before + step.length
         let rest = match step.continuation do
-          EndBlock         => CodeBlock { count: 0, executions: [], length: past, setsEip?: true }
-          EndBlockAndCheck => CodeBlock { count: 0, executions: [], length: past, setsEip?: false }
+          EndBlock         => CodeBlock { count: 0, executions: [], length: past }
+          EndBlockAndCheck => CodeBlock { count: 0, executions: [(Finish, past)], length: past }
           Next             => this.decodeInstructions(at, mode, room, past, most - 1)
           HoldInterrupts   => this.decodeInstructions(at, mode, room, past, 1)
         end
-        CodeBlock { ...rest, count: rest.count + 1, executions: [(step.execution, before) | rest.executions] }
+        let execution = match step.execution do
+          Branch(met?, run, _) => Branch(met?, run, rest.count)
+          other                => other
+        end
+        CodeBlock { ...rest, count: rest.count + 1, executions: [(execution, before) | rest.executions] }
       end
     end
 
