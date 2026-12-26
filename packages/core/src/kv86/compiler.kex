@@ -11,42 +11,65 @@ using KV86.State, only: [Registers]
 type BlockFunction = Integer -> Registers -> Any -> Registers
 
 record Compiler do
-  finished : Any                               # an Erlang table: functions by the keys of their blocks
+  owner    : Process<Any>                      # who runs the blocks
+  finished : Any? = None                       # an Erlang table: functions by the keys of their blocks
   count    : Integer = 0
 end
 
-# A process that compiles for this one. What it has finished is in a table and
-# not in an answer, as it may be busy with the next block.
-foul startCompiler -> Compilation do
-  let finished: Any = BEAM.ets.new(:finished, [:public])
-  Compilation { server: Process.spawn(Compiler { finished: finished }), finished: finished }
+serving Compiler do
+  # The table belongs to this process, as it may outlive the one it works for.
+  foul slot open -> Any do
+    let table: Any = BEAM.ets.new(:finished, [:public])
+    new.finished = Just(table)
+    table
+  end
+
+  foul async slot build(machine: Machine, key: Integer, functions: [Any]) do
+    if @count < MOST && @owner.alive?
+      if let Just(table) = @finished
+        BEAM.ets.insert(table, (key, moduleOf(functions)))
+        new.count = @count + 1
+        machine.increase(Slot.COMPILED, 1)
+      end
+    end
+  end
 end
 
+# The processes that compile for this one, each with the table of what it has
+# finished. That is in a table and not in an answer, as they may be busy with
+# the next block.
 record Compilation do
-  server   : Server<Compiler>
-  finished : Any
+  compilers : [(Server<Compiler>, Any)]
+end
+
+foul startCompilers -> Compilation do
+  let owner: Process<Any> = Process.self
+  let compilers = (1..COMPILERS).map do |_|
+    let server = Process.spawn(Compiler { owner: owner })
+    (server, server.open.or(:none))
+  end
+  Compilation { compilers: compilers }
 end
 
 make Compilation do
   # Has the functions of the block +key+ compiled. +Slot.COMPILED+ of the machine
   # goes up when they are.
-  foul request(machine: Machine, key: Integer, functions: [Any]) -> Void = @server.build(machine, key, functions)
+  foul request(machine: Machine, key: Integer, functions: [Any]) -> Void do
+    # The same functions go to the same one, so that no two load them at once.
+    let turn = BEAM.erlang.phash2(functions, @compilers.count)
+    if let Just((server, _)) = @compilers.at(turn)
+      server.build(machine, key, functions)
+    end
+  end
 
   # What is finished, once.
   foul takeFinished -> [(Integer, BlockFunction)] do
-    let all: [(Integer, BlockFunction)] = BEAM.ets.tab2list(@finished)
-    all.each { |key, _| BEAM.ets.delete(@finished, key) }
-    all
-  end
-end
-
-serving Compiler do
-  foul async slot build(machine: Machine, key: Integer, functions: [Any]) do
-    if @count < MOST
-      BEAM.ets.insert(@finished, (key, moduleOf(functions)))
-      new.count = @count + 1
-      machine.increase(Slot.COMPILED, 1)
+    let taken = @compilers.map do |_, table|
+      let all: [(Integer, BlockFunction)] = BEAM.ets.tab2list(table)
+      all.each { |key, _| BEAM.ets.delete(table, key) }
+      all
     end
+    taken.flatten
   end
 end
 
@@ -57,7 +80,7 @@ foul moduleOf(functions: [Any]) -> BlockFunction do
   let name: Atom = BEAM.erlang.binary_to_atom("kv86_${digest}")
   if BEAM.code.is_loaded(name) == false
     let head = [(:attribute, 1, :module, name), (:attribute, 1, :export, [(:run, 3)])]
-    let built: (Atom, Atom, Any) = BEAM.compile.forms([...head, ...functions], [:report_errors])
+    let built: (Atom, Atom, Any) = BEAM.compile.forms([...head, ...functions], [])
     let (_, _, code) = built
     BEAM.code.load_binary(name, [], code)
   end
@@ -65,6 +88,10 @@ foul moduleOf(functions: [Any]) -> BlockFunction do
 end
 
 private do
-  # Modules are never unloaded, and Erlang has room for only so many names.
+  # For each compiler. Modules are never unloaded, and Erlang has room for only
+  # so many names.
   let MOST = 5000
+
+  # One is not enough when a program starts: hundreds of blocks are waiting then.
+  let COMPILERS = 3
 end

@@ -304,7 +304,7 @@ make Machine do
       match COMPILATION.value do
         Just(started) => started
         None          => do
-          let started = startCompiler
+          let started = startCompilers
           COMPILATION.keep(started)
           started
         end

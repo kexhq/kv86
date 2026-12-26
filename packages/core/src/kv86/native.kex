@@ -53,6 +53,7 @@ private do
     flags     : Flags
     made      : Integer = 0                    # variables so far
     counted?  : Bool = false                   # the block is in +Slot.STEPS+ already
+    jumps?    : Bool = false                   # the instruction goes elsewhere after it has written
   end
 
   # ---------------------------------------------------------------------------
@@ -383,6 +384,15 @@ make Point do
       [...countSteps(@counted? then done - @count else done), go]
     end
 
+    # The whole instruction by its closure, for a write to what is not plain
+    # memory, such as the screen. It gives the registers that are worked out here
+    # too, so that the block goes on as if it had written itself.
+    let storeByClosure -> [Form] do
+      let ahead = @counted? then 0 else @count
+      let done = apply(named(:Perform), [this.here(:Singles), this.newRegisters(named(:Eip))])
+      [...countSteps(ahead), done, ...countSteps(0 - ahead)]
+    end
+
     # Goes on only if +test+ holds, and else leaves.
     let require(test: Form, go: [Form]) -> [Form] = [choose(test, go, this.leave)]
 
@@ -508,9 +518,15 @@ make Point do
         let chunk = right(cut(at, 4095), 7)
         let beside = same(cut(operation(:bsr, map, chunk), 1), number(0))
         let free = some(below(number(0), entry), all(below(entry, number(0)), beside))
-        point.require(all(inCell(width, at), free), point.bind(plus(callOf(:erlang, :abs, [entry]), right(cut(at, 4095), 2))) do |inner, place|
-          [setCell(place, intoCell(width, at, place, value)), ...go(inner)]
-        end)
+        let plain = all(inCell(width, at), free)
+        point.bind(plus(callOf(:erlang, :abs, [entry]), right(cut(at, 4095), 2))) do |inner, place|
+          let set = setCell(place, intoCell(width, at, place, value))
+          if @jumps?
+            inner.require(plain, [set, ...go(inner)])
+          else
+            [choose(plain, [set], this.storeByClosure), ...go(inner)]
+          end
+        end
       end
     end
 
@@ -801,7 +817,7 @@ make Point do
 
     let call(target: Form, past: Form, step: Step) -> [Form] do
       this.checked(target, step) do |point, eip|
-        point.push(step.width, cut(past, ones(step.width))) { |inner| inner.exit(eip, @index + 1) }
+        Point { ...point, jumps?: true }.push(step.width, cut(past, ones(step.width))) { |inner| inner.exit(eip, @index + 1) }
       end
     end
 
