@@ -52,7 +52,7 @@ make DecodedInstruction do
   # An instruction whose effect is in the table.
   perform :> Effect -> [Argument] -> Step
   foul perform(Becomes(value, kept), [to, from]) = this.updateWith(to, from, calculation(value, kept))
-  foul perform(Becomes(value, kept), [to])       = this.updateWith(to, Number(0), calculation(value, kept))
+  foul perform(Becomes(value, kept), [to])       = this.updateOne(to, calculation(value, kept))
   foul perform(FlagsOf(value), [a, b])           = this.compareOnly(a, b, calculation(value, 0))
   foul perform(Clears(flags), _)                 = this.changeFlags(flags) { |old| without(old, flags) }
   foul perform(Sets(flags), _)                   = this.changeFlags(flags) { |old| Bits.or(old, flags) }
@@ -506,6 +506,11 @@ make DecodedInstruction do
     # -----------------------------------------------------------------------
     # Instructions of a kind
     # -----------------------------------------------------------------------
+
+    # The only operand becomes +how+ of itself.
+    updateOne :> Argument -> Calculation -> Step
+    foul updateOne(Location(w, to), how) = this.simple(updateOperand(@code, to, w) { |_, r, old| how(w, old, 0, r.flags) })
+    foul updateOne(_, _)                 = undefined
 
     # The first operand becomes +how+ of both.
     updateWith :> Argument -> Argument -> Calculation -> Step

@@ -33,6 +33,7 @@ private do
   # +how+ on +x+ and +y+, which mostly are the operands as they come.
   calculationOf : Value -> Value -> Calculation -> Calculation
   let calculationOf(Target, Source, how) = how
+  let calculationOf(Target, Known(number), how) = { |w, a, _, flags| how(w, a, number, flags) }
   let calculationOf(Target, y, how) do
     let second = numberOf(y)
     { |w, a, b, flags| how(w, a, second(w, a, b, flags), flags) }
