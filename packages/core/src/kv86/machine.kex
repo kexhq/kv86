@@ -91,6 +91,7 @@ make Machine do
       this.takeInput
       this.tick
       this.deliverByte
+      this.takeFrames
     end
 
     foul passTime(pace: Pace, steps: Integer) -> Void do

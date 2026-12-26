@@ -1,0 +1,412 @@
+# A network card: an NE2000, which is a DP8390 controller, 16 KB of memory of
+# its own and a PROM with its address.
+#
+# A program reaches that memory through one port, by saying where to begin and
+# how many bytes will follow. It puts a frame there to send it. Frames that
+# arrive go in a ring of pages of 256 bytes, each after four bytes that say what
+# it is, where the next one begins and how long it is.
+#
+# The cable is two rings of frames in the machine's array. What is at the other
+# end, a process of its own, takes frames from one with +takeFrame+ and fills
+# the other with +sendFrame+.
+module KV86.NetworkCard
+
+using KV86.Cells
+using KV86.Word
+using KV86.Slot, as: Slot
+
+# Where the card is, as it leaves the factory.
+let PORT  = 0x300
+let LINE  = 3
+
+# Of its 32 ports, the first 16 are the controller's registers.
+let DATA  = 0x10
+let RESET = 0x18
+
+private do
+  # Fields of the card.
+  let PRESENT   = 0
+  let COMMAND   = 1
+  let STATUS    = 2                            # why it interrupts
+  let SENT      = 3                            # how sending went
+  let RECEIVED  = 4                            # how the last frame arrived
+  let REMOTE    = 5                            # where the data port reads or writes
+  let REMAINING = 6                            # bytes until it is done
+  let RAISED    = 7                            # 1 while the interrupt line is up
+  let ADDRESS   = 8                            # six bytes, in the PROM
+  let PAGE_0    = 16                           # as written; reading most of them shows something else
+  let PAGE_1    = 32
+  let TAKE_HEAD = 48                           # frames on their way out: a ring of FRAMES
+  let TAKE_TAIL = 49
+  let SEND_HEAD = 50                           # and in
+  let SEND_TAIL = 51
+
+  # Registers of page 0.
+  let FIRST_PAGE    = 1                        # of the ring
+  let END_PAGE      = 2
+  let BOUNDARY      = 3                        # the last page the program has read
+  let TRANSMIT_PAGE = 4
+  let TRANSMIT_SIZE = 5                        # two bytes
+  let RECEIVE_RULES  = 12
+  let TRANSMIT_RULES = 13
+  let DATA_RULES     = 14
+  let INTERRUPTS     = 15                      # which reasons may interrupt
+
+  # Registers of page 1.
+  let OWN_ADDRESS = 1                          # six bytes
+  let CURRENT     = 7                          # where the next frame goes
+  let GROUPS      = 8                          # 64 bits: which multicast addresses to take
+
+  # The bits of COMMAND.
+  let STOP     = 0x01
+  let TRANSMIT = 0x04
+  let TRANSFER = 0x18                          # through the data port, one way or the other
+
+  # The bits of STATUS.
+  let FRAME_RECEIVED = 0x01
+  let FRAME_SENT     = 0x02
+  let TRANSFERRED    = 0x40
+  let STOPPED        = 0x80
+
+  # The bits of RECEIVE_RULES.
+  let BROADCAST = 0x04
+  let MULTICAST = 0x08
+  let EVERY     = 0x10
+
+  let INTACT  = 0x01                           # in SENT and RECEIVED
+  let GROUP   = 0x20                           # in RECEIVED: it was for more than one
+  let LOOPED  = 0x06                           # in TRANSMIT_RULES: nothing goes on the cable
+  let WORDS   = 0x01                           # in DATA_RULES: 16 bits at a time
+
+  let MEMORY     = 0x4000                      # where the card's own memory begins, and ends
+  let MEMORY_END = 0x8000
+
+  # A frame on the cable: its length, and then its bytes, four to a cell.
+  let FRAMES     = 16
+  let FRAME_SIZE = 384
+  let SHORTEST   = 60
+  let LONGEST    = 1514
+
+  # The cell with the byte at +at+ of the card's memory.
+  let cellOf(at: Integer) -> Integer = Slot.CARD_RAM + (at - MEMORY) / 4
+
+  # How many pages a frame takes, with what goes before and after it.
+  let pagesOf(size: Integer) -> Integer = (size + 8 + 255) / 256
+
+  # Which of 64 groups an address is in: the top six bits of its CRC.
+  let groupOf(address: [Integer]) -> Integer = Bits.shiftRight(address.reduce(0xFFFFFFFF, ~crcOf), 26)
+
+  let crcOf(crc: Integer, byte: Integer) -> Integer do
+    (0..7).reduce(crc) do |old, i|
+      let shifted = low32(Bits.shiftLeft(old, 1))
+      bit(old, 31) == bit(byte, i) then shifted else Bits.xor(shifted, 0x04C11DB7)
+    end
+  end
+end
+
+make Machine do
+  # Puts a card with this address, of six bytes, in the machine.
+  foul installCard(address: [Integer]) -> Void do
+    this.poke(Slot.CARD + PRESENT, 1)
+    address.eachIndexed { |byte, i| this.poke(Slot.CARD + ADDRESS + i, byte) }
+    this.resetCard
+  end
+
+  # What the machine's reset does to it, and its own.
+  foul resetCard -> Void do
+    this.setCard(COMMAND, 0x21)
+    this.setCard(STATUS, STOPPED)
+    this.setCard(RAISED, 0)
+    this.setCard(PAGE_0 + INTERRUPTS, 0)
+  end
+
+  foul cardPort?(port: Integer) -> Bool
+    = port >= PORT && port < PORT + 32 && this.card(PRESENT) == 1
+
+  # Whether that is where the card takes more than a byte.
+  foul dataPort?(port: Integer) -> Bool = port >= PORT + DATA && port < PORT + RESET && this.card(PRESENT) == 1
+
+  # Reads one of its ports, counted from +PORT+.
+  foul cardIn(width: Integer, port: Integer) -> Integer do
+    if port < DATA
+      this.readRegister(Bits.shiftRight(this.card(COMMAND), 6), port)
+    elif port < RESET
+      this.dataIn(width)
+    else
+      this.resetCard
+      0
+    end
+  end
+
+  foul cardOut(width: Integer, port: Integer, value: Integer) -> Void do
+    if port < DATA
+      this.writeRegister(Bits.shiftRight(this.card(COMMAND), 6), port, value)
+    elif port < RESET
+      this.dataOut(width, value)
+    end
+  end
+
+  # Whether it raises its interrupt line now. It stays up, without another
+  # interrupt, until the program has seen to every reason.
+  foul cardInterrupts? -> Bool do
+    let up = any?(this.card(STATUS), Bits.and(this.card(PAGE_0 + INTERRUPTS), 0x7F)) then 1 else 0
+    let before = this.card(RAISED)
+    this.setCard(RAISED, up) if up != before
+    up > before
+  end
+
+  # Moves the frames that have arrived to the card's memory, while there is
+  # room. The others wait on the cable.
+  foul receiveFrames -> Void do
+    let head = this.card(SEND_HEAD)
+    if head != this.card(SEND_TAIL)
+      let frame = Slot.ARRIVING + head * FRAME_SIZE
+      let wanted? = this.listening? && this.wanted?(frame)
+      if !wanted? || this.roomFor?(this.peek(frame))
+        this.storeFrame(frame) if wanted?
+        this.setCard(SEND_HEAD, (head + 1) % FRAMES)
+        this.receiveFrames
+      end
+    end
+  end
+
+  # ---------------------------------------------------------------------------
+  # The other end of the cable, for one other process
+  # ---------------------------------------------------------------------------
+
+  # The next frame that the machine has sent.
+  foul takeFrame -> Binary? do
+    let head = this.card(TAKE_HEAD)
+    if head == this.card(TAKE_TAIL)
+      None
+    else
+      let frame = Slot.LEAVING + head * FRAME_SIZE
+      let bytes = (0..this.peek(frame) - 1).map { |i| this.frameByte(frame, i).to(Byte).or(0) }
+      this.setCard(TAKE_HEAD, (head + 1) % FRAMES)
+      Just(Binary.fromBytes(bytes))
+    end
+  end
+
+  # Sends the machine a frame. False if it has too many to read already, or the
+  # frame is too long.
+  foul sendFrame(frame: Binary) -> Bool do
+    let tail = this.card(SEND_TAIL)
+    let grown = (tail + 1) % FRAMES
+    if grown == this.card(SEND_HEAD) || frame.length > LONGEST
+      false
+    else
+      let at = Slot.ARRIVING + tail * FRAME_SIZE
+      let size = frame.length.max(SHORTEST)
+      this.poke(at, size)
+      (1..size / 4 + 1).each { |i| this.poke(at + i, 0) }
+      frame.bytes.eachIndexed { |byte, i| this.addByte(at, i, byte) }
+      this.setCard(SEND_TAIL, grown)
+      true
+    end
+  end
+
+  private do
+    foul card(field: Integer) -> Integer = this.peek(Slot.CARD + field)
+
+    foul setCard(field: Integer, value: Integer) -> Void = this.poke(Slot.CARD + field, value)
+
+    foul addStatus(reason: Integer) -> Void = this.setCard(STATUS, Bits.or(this.card(STATUS), reason))
+
+    # -----------------------------------------------------------------------
+    # Registers: by their page, and their number in it
+    # -----------------------------------------------------------------------
+    readRegister :> Integer -> Integer -> Integer
+    foul readRegister(_, 0)      = this.card(COMMAND)
+    foul readRegister(0, 3)      = this.card(PAGE_0 + BOUNDARY)
+    foul readRegister(0, 4)      = this.card(SENT)
+    foul readRegister(0, 7)      = this.card(STATUS)
+    foul readRegister(0, 8)      = Bits.and(this.card(REMOTE), 0xFF)
+    foul readRegister(0, 9)      = Bits.shiftRight(this.card(REMOTE), 8)
+    foul readRegister(0, 12)     = this.card(RECEIVED)
+    foul readRegister(1, number) = this.card(PAGE_1 + number)
+    foul readRegister(2, number) = this.card(PAGE_0 + number)
+    foul readRegister(_, _)      = 0
+
+    writeRegister :> Integer -> Integer -> Integer -> Void
+    foul writeRegister(_, 0, value)      = this.obey(value)
+    foul writeRegister(0, 7, value)      = this.setCard(STATUS, without(this.card(STATUS), Bits.and(value, 0x7F)))
+    foul writeRegister(0, 8, value)      = this.setCard(REMOTE, Bits.and(this.card(REMOTE), 0xFF00) + value)
+    foul writeRegister(0, 9, value)      = this.setCard(REMOTE, Bits.and(this.card(REMOTE), 0xFF) + value * 256)
+    foul writeRegister(0, 10, value)     = this.setCard(REMAINING, Bits.and(this.card(REMAINING), 0xFF00) + value)
+    foul writeRegister(0, 11, value)     = this.setCard(REMAINING, Bits.and(this.card(REMAINING), 0xFF) + value * 256)
+    foul writeRegister(0, number, value) = this.setCard(PAGE_0 + number, value)
+    foul writeRegister(1, number, value) = this.setCard(PAGE_1 + number, value)
+    foul writeRegister(_, _, _)          = ()
+
+    foul obey(command: Integer) -> Void do
+      this.setCard(COMMAND, without(command, TRANSMIT))
+      if any?(command, STOP)
+        this.addStatus(STOPPED)
+      else
+        this.setCard(STATUS, without(this.card(STATUS), STOPPED))
+        this.addStatus(TRANSFERRED) if any?(command, TRANSFER) && this.card(REMAINING) == 0
+        this.transmit if any?(command, TRANSMIT)
+      end
+    end
+
+    # -----------------------------------------------------------------------
+    # The data port
+    # -----------------------------------------------------------------------
+
+    # How many bytes the card moves at a time.
+    foul unit -> Integer = any?(this.card(PAGE_0 + DATA_RULES), WORDS) then 2 else 1
+
+    foul dataIn(width: Integer) -> Integer do
+      let size = this.unit
+      let value = this.memoryAt(size, this.card(REMOTE))
+      this.moveOn(size)
+      if width > size * 8
+        value + Bits.shiftLeft(this.dataIn(width - size * 8), size * 8)
+      else
+        Bits.and(value, ones(width))
+      end
+    end
+
+    foul dataOut(width: Integer, value: Integer) -> Void do
+      let size = this.unit
+      this.setMemoryAt(size, this.card(REMOTE), Bits.and(value, ones(size * 8)))
+      this.moveOn(size)
+      this.dataOut(width - size * 8, Bits.shiftRight(value, size * 8)) if width > size * 8
+    end
+
+    # Past the last page of the ring comes its first.
+    foul moveOn(size: Integer) -> Void do
+      let place = Bits.and(this.card(REMOTE) + size, 0xFFFF)
+      let over? = place == this.card(PAGE_0 + END_PAGE) * 256
+      this.setCard(REMOTE, over? then this.card(PAGE_0 + FIRST_PAGE) * 256 else place)
+      let remaining = (this.card(REMAINING) - size).max(0)
+      this.setCard(REMAINING, remaining)
+      this.addStatus(TRANSFERRED) if remaining == 0
+    end
+
+    # -----------------------------------------------------------------------
+    # Its memory
+    # -----------------------------------------------------------------------
+    foul memoryAt(size: Integer, at: Integer) -> Integer do
+      if size == 2
+        this.memoryAt(1, at) + this.memoryAt(1, at + 1) * 256
+      elif at < 0x20
+        # The PROM: every byte twice, as the card has 16 lines and the PROM 8.
+        this.addressByte(at / 2)
+      elif at >= MEMORY && at < MEMORY_END
+        Bits.and(Bits.shiftRight(this.peek(cellOf(at)), Bits.and(at, 3) * 8), 0xFF)
+      else
+        0xFF
+      end
+    end
+
+    # The address, and at the end the mark of a card of 16 bits.
+    foul addressByte(index: Integer) -> Integer do
+      if index < 6
+        this.card(ADDRESS + index)
+      else
+        index >= 14 then 0x57 else 0
+      end
+    end
+
+    foul setMemoryAt(size: Integer, at: Integer, value: Integer) -> Void do
+      if size == 2
+        this.setMemoryAt(1, at, Bits.and(value, 0xFF))
+        this.setMemoryAt(1, at + 1, Bits.shiftRight(value, 8))
+      elif at >= MEMORY && at < MEMORY_END
+        let shift = Bits.and(at, 3) * 8
+        let old = without(this.peek(cellOf(at)), Bits.shiftLeft(0xFF, shift))
+        this.poke(cellOf(at), Bits.or(old, Bits.shiftLeft(value, shift)))
+      end
+    end
+
+    # Four bytes at once, from and to where a frame can be.
+    foul fourAt(at: Integer) -> Integer = at >= MEMORY && at < MEMORY_END then this.peek(cellOf(at)) else 0
+
+    foul setFourAt(at: Integer, value: Integer) -> Void do
+      this.poke(cellOf(at), value) if at >= MEMORY && at < MEMORY_END
+    end
+
+    # -----------------------------------------------------------------------
+    # Sending
+    # -----------------------------------------------------------------------
+
+    # Nobody listens if the cable is full: then the frame is lost, as on any
+    # network.
+    foul transmit -> Void do
+      let size = this.card(PAGE_0 + TRANSMIT_SIZE) + this.card(PAGE_0 + TRANSMIT_SIZE + 1) * 256
+      let from = this.card(PAGE_0 + TRANSMIT_PAGE) * 256
+      let tail = this.card(TAKE_TAIL)
+      let grown = (tail + 1) % FRAMES
+      let looped? = any?(this.card(PAGE_0 + TRANSMIT_RULES), LOOPED)
+      if !looped? && size > 0 && size <= LONGEST && grown != this.card(TAKE_HEAD)
+        let frame = Slot.LEAVING + tail * FRAME_SIZE
+        this.poke(frame, size)
+        (0..(size - 1) / 4).each { |i| this.poke(frame + 1 + i, this.fourAt(from + i * 4)) }
+        this.setCard(TAKE_TAIL, grown)
+      end
+      this.setCard(SENT, INTACT)
+      this.addStatus(FRAME_SENT)
+    end
+
+    # -----------------------------------------------------------------------
+    # Receiving
+    # -----------------------------------------------------------------------
+    foul frameByte(frame: Integer, index: Integer) -> Integer
+      = Bits.and(Bits.shiftRight(this.peek(frame + 1 + index / 4), index % 4 * 8), 0xFF)
+
+    foul addByte(frame: Integer, index: Integer, byte: Integer) -> Void
+      = this.increase(frame + 1 + index / 4, Bits.shiftLeft(byte, index % 4 * 8))
+
+    foul listening? -> Bool do
+      let ring? = this.card(PAGE_0 + FIRST_PAGE) < this.card(PAGE_0 + END_PAGE)
+      ring? && !any?(this.card(COMMAND), STOP) && !any?(this.card(PAGE_0 + TRANSMIT_RULES), LOOPED)
+    end
+
+    # Whether the frame is for this card.
+    foul wanted?(frame: Integer) -> Bool do
+      let rules = this.card(PAGE_0 + RECEIVE_RULES)
+      let address = (0..5).map { |i| this.frameByte(frame, i) }
+      if any?(rules, EVERY)
+        true
+      elif address.all? { |byte| byte == 0xFF }
+        any?(rules, BROADCAST)
+      elif this.forGroup?(frame)
+        let group = groupOf(address)
+        any?(rules, MULTICAST) && bit(this.card(PAGE_1 + GROUPS + group / 8), group % 8) == 1
+      else
+        address == (0..5).map { |i| this.card(PAGE_1 + OWN_ADDRESS + i) }
+      end
+    end
+
+    foul forGroup?(frame: Integer) -> Bool = any?(this.frameByte(frame, 0), 1)
+
+    # The ring is empty when both ends are at the same page, so it never fills
+    # to the last.
+    foul roomFor?(size: Integer) -> Bool do
+      let first = this.card(PAGE_0 + FIRST_PAGE)
+      let pages = this.card(PAGE_0 + END_PAGE) - first
+      let used = (this.card(PAGE_1 + CURRENT) - this.card(PAGE_0 + BOUNDARY)).modulo(pages)
+      used + pagesOf(size) < pages
+    end
+
+    foul storeFrame(frame: Integer) -> Void do
+      let size = this.peek(frame)
+      let first = this.card(PAGE_0 + FIRST_PAGE)
+      let last = this.card(PAGE_0 + END_PAGE)
+      let page = this.card(PAGE_1 + CURRENT)
+      let past = page + pagesOf(size)
+      let following = past >= last then past - (last - first) else past
+      let state = INTACT + (this.forGroup?(frame) then GROUP else 0)
+      # The length counts the four bytes of a check sum too.
+      this.setFourAt(page * 256, state + following * 0x100 + (size + 4) * 0x10000)
+      (0..(size - 1) / 4).each do |i|
+        let at = page * 256 + 4 + i * 4
+        this.setFourAt(at >= last * 256 then at - (last - first) * 256 else at, this.peek(frame + 1 + i))
+      end
+      this.setCard(PAGE_1 + CURRENT, following)
+      this.setCard(RECEIVED, state)
+      this.addStatus(FRAME_RECEIVED)
+    end
+  end
+end

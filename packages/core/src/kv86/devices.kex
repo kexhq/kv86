@@ -1,6 +1,7 @@
 # The chips on the board, and the ports that reach them: two interrupt
 # controllers, the timer, the keyboard controller with its mouse, the clock
-# with its CMOS memory, and enough of the rest for software to find it.
+# with its CMOS memory, and enough of the rest for software to find it. Those of
+# the network card lead to KV86.NetworkCard.
 module KV86.Devices
 
 using KV86.Cells
@@ -9,6 +10,7 @@ using KV86.Local
 using KV86.Slot, as: Slot
 using KV86.Registers, only: [setAttention]
 using KV86.Memory, only: [flushTlb]
+using KV86.NetworkCard
 using KV86.Video
 
 let NEXT    = 7                              # when channel 0 interrupts next
@@ -98,6 +100,7 @@ make Machine do
     this.poke(Slot.KBC + SCANNING, 1)
     this.poke(Slot.MOUSE + RATE, 100)
     this.poke(Slot.MOUSE + RESOLUTION, 2)
+    this.resetCard
   end
 
   # The date and time in the machine, which go on only while it runs.
@@ -112,14 +115,20 @@ make Machine do
   foul portIn(width: Integer, port: Integer) -> Integer do
     if width == 8
       this.byteIn(port)
+    elif this.dataPort?(port)
+      this.readCard(width, port)
     else
       Bits.or(this.byteIn(port), Bits.shiftLeft(this.portIn(width - 8, port + 1), 8))
     end
   end
 
   foul portOut(width: Integer, port: Integer, value: Integer) -> Void do
-    this.byteOut(port, Bits.and(value, 0xFF))
-    this.portOut(width - 8, port + 1, Bits.shiftRight(value, 8)) if width > 8
+    if width > 8 && this.dataPort?(port)
+      this.writeCard(width, port, value)
+    else
+      this.byteOut(port, Bits.and(value, 0xFF))
+      this.portOut(width - 8, port + 1, Bits.shiftRight(value, 8)) if width > 8
+    end
   end
 
   # Opens or closes address line 20.
@@ -157,6 +166,12 @@ make Machine do
     end
     this.updateInterruptLine
     vector
+  end
+
+  # Gives the network card the frames that arrived for it.
+  foul takeFrames -> Void do
+    this.receiveFrames
+    this.raiseInterrupt(NetworkCard.LINE) if this.cardInterrupts?
   end
 
   # ---------------------------------------------------------------------------
@@ -272,6 +287,17 @@ make Machine do
       end
     end
 
+    foul readCard(width: Integer, port: Integer) -> Integer do
+      let value = this.cardIn(width, port - NetworkCard.PORT)
+      this.raiseInterrupt(NetworkCard.LINE) if this.cardInterrupts?
+      value
+    end
+
+    foul writeCard(width: Integer, port: Integer, value: Integer) -> Void do
+      this.cardOut(width, port - NetworkCard.PORT, value)
+      this.raiseInterrupt(NetworkCard.LINE) if this.cardInterrupts?
+    end
+
     # DMA controllers only remember what they are told; the rest is absent.
     foul readOtherPort(port: Integer) -> Integer do
       if port < 0x10
@@ -280,6 +306,8 @@ make Machine do
         this.peek(Slot.DMA + 64 + port - 0x80)
       elif port >= 0xC0 && port < 0xE0
         this.peek(Slot.DMA + 32 + port - 0xC0)
+      elif this.cardPort?(port)
+        this.readCard(8, port)
       else
         0xFF
       end
@@ -292,6 +320,8 @@ make Machine do
         this.poke(Slot.DMA + 64 + port - 0x80, value)
       elif port >= 0xC0 && port < 0xE0
         this.poke(Slot.DMA + 32 + port - 0xC0, value)
+      elif this.cardPort?(port)
+        this.writeCard(8, port, value)
       elif port == 0xE9
         console(value)
       end

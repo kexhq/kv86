@@ -1,0 +1,182 @@
+# The network card, driven through its ports as a driver does.
+using KV86.Cells
+using KV86.Devices, only: [portIn, portOut, takeFrames]
+using KV86.Machine, only: [create]
+using KV86.NetworkCard, only: [installCard, takeFrame, sendFrame]
+using KV86.Slot, as: Slot
+
+let ADDRESS = [0x02, 0x00, 0x00, 0x4B, 0x56, 0x86]
+let BROADCAST = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+
+# What Slot.PIC + 1 shows of line 3.
+let REQUESTED = 8
+
+foul write(m: Machine, port: Integer, value: Integer) -> Void = m.portOut(8, 0x300 + port, value)
+
+foul read(m: Machine, port: Integer) -> Integer = m.portIn(8, 0x300 + port)
+
+# Has the data port begin at +at+ for +size+ bytes: command 0Ah reads, 12h writes.
+foul transfer(m: Machine, command: Integer, at: Integer, size: Integer) -> Void do
+  m.write(10, size % 256)
+  m.write(11, size / 256)
+  m.write(8, at % 256)
+  m.write(9, at / 256)
+  m.write(0, command)
+end
+
+# As a driver starts it: pages 40h to 45h to send from, 46h to 80h for the ring.
+foul started -> Machine do
+  let m = create(2)
+  m.installCard(ADDRESS)
+  [(0, 0x21), (14, 0x49), (12, 0x04), (13, 0), (1, 0x46), (2, 0x80), (3, 0x46), (7, 0xFF), (15, 0x03)].each do |port, value|
+    m.write(port, value)
+  end
+  m.write(0, 0x61)
+  ADDRESS.eachIndexed { |byte, i| m.write(1 + i, byte) }
+  m.write(7, 0x46)
+  m.write(0, 0x22)
+  m
+end
+
+let frameTo(address: [Integer], size: Integer) -> Binary do
+  let bytes = [...address, ...(address.count..size - 1).map { |i| i % 251 }]
+  Binary.fromBytes(bytes.map { |byte| byte.to(Byte).or(0) })
+end
+
+foul bytesAt(m: Machine, at: Integer, size: Integer) -> [Integer] do
+  m.transfer(0x0A, at, size)
+  (1..size / 2).into do |_|
+    let pair = m.portIn(16, 0x310)
+    [pair % 256, pair / 256]
+  end
+end
+
+let numbers(frame: Binary) -> [Integer] = frame.bytes.map { |byte| byte + 0 }
+
+describe("the network card") do
+  it("is not there unless installed") do
+    assert(create(2).read(0) == 0xFF)
+  end
+
+  it("has its address in the PROM, every byte twice") do
+    let prom = started.bytesAt(0, 32)
+    assert(prom.take(12) == ADDRESS.into { |byte| [byte, byte] })
+    assert(prom.drop(28) == [0x57, 0x57, 0x57, 0x57])
+  end
+
+  it("says that it is reset") do
+    let m = started
+    assert(m.read(7) < 0x80)
+    m.read(0x1F)
+    assert(m.read(7) >= 0x80)
+  end
+
+  it("keeps what is written to its memory, also four bytes at once") do
+    let m = started
+    m.transfer(0x12, 0x4100, 8)
+    m.portOut(32, 0x310, 0x44332211)
+    assert(m.read(7) == 0)
+    m.portOut(16, 0x310, 0x6655)
+    m.portOut(16, 0x310, 0x8877)
+    assert(m.read(7) == 0x40)
+    assert(m.bytesAt(0x4100, 8) == [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88])
+    m.transfer(0x0A, 0x4102, 4)
+    assert(m.portIn(32, 0x310) == 0x66554433)
+  end
+
+  it("sends a frame, and interrupts") do
+    let m = started
+    let frame = frameTo(BROADCAST, 77)
+    m.transfer(0x12, 0x4000, 78)
+    let bytes = [...numbers(frame), 0]
+    (0..38).each { |i| m.portOut(16, 0x310, bytes.at(i * 2).or(0) + bytes.at(i * 2 + 1).or(0) * 256) }
+    assert(m.takeFrame == None)
+    m.write(4, 0x40)
+    m.write(5, 77)
+    m.write(6, 0)
+    m.write(0, 0x26)
+    assert(m.takeFrame == Just(frame))
+    assert(m.takeFrame == None)
+    assert(Bits.and(m.read(7), 2) == 2)
+    assert(Bits.and(m.peek(Slot.PIC + 1), REQUESTED) == REQUESTED)
+  end
+
+  it("puts a frame that arrives in the ring") do
+    let m = started
+    let frame = frameTo(ADDRESS, 300)
+    assert(m.sendFrame(frame))
+    m.takeFrames
+    # It is intact, the next one goes to page 48h, and it has 304 bytes.
+    assert(m.bytesAt(0x4600, 4) == [0x01, 0x48, 0x30, 0x01])
+    assert(m.bytesAt(0x4604, 300) == numbers(frame))
+    assert(Bits.and(m.read(7), 1) == 1)
+    assert(Bits.and(m.peek(Slot.PIC + 1), REQUESTED) == REQUESTED)
+  end
+
+  it("fills a short frame up to 60 bytes") do
+    let m = started
+    m.sendFrame(frameTo(ADDRESS, 14))
+    m.takeFrames
+    assert(m.bytesAt(0x4602, 2) == [64, 0])
+    assert(m.bytesAt(0x4604 + 14, 46).all? { |byte| byte == 0 })
+  end
+
+  it("takes only what is for it") do
+    let m = started
+    m.sendFrame(frameTo([0x02, 0, 0, 0, 0, 1], 60))
+    m.sendFrame(frameTo([0x01, 0x00, 0x5E, 0, 0, 1], 60))
+    m.takeFrames
+    assert(m.read(7) == 0)
+    m.sendFrame(frameTo(BROADCAST, 60))
+    m.takeFrames
+    assert(m.bytesAt(0x4600, 1 + 1) == [0x21, 0x47])
+  end
+
+  it("takes the groups it was told to") do
+    let m = started
+    # 01-00-5E-00-00-01 is in group 31: Linux works that out for it too.
+    m.write(12, 0x0C)
+    m.write(0, 0x62)
+    m.write(8 + 3, 0x80)
+    m.write(0, 0x22)
+    m.sendFrame(frameTo([0x01, 0x00, 0x5E, 0, 0, 2], 60))
+    m.takeFrames
+    assert(m.read(7) == 0)
+    m.sendFrame(frameTo([0x01, 0x00, 0x5E, 0, 0, 1], 60))
+    m.takeFrames
+    assert(Bits.and(m.read(7), 1) == 1)
+  end
+
+  it("goes round the ring, and lets frames wait while it is full") do
+    let m = started
+    let frame = frameTo(ADDRESS, 1514)
+    # Of 58 pages every frame takes 6, and one stays free.
+    (1..10).each { |_| m.sendFrame(frame) }
+    m.takeFrames
+    m.write(0, 0x62)
+    assert(m.read(7) == 0x46 + 54)
+    # The program has read six of them.
+    m.write(0, 0x22)
+    m.write(3, 0x46 + 36)
+    m.takeFrames
+    m.write(0, 0x62)
+    assert(m.read(7) == 0x46 + 2)
+    m.write(0, 0x22)
+    # The last one, from page 7Ch, goes on at page 46h.
+    assert(m.bytesAt(0x7C04, 1514) == numbers(frame))
+  end
+
+  it("interrupts again only when the program has seen to it") do
+    let m = started
+    m.sendFrame(frameTo(ADDRESS, 60))
+    m.takeFrames
+    m.poke(Slot.PIC + 1, 0)
+    m.sendFrame(frameTo(ADDRESS, 60))
+    m.takeFrames
+    assert(m.peek(Slot.PIC + 1) == 0)
+    m.write(7, 1)
+    m.sendFrame(frameTo(ADDRESS, 60))
+    m.takeFrames
+    assert(Bits.and(m.peek(Slot.PIC + 1), REQUESTED) == REQUESTED)
+  end
+end
