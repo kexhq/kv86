@@ -8,6 +8,7 @@ using KV86.Cells
 using KV86.Fault, as: Fault
 using KV86.Word
 using KV86.Slot, as: Slot
+using KV86.Names
 using KV86.Memory
 using KV86.Registers
 using KV86.State
@@ -21,6 +22,7 @@ type Action = Machine -> Registers -> Registers
 # One instruction being decoded: where it is and what its prefixes said.
 record Code do
   m       : Machine
+  mode    : Integer                            # as in +Slot.MODE+
   user    : Integer                            # as in KV86.Memory
   start   : Integer                            # linear address of the first byte
   before  : Integer                            # bytes of its block that come first
@@ -62,6 +64,7 @@ record Operand do
   index   : Integer                            # the register, or -1 for memory
   offset  : Registers -> Integer               # the address within the segment
   segment : Integer
+  flat?   : Bool = false                       # the segment is all of memory
   past    : Integer                            # where the next byte is
 end
 
@@ -85,8 +88,7 @@ foul operand(code: Code, at: Integer) -> Operand do
 end
 
 # The operand in memory that has its offset in the instruction.
-foul memoryOperand(code: Code, offset: Integer) -> Operand
-  = Operand { field: 0, index: -1, offset: { |_| offset }, segment: (code.segment < 0 then 3 else code.segment), past: 0 }
+let memoryOperand(code: Code, offset: Integer) -> Operand = operandInMemory(code, 0, { |_| offset }, DS, 0)
 
 # The operand in memory that the bit number in register +index+ picks: it
 # reaches beyond the one at +where+, either way.
@@ -123,8 +125,12 @@ foul writeAddress(operand: Operand, width: Integer) -> Reader = addressReader(op
 foul reader(code: Code, operand: Operand, width: Integer) -> Reader do
   if memory?(operand)
     let from = readAddress(operand, width)
+    let offset = operand.offset
     let user = code.user
     match width do
+      # Most often, and without a call for the address.
+      32 when operand.flat? => { |m, r| m.rd32(user, offset(r)) }
+      8 when operand.flat?  => { |m, r| m.rd8(user, offset(r)) }
       8  => { |m, r| m.rd8(user, from(m, r)) }
       16 => { |m, r| m.rd16(user, from(m, r)) }
       _  => { |m, r| m.rd32(user, from(m, r)) }
@@ -219,7 +225,8 @@ private do
 
   let operandInMemory(code: Code, field: Integer, offset: Registers -> Integer, segment: Integer, past: Integer) -> Operand do
     let chosen = code.segment < 0 then segment else code.segment
-    Operand { field: field, index: -1, offset: offset, segment: chosen, past: past }
+    let flat? = any?(code.mode, Bits.shiftLeft(Slot.FLAT, chosen))
+    Operand { field: field, index: -1, offset: offset, segment: chosen, flat?: flat?, past: past }
   end
 
   let fixedOffset(at: Integer) -> (Registers -> Integer) = { |_| at }
@@ -250,6 +257,6 @@ private do
   foul addressReader(operand: Operand, table: Integer, size: Integer) -> Reader do
     let cell = table + operand.segment
     let offset = operand.offset
-    { |m, r| m.linear(cell, offset(r), size) }
+    operand.flat? then { |_, r| offset(r) } else { |m, r| m.linear(cell, offset(r), size) }
   end
 end

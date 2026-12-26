@@ -40,12 +40,14 @@ type Continuation = Next | EndBlock | EndBlockAndCheck | HoldInterrupts
 # and Transfer sets EIP there too. ByMode goes from registers to registers in
 # real mode, and is a transfer in protected mode. Branch leaves the block if the
 # flags are so, and else goes on with it: with it is how many instructions of the
-# block come after. Finish is the end of a block that has not set EIP.
+# block come after. LoadsSegment leaves it if the mode it was decoded for has
+# changed. Finish is the end of a block that has not set EIP.
 type Execution = OnRegisters(Action)
                | OnMachine(Machine -> Void)
                | Transfer(MachineAction)
                | ByMode(Action, MachineAction)
                | Branch(Integer -> Bool, Action, Integer)
+               | LoadsSegment(Action, Integer)
                | Finish
 
 # It is passed the registers that the machine holds, with EIP at itself.

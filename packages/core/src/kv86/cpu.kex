@@ -34,6 +34,11 @@ end
 
 private do
   let LONGEST = 40                             # instructions in a block
+
+  # How far into its block the first of these is.
+  startOf : [(Execution, Integer)] -> Integer
+  let startOf([(_, before) | _]) = before
+  let startOf([])                = 0
 end
 
 make Machine do
@@ -139,6 +144,16 @@ make Machine do
         this.executeInstructions(rest, r)
       end
     end
+    foul executeInstructions([(LoadsSegment(run, after), before) | rest], r) do
+      let mode = this.peek(Slot.MODE)
+      let done = this.executeOnRegisters(run, r, before)
+      if this.peek(Slot.MODE) == mode
+        this.executeInstructions(rest, done)
+      else
+        this.increase(Slot.STEPS, 0 - after)
+        done.withEip(r.eip + startOf(rest))
+      end
+    end
     foul executeInstructions([(Finish, length) | _], r) = r.withEip(r.eip + length)
     foul executeInstructions([], r) = r
 
@@ -160,7 +175,7 @@ make Machine do
     # The block at CS:EIP, decoded now if it is not kept.
     foul findBlock(r: Registers) -> CodeBlock do
       let mode = this.peek(Slot.MODE)
-      let exec = this.peek(Slot.EXEC)
+      let exec = any?(mode, Slot.FLAT_CODE) then Slot.WHOLE else this.peek(Slot.EXEC)
       let limit = Bits.shiftRight(exec, 32)
       let at = low32(r.eip + exec)
       let page = this.peek(Bits.shiftRight(at, 12) + userOf(mode) + Slot.TLB_READ)
@@ -212,7 +227,7 @@ make Machine do
         let wide? = any?(mode, Slot.WIDE_CODE)
         let left = room < 0 then 15 else room - before
         let step = decodeInstruction(Code {
-          m: this, user: this.user,
+          m: this, mode: mode, user: userOf(mode),
           start: low32(at + before), before: before, room: left,
           wide?: wide?, far?: wide?
         })
@@ -221,10 +236,12 @@ make Machine do
           EndBlock         => CodeBlock { count: 0, executions: [], length: past }
           EndBlockAndCheck => CodeBlock { count: 0, executions: [(Finish, past)], length: past }
           Next             => this.decodeInstructions(at, mode, room, past, most - 1)
-          HoldInterrupts   => this.decodeInstructions(at, mode, room, past, 1)
+          # It may follow a change of SS, so it takes no segment to be flat.
+          HoldInterrupts   => this.decodeInstructions(at, Bits.and(mode, Slot.FLAT - 1), room, past, 1)
         end
         let execution = match step.execution do
           Branch(met?, run, _) => Branch(met?, run, rest.count)
+          LoadsSegment(run, _) => LoadsSegment(run, rest.count)
           other                => other
         end
         CodeBlock { ...rest, count: rest.count + 1, executions: [(execution, before) | rest.executions] }

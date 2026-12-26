@@ -105,7 +105,7 @@ make Machine do
     this.poke(Slot.READ + segment, usable? && !down? && (data? || any?(access, Access.READABLE)) then whole else base)
     this.poke(Slot.WRITE + segment, usable? && !down? && data? && any?(access, Access.WRITABLE) then whole else base)
     this.poke(Slot.EXEC, whole) if segment == CS
-    this.refreshMode if segment == CS || segment == SS
+    this.refreshMode if segment <= DS
   end
 
   # Works out again what decoded blocks depend on.
@@ -113,8 +113,13 @@ make Machine do
     let code = any?(this.peek(Slot.ACCESS + CS), Access.WIDE) then Slot.WIDE_CODE else 0
     let stack = any?(this.peek(Slot.ACCESS + SS), Access.WIDE) then Slot.WIDE_STACK else 0
     let ring = this.peek(Slot.CPL) == 3 then Slot.RING_3 else 0
-    this.poke(Slot.MODE, code + stack + ring)
+    let flat = [ES, SS, DS].reduce(this.flatBit(Slot.EXEC, CS)) { |bits, segment| bits + this.flatBit(Slot.WRITE + segment, segment) }
+    this.poke(Slot.MODE, code + stack + ring + flat)
   end
+
+  # The bit of MODE for a segment, if the packed form in +cell+ says it is flat.
+  foul flatBit(cell: Integer, segment: Integer) -> Integer
+    = this.peek(cell) == Slot.WHOLE then Bits.shiftLeft(Slot.FLAT, segment) else 0
 
   # Loads a segment register the way real and virtual 8086 mode do.
   foul setReal(segment: Integer, selector: Integer) -> Void do
