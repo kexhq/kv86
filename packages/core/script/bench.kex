@@ -26,7 +26,7 @@ record Workload do
   name   : String
   work   : Work
   answer : Integer                             # EAX at the end, or the sum of the picture's bytes
-  code   : [Integer]
+  code   : [Byte] or! AssemblyError
   mode   : Integer = 0x12                      # of the screen, at the start
 end
 
@@ -39,353 +39,354 @@ record Cost do
   instructions : Integer                       # of the 386
 end
 
-compiled do
-  # Counts the primes below 32768, 40 times over: loads, stores and branches.
-  let SIEVE = assemble(0x7C00) do
-    mov(AX, 0x2000)
-    mov(ES, AX)
-    cld
-    mov(DX, 40)
-  label("pass")
-    xor(DI, DI)
-    xor(AX, AX)
-    mov(CX, 16384)
-    rep(stosw)
-    xor(BX, BX)
-    mov(SI, 2)
-  label("next")
-    cmp(byte(at(ES, SI)), 0)
-    jne("skip")
-    inc(BX)
-    mov(DI, SI)
-    add(DI, SI)
-    js("skip")
-  label("mark")
-    mov(byte(at(ES, DI)), 1)
-    add(DI, SI)
-    jns("mark")
-  label("skip")
-    inc(SI)
-    jns("next")
-    dec(DX)
-    jnz("pass")
-    movzx(EAX, BX)
-    hlt
-  end.try
+# The programs are assembled when this starts, not while Kex compiles, which has
+# a limit of ten seconds that is too short on a slow computer.
 
-  # The 25th Fibonacci number, the slow way: calls, returns and the stack.
-  let CALLS = assemble(0x7C00) do
-    push(25)
-    call("fib")
-    hlt
-  label("fib")
-    push(BP)
-    mov(BP, SP)
-    movzx(EAX, word(at(BP, 4)))
-    cmp(AX, 2)
-    jb("done")
-    dec(AX)
-    push(AX)
-    call("fib")
-    add(SP, 2)
-    push(EAX)
-    mov(AX, at(BP, 4))
-    sub(AX, 2)
-    push(AX)
-    call("fib")
-    add(SP, 2)
-    pop(EDX)
-    add(EAX, EDX)
-  label("done")
-    pop(BP)
-    ret
-  end.try
+# Counts the primes below 32768, 40 times over: loads, stores and branches.
+let SIEVE = assemble(0x7C00) do
+  mov(AX, 0x2000)
+  mov(ES, AX)
+  cld
+  mov(DX, 40)
+label("pass")
+  xor(DI, DI)
+  xor(AX, AX)
+  mov(CX, 16384)
+  rep(stosw)
+  xor(BX, BX)
+  mov(SI, 2)
+label("next")
+  cmp(byte(at(ES, SI)), 0)
+  jne("skip")
+  inc(BX)
+  mov(DI, SI)
+  add(DI, SI)
+  js("skip")
+label("mark")
+  mov(byte(at(ES, DI)), 1)
+  add(DI, SI)
+  jns("mark")
+label("skip")
+  inc(SI)
+  jns("next")
+  dec(DX)
+  jnz("pass")
+  movzx(EAX, BX)
+  hlt
+end
 
-  # The CRC-32 of 32768 made-up bytes, 8 times over: shifts, tests and XOR.
-  let CRC = assemble(0x7C00) do
-    mov(AX, 0x2000)
-    mov(DS, AX)
-    mov(EAX, 1)
-    xor(DI, DI)
-  label("fill")
-    imul(EAX, EAX, 1103515245)
-    add(EAX, 12345)
-    mov(EBX, EAX)
-    shr(EBX, 16)
-    mov(at(DI), BL)
-    inc(DI)
-    jns("fill")
-    mov(BP, 8)
-    mov(EAX, 0xFFFFFFFF)
-  label("pass")
-    xor(SI, SI)
-  label("byte1")
-    xor(AL, at(SI))
-    mov(CX, 8)
-  label("bit1")
-    shr(EAX, 1)
-    jnc("zero")
-    xor(EAX, 0xEDB88320)
-  label("zero")
-    dec(CX)
-    jnz("bit1")
-    inc(SI)
-    jns("byte1")
-    dec(BP)
-    jnz("pass")
-    not(EAX)
-    hlt
-  end.try
+# The 25th Fibonacci number, the slow way: calls, returns and the stack.
+let CALLS = assemble(0x7C00) do
+  push(25)
+  call("fib")
+  hlt
+label("fib")
+  push(BP)
+  mov(BP, SP)
+  movzx(EAX, word(at(BP, 4)))
+  cmp(AX, 2)
+  jb("done")
+  dec(AX)
+  push(AX)
+  call("fib")
+  add(SP, 2)
+  push(EAX)
+  mov(AX, at(BP, 4))
+  sub(AX, 2)
+  push(AX)
+  call("fib")
+  add(SP, 2)
+  pop(EDX)
+  add(EAX, EDX)
+label("done")
+  pop(BP)
+  ret
+end
 
-  # Adds up 100000 greatest common divisors: 32-bit MUL and DIV.
-  let DIVIDE = assemble(0x7C00) do
-    xor(EBP, EBP)
-    mov(ECX, 100000)
-  label("next")
-    mov(EAX, ECX)
-    imul(EAX, EAX, 1103515245)
-    add(EAX, 12345)
-    mov(EBX, 1396755360)
-  label("gcd")
-    xor(EDX, EDX)
-    div(EBX)
-    mov(EAX, EBX)
-    mov(EBX, EDX)
-    test(EBX, EBX)
-    jnz("gcd")
-    add(EBP, EAX)
-    dec(ECX)
-    jnz("next")
-    mov(EAX, EBP)
-    hlt
-  end.try
+# The CRC-32 of 32768 made-up bytes, 8 times over: shifts, tests and XOR.
+let CRC = assemble(0x7C00) do
+  mov(AX, 0x2000)
+  mov(DS, AX)
+  mov(EAX, 1)
+  xor(DI, DI)
+label("fill")
+  imul(EAX, EAX, 1103515245)
+  add(EAX, 12345)
+  mov(EBX, EAX)
+  shr(EBX, 16)
+  mov(at(DI), BL)
+  inc(DI)
+  jns("fill")
+  mov(BP, 8)
+  mov(EAX, 0xFFFFFFFF)
+label("pass")
+  xor(SI, SI)
+label("byte1")
+  xor(AL, at(SI))
+  mov(CX, 8)
+label("bit1")
+  shr(EAX, 1)
+  jnc("zero")
+  xor(EAX, 0xEDB88320)
+label("zero")
+  dec(CX)
+  jnz("bit1")
+  inc(SI)
+  jns("byte1")
+  dec(BP)
+  jnz("pass")
+  not(EAX)
+  hlt
+end
 
-  # Fills, copies, compares and searches 32 KB blocks, 60 times over: the
-  # repeated string instructions.
-  let STRINGS = assemble(0x7C00) do
-    cld
-    mov(AX, 0x2000)
-    mov(DS, AX)
-    mov(AX, 0x3000)
-    mov(ES, AX)
-    xor(EBX, EBX)
-    mov(DX, 60)
-  label("pass")
-    push(ES)
-    push(DS)
-    pop(ES)
-    xor(DI, DI)
-    mov(EAX, 0x01010101)
-    mul(DL)
-    mov(AH, AL)
-    mov(CX, 16384)
-    rep(stosw)
-    mov(byte(at(0x7FFF)), 0xEE)
-    pop(ES)
-    xor(SI, SI)
-    xor(DI, DI)
-    mov(CX, 8192)
-    rep(movsd)
-    mov(SI, 1)
-    mov(DI, 0x8002)
-    mov(CX, 0x7FF0)
-    rep(movsb)
-    xor(SI, SI)
-    xor(DI, DI)
-    mov(CX, 0x8000)
-    repe(cmpsb)
-    add(BX, DI)
-    xor(DI, DI)
-    mov(AL, 0xEE)
-    mov(CX, 0xFFFF)
-    repne(scasb)
-    add(EBX, EDI)
-    add(EBX, at(ES, 0xFFE0))             # the end of the second copy
-    dec(DX)
-    jnz("pass")
-    mov(EAX, EBX)
-    hlt
-  end.try
+# Adds up 100000 greatest common divisors: 32-bit MUL and DIV.
+let DIVIDE = assemble(0x7C00) do
+  xor(EBP, EBP)
+  mov(ECX, 100000)
+label("next")
+  mov(EAX, ECX)
+  imul(EAX, EAX, 1103515245)
+  add(EAX, 12345)
+  mov(EBX, 1396755360)
+label("gcd")
+  xor(EDX, EDX)
+  div(EBX)
+  mov(EAX, EBX)
+  mov(EBX, EDX)
+  test(EBX, EBX)
+  jnz("gcd")
+  add(EBP, EAX)
+  dec(ECX)
+  jnz("next")
+  mov(EAX, EBP)
+  hlt
+end
 
-  # In 32-bit protected mode with paging on, writes and adds up 512 KB whose
-  # pages lie shuffled in memory, along the pages and across them.
-  let PAGING = assemble(0x7C00) do
-    cli
-    lgdt(at("gdtr"))
-    mov(EAX, CR0)
-    or(AL, 1)
-    mov(CR0, EAX)
-    jmpFar(32, 8, "flat")
-  label("gdtr")
-    dw(23)
-    dd("gdt")
-  label("gdt")
-    dq(0)
-    dq(0x00CF9A000000FFFF)
-    dq(0x00CF92000000FFFF)
+# Fills, copies, compares and searches 32 KB blocks, 60 times over: the
+# repeated string instructions.
+let STRINGS = assemble(0x7C00) do
+  cld
+  mov(AX, 0x2000)
+  mov(DS, AX)
+  mov(AX, 0x3000)
+  mov(ES, AX)
+  xor(EBX, EBX)
+  mov(DX, 60)
+label("pass")
+  push(ES)
+  push(DS)
+  pop(ES)
+  xor(DI, DI)
+  mov(EAX, 0x01010101)
+  mul(DL)
+  mov(AH, AL)
+  mov(CX, 16384)
+  rep(stosw)
+  mov(byte(at(0x7FFF)), 0xEE)
+  pop(ES)
+  xor(SI, SI)
+  xor(DI, DI)
+  mov(CX, 8192)
+  rep(movsd)
+  mov(SI, 1)
+  mov(DI, 0x8002)
+  mov(CX, 0x7FF0)
+  rep(movsb)
+  xor(SI, SI)
+  xor(DI, DI)
+  mov(CX, 0x8000)
+  repe(cmpsb)
+  add(BX, DI)
+  xor(DI, DI)
+  mov(AL, 0xEE)
+  mov(CX, 0xFFFF)
+  repne(scasb)
+  add(EBX, EDI)
+  add(EBX, at(ES, 0xFFE0))             # the end of the second copy
+  dec(DX)
+  jnz("pass")
+  mov(EAX, EBX)
+  hlt
+end
 
-    bits(32)
-  label("flat")
-    mov(AX, 16)
-    mov(DS, AX)
-    mov(ES, AX)
-    mov(SS, AX)
-    mov(ESP, 0x7000)
-    # The first 2 MB where they are, then 128 pages at 4 MB, shuffled.
-    mov(dword(at(0x10000)), 0x11003)
-    mov(dword(at(0x10004)), 0x12003)
-    xor(ECX, ECX)
-  label("same")
-    mov(EAX, ECX)
-    shl(EAX, 12)
-    or(EAX, 3)
-    mov(at(0x11000, ECX, 4), EAX)
-    inc(ECX)
-    cmp(ECX, 512)
-    jb("same")
-    xor(ECX, ECX)
-  label("mix")
-    imul(EAX, ECX, 37)
-    and(EAX, 127)
-    shl(EAX, 12)
-    add(EAX, 0x100003)
-    mov(at(0x12000, ECX, 4), EAX)
-    inc(ECX)
-    cmp(ECX, 128)
-    jb("mix")
-    mov(EAX, 0x10000)
-    mov(CR3, EAX)
-    mov(EAX, CR0)
-    or(EAX, 0x80000000)
-    mov(CR0, EAX)
-    jmp("paged")
-  label("paged")
-    xor(EBX, EBX)
-    mov(EBP, 3)
-  label("pass")
-    mov(EDI, 0x400000)
-  label("write")
-    lea(EAX, at(EDI, EBP))
-    mov(at(EDI), EAX)
-    add(EDI, 4)
-    cmp(EDI, 0x480000)
-    jb("write")
-    xor(ESI, ESI)
-  label("across")
-    lea(EDI, at(ESI, 0x400000))
-  label("page")
-    add(EBX, at(EDI))
-    add(EDI, 4096)
-    cmp(EDI, 0x480000)
-    jb("page")
-    rol(EBX, 1)
-    add(ESI, 4)
-    cmp(ESI, 4096)
-    jb("across")
-    dec(EBP)
-    jnz("pass")
-    mov(EAX, EBX)
-    hlt
-  end.try
+# In 32-bit protected mode with paging on, writes and adds up 512 KB whose
+# pages lie shuffled in memory, along the pages and across them.
+let PAGING = assemble(0x7C00) do
+  cli
+  lgdt(at("gdtr"))
+  mov(EAX, CR0)
+  or(AL, 1)
+  mov(CR0, EAX)
+  jmpFar(32, 8, "flat")
+label("gdtr")
+  dw(23)
+  dd("gdt")
+label("gdt")
+  dq(0)
+  dq(0x00CF9A000000FFFF)
+  dq(0x00CF92000000FFFF)
 
-  # Fills 24 overlapping boxes, pixel by pixel through the latches, and adds up
-  # what the first plane then holds. Starts in the 16-colour 640x480 mode.
-  let DRAW = assemble(0x7C00) do
-    cld
-    mov(AX, 0xA000)
-    mov(ES, AX)
-    mov(DX, 0x3CE)
-    mov(AX, 0x0F01)                     # enable set/reset on all planes
-    out(DX, AX)
-    mov(BP, 24)
-  label("box")
-    mov(AX, BP)                         # the colour
-    and(AL, 15)
-    mov(AH, AL)
-    mov(AL, 0)
-    mov(DX, 0x3CE)
-    out(DX, AX)
-    mov(AL, 8)                          # from here on, the bit mask
-    out(DX, AL)
-    inc(DX)
-    mov(BX, BP)                         # top: 16 lines for every box
-    shl(BX, 4)
-    mov(SI, 60)                         # 60 lines
-  label("line")
-    mov(CX, BP)                         # left: 20 pixels for every box
-    imul(CX, CX, 20)
-    mov(word(at(0x7000)), 100)          # 100 pixels
-  label("pixel")
-    imul(DI, BX, 80)
-    mov(AX, CX)
-    shr(AX, 3)
-    add(DI, AX)
-    push(CX)
-    and(CL, 7)
-    mov(AL, 0x80)
-    shr(AL, CL)
-    pop(CX)
-    out(DX, AL)
-    xchg(at(ES, DI), AL)
-    inc(CX)
-    dec(word(at(0x7000)))
-    jnz("pixel")
-    inc(BX)
-    dec(SI)
-    jnz("line")
-    dec(BP)
-    jnz("box")
-    xor(EBX, EBX)
-    xor(SI, SI)
-    mov(DX, 38400)
-  label("sum")
-    movzx(EAX, byte(at(ES, SI)))
-    add(EBX, EAX)
-    inc(SI)
-    dec(DX)
-    jnz("sum")
-    mov(EAX, EBX)
-    hlt
-  end.try
+  bits(32)
+label("flat")
+  mov(AX, 16)
+  mov(DS, AX)
+  mov(ES, AX)
+  mov(SS, AX)
+  mov(ESP, 0x7000)
+  # The first 2 MB where they are, then 128 pages at 4 MB, shuffled.
+  mov(dword(at(0x10000)), 0x11003)
+  mov(dword(at(0x10004)), 0x12003)
+  xor(ECX, ECX)
+label("same")
+  mov(EAX, ECX)
+  shl(EAX, 12)
+  or(EAX, 3)
+  mov(at(0x11000, ECX, 4), EAX)
+  inc(ECX)
+  cmp(ECX, 512)
+  jb("same")
+  xor(ECX, ECX)
+label("mix")
+  imul(EAX, ECX, 37)
+  and(EAX, 127)
+  shl(EAX, 12)
+  add(EAX, 0x100003)
+  mov(at(0x12000, ECX, 4), EAX)
+  inc(ECX)
+  cmp(ECX, 128)
+  jb("mix")
+  mov(EAX, 0x10000)
+  mov(CR3, EAX)
+  mov(EAX, CR0)
+  or(EAX, 0x80000000)
+  mov(CR0, EAX)
+  jmp("paged")
+label("paged")
+  xor(EBX, EBX)
+  mov(EBP, 3)
+label("pass")
+  mov(EDI, 0x400000)
+label("write")
+  lea(EAX, at(EDI, EBP))
+  mov(at(EDI), EAX)
+  add(EDI, 4)
+  cmp(EDI, 0x480000)
+  jb("write")
+  xor(ESI, ESI)
+label("across")
+  lea(EDI, at(ESI, 0x400000))
+label("page")
+  add(EBX, at(EDI))
+  add(EDI, 4096)
+  cmp(EDI, 0x480000)
+  jb("page")
+  rol(EBX, 1)
+  add(ESI, 4)
+  cmp(ESI, 4096)
+  jb("across")
+  dec(EBP)
+  jnz("pass")
+  mov(EAX, EBX)
+  hlt
+end
 
-  # Starts in 800 by 600 with 256 colours. Fills the screen, moves it down a line in
-  # pieces of 200 pixels and adds it up, 64K at a time.
-  let COLOURS = assemble(0x7C00) do
-    cld
-    mov(AX, 0xA000)
-    mov(ES, AX)
-    mov(DS, AX)
-    xor(EBX, EBX)
-    mov(BP, 7)
-  label("bank")
-    mov(AX, BP)
-    imul(AX, AX, 0x11)                  # to read from and to write to
-    mov(DX, 0x3CD)
-    out(DX, AL)
-    imul(EAX, EAX, 0x01030507)
-    xor(DI, DI)
-    mov(CX, 16384)
-    rep(stosd)
-    mov(DX, 80)
-    xor(SI, SI)
-  label("piece")
-    lea(DI, at(SI, 800))
-    mov(CX, 200)
-    rep(movsb)
-    add(SI, 600)
-    dec(DX)
-    jnz("piece")
-    xor(SI, SI)
-  label("sum")
-    lodsd
-    add(EBX, EAX)
-    or(SI, SI)
-    jnz("sum")
-    dec(BP)
-    jns("bank")
-    mov(EAX, EBX)
-    hlt
-  end.try
+# Fills 24 overlapping boxes, pixel by pixel through the latches, and adds up
+# what the first plane then holds. Starts in the 16-colour 640x480 mode.
+let DRAW = assemble(0x7C00) do
+  cld
+  mov(AX, 0xA000)
+  mov(ES, AX)
+  mov(DX, 0x3CE)
+  mov(AX, 0x0F01)                     # enable set/reset on all planes
+  out(DX, AX)
+  mov(BP, 24)
+label("box")
+  mov(AX, BP)                         # the colour
+  and(AL, 15)
+  mov(AH, AL)
+  mov(AL, 0)
+  mov(DX, 0x3CE)
+  out(DX, AX)
+  mov(AL, 8)                          # from here on, the bit mask
+  out(DX, AL)
+  inc(DX)
+  mov(BX, BP)                         # top: 16 lines for every box
+  shl(BX, 4)
+  mov(SI, 60)                         # 60 lines
+label("line")
+  mov(CX, BP)                         # left: 20 pixels for every box
+  imul(CX, CX, 20)
+  mov(word(at(0x7000)), 100)          # 100 pixels
+label("pixel")
+  imul(DI, BX, 80)
+  mov(AX, CX)
+  shr(AX, 3)
+  add(DI, AX)
+  push(CX)
+  and(CL, 7)
+  mov(AL, 0x80)
+  shr(AL, CL)
+  pop(CX)
+  out(DX, AL)
+  xchg(at(ES, DI), AL)
+  inc(CX)
+  dec(word(at(0x7000)))
+  jnz("pixel")
+  inc(BX)
+  dec(SI)
+  jnz("line")
+  dec(BP)
+  jnz("box")
+  xor(EBX, EBX)
+  xor(SI, SI)
+  mov(DX, 38400)
+label("sum")
+  movzx(EAX, byte(at(ES, SI)))
+  add(EBX, EAX)
+  inc(SI)
+  dec(DX)
+  jnz("sum")
+  mov(EAX, EBX)
+  hlt
+end
+
+# Starts in 800 by 600 with 256 colours. Fills the screen, moves it down a line in
+# pieces of 200 pixels and adds it up, 64K at a time.
+let COLOURS = assemble(0x7C00) do
+  cld
+  mov(AX, 0xA000)
+  mov(ES, AX)
+  mov(DS, AX)
+  xor(EBX, EBX)
+  mov(BP, 7)
+label("bank")
+  mov(AX, BP)
+  imul(AX, AX, 0x11)                  # to read from and to write to
+  mov(DX, 0x3CD)
+  out(DX, AL)
+  imul(EAX, EAX, 0x01030507)
+  xor(DI, DI)
+  mov(CX, 16384)
+  rep(stosd)
+  mov(DX, 80)
+  xor(SI, SI)
+label("piece")
+  lea(DI, at(SI, 800))
+  mov(CX, 200)
+  rep(movsb)
+  add(SI, 600)
+  dec(DX)
+  jnz("piece")
+  xor(SI, SI)
+label("sum")
+  lodsd
+  add(EBX, EAX)
+  or(SI, SI)
+  jnz("sum")
+  dec(BP)
+  jns("bank")
+  mov(EAX, EBX)
+  hlt
 end
 
 let WORKLOADS = [
@@ -433,6 +434,10 @@ end
 make Workload do
   # Warms up, measures and prints one line. +None+ if the answer is wrong.
   foul measured(runs: Integer) -> Cost? do
+    if let Error(why) = @code
+      IO.printError("${@name} cannot be assembled: ${why}")
+      return None
+    end
     this.run
     let results = (1..runs).map { |_| this.run }
     let wrong = results.find { |answer, _| answer != @answer }
@@ -461,7 +466,7 @@ make Workload do
   # A machine about to run the program at 0000:7C00.
   foul loaded -> Machine do
     let m = create(2, DateTime.fromEpochSeconds(757382400))
-    @code.eachIndexed { |byte, i| m.store(8, 0x7C00 + i, byte) }
+    @code.or([]).eachIndexed { |byte, i| m.store(8, 0x7C00 + i, byte) }
     [0, 1, 2, 3].each { |segment| m.setReal(segment, 0) }
     m.setMode(@mode)
     m.poke(Slot.ESP, 0x7000)
