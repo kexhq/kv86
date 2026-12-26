@@ -11,6 +11,8 @@
 # it inside its other half.
 module KV86.Native
 
+using KV86.Access, as: Access
+using KV86.Cr0, as: Cr0
 using KV86.Fault, as: Fault
 using KV86.Names
 using KV86.Word
@@ -225,9 +227,10 @@ private do
   # Whether an instruction goes from registers to registers, and is known here.
   let compiled?(step: Step) -> Bool do
     let direct? = match step.execution do
-      OnRegisters(_)  => step.continuation != HoldInterrupts
-      Branch(_, _, _) => true
-      _               => false
+      OnRegisters(_)     => step.continuation != HoldInterrupts
+      Branch(_, _, _)    => true
+      LoadsSegment(_, _) => true
+      _                  => false
     end
     direct? && step.operands.all?(~known?) && covered?(step.operation, step.operands)
   end
@@ -241,8 +244,14 @@ private do
     end
   end
 
+  # Whether loading a segment register changes only where data is.
+  let data?(segment: Integer) -> Bool = segment != CS && segment != SS
+
   covered? : Operation -> [Argument] -> Bool
   let covered?(Mov, [Location(_, _), _])        = true
+  let covered?(Mov, [Selector(index), _])       = data?(index)
+  let covered?(Pop, [Selector(index)])          = data?(index)
+  let covered?(LoadPointer, [Selector(index) | _]) = data?(index)
   let covered?(Movzx, _)                        = true
   let covered?(Movsx, _)                        = true
   let covered?(Lea, _)                          = true
@@ -275,6 +284,13 @@ private do
       _                         => false
     end
   end
+end
+
+# An instruction that loads a segment register, by its closure, and where the
+# one after it is.
+record ByClosure do
+  forms     : [Form]
+  following : Form
 end
 
 make Outcome do
@@ -628,7 +644,22 @@ make Point do
       let past = plus(named(:Eip), number(before + step.length))
       match (step.operation, step.operands) do
         (Nop, _)                          => go(this)
-        (Mov, [to, from])                 => this.read(from) { |point, value| point.write(to, value, go) }
+        (Mov, [Selector(index), from])    => this.read(from) do |point, value|
+          point.loadSegment(index, cut(value, 0xFFFF), this.byClosure(step, before), go)
+        end
+        (Pop, [Selector(index)])          => this.pop(step.width) do |point, value|
+          point.loadSegment(index, cut(value, 0xFFFF), this.byClosure(step, before), go)
+        end
+        (LoadPointer, [Selector(index), to, Location(_, from)]) => do
+          let w = widthOf(to)
+          this.address(from, w + 16, Slot.READ) do |start, at|
+            start.load(w, at) do |point, offset|
+              point.load(16, cut(plus(at, number(w / 8)), 0xFFFFFFFF)) do |inner, selector|
+                inner.write(to, offset) { |done| done.loadSegment(index, selector, this.byClosure(step, before), go) }
+              end
+            end
+          end
+        end        (Mov, [to, from])                 => this.read(from) { |point, value| point.write(to, value, go) }
         (Movzx, [to, from])               => this.read(from) { |point, value| point.write(to, value, go) }
         (Movsx, [to, from])               => this.extend(to, from, go)
         (Lea, [to, Location(_, from)])    => this.loadAddress(to, from, go)
@@ -706,6 +737,43 @@ make Point do
           done(inner.withFlags(Stored(callOf(:erlang, :element, [number(2), both]))), result)
         end
       end, go)
+    end
+
+    # Loads a segment register other than CS and SS. In real mode only the base
+    # changes, if the segment is one that real mode has loaded before. Else the
+    # closure does the instruction: +otherwise+ says if the mode is still this.
+    let loadSegment(index: Integer, selector: Form, otherwise: ByClosure, go: Point -> [Form]) -> [Form] do
+      this.bind(cell(number(Slot.READ + index))) do |point, packed|
+        let real = same(cut(cell(number(Slot.CR0)), Cr0.PROTECTED), number(0))
+        let usual = same(cut(cell(number(Slot.ACCESS + index)), 0xFFFFFFFF - Access.WIDE), number(Access.REAL))
+        let limited = below(packed, number(Slot.WHOLE))
+        point.bind(left(selector, number(4))) do |inner, base|
+          inner.bind(either(cut(packed, Slot.WHOLE), base)) do |last, whole|
+            let set = [
+              setCell(number(Slot.SELECTOR + index), selector), setCell(number(Slot.BASE + index), base),
+              setCell(number(Slot.READ + index), whole), setCell(number(Slot.WRITE + index), whole), atom(true)
+            ]
+            last.bind(choose(all(real, all(usual, limited)), set, otherwise.forms)) do |done, same?|
+              # What follows was decoded for this mode. The closure has taken it
+              # off the count if that has changed.
+              let elsewhere = Point { ...done, counted?: true }.exit(otherwise.following, @count)
+              [choose(same?, go(done), elsewhere)]
+            end
+          end
+        end
+      end
+    end
+
+    # The whole instruction by its closure, from these registers: true if the
+    # mode has not changed.
+    let byClosure(step: Step, before: Integer) -> ByClosure do
+      let ahead = @counted? then 0 else @count
+      let done = apply(named(:Perform), [this.here(:Singles), this.newRegisters(named(:Eip))])
+      let kept = same(cell(number(Slot.MODE)), number(@mode))
+      ByClosure {
+        forms: [...countSteps(ahead), done, choose(kept, [...countSteps(0 - ahead), atom(true)], [atom(false)])],
+        following: plus(named(:Eip), number(before + step.length))
+      }
     end
 
     let extend(to: Argument, from: Argument, go: Point -> [Form]) -> [Form] do
