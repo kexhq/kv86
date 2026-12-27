@@ -20,9 +20,6 @@ using KV86.Segments
 using KV86.Extended
 using KV86.Decoder
 using KV86.Devices, only: [acknowledge]
-using KV86.Local
-using KV86.Native
-using KV86.Compiler
 
 # Why +run+ came back.
 type Outcome = Ran | Reset
@@ -31,64 +28,12 @@ type Outcome = Ran | Reset
 # come before it.
 record CodeBlock do
   count      : Integer                         # if no jump leaves it early
-  number     : Integer = 0                     # its own, among the counters of +Slot.TIMES+
   executions : [(Execution, Integer)]
   length     : Integer                         # in bytes
-  patched    : [(Integer, Integer)] = []       # numbers in it that are read when it runs: where, and bytes
-  native     : NativeBlock? = None
-end
-
-# A block as one function, and what that is passed besides.
-record NativeBlock do
-  run   : Integer -> Registers -> Any -> Registers
-  links : Any
 end
 
 private do
   let LONGEST = 40                             # instructions in a block
-
-  # How often a block runs before it is compiled.
-  let OFTEN = 2000
-
-  let COMPILATION -> Local<Compilation> = Local { key: :compilation }
-
-  # The blocks that are being compiled, by their keys.
-  let WAITING -> Local<Map<Integer, CodeBlock>> = Local { key: :waiting }
-
-  # The block that these steps are.
-  blockOf : [(Step, Integer)] -> CodeBlock
-  let blockOf([(step, before) | rest]) do
-    let block = blockOf(rest)
-    match step.execution do
-      Finish               => CodeBlock { count: 0, executions: [(Finish, before)], length: before }
-      Branch(met?, run, _) => block.startingWith(step, before, Branch(met?, run, block.count))
-      LoadsSegment(run, _) => block.startingWith(step, before, LoadsSegment(run, block.count))
-      other                => block.startingWith(step, before, other)
-    end
-  end
-  let blockOf([]) = CodeBlock { count: 0, executions: [], length: 0 }
-
-  placeOf : Argument -> [(Integer, Integer)]
-  let placeOf(Patched(size, at)) = [(at, size / 8)]
-  let placeOf(_)                 = []
-
-  # How far into its block the first of these is.
-  startOf : [(Execution, Integer)] -> Integer
-  let startOf([(_, before) | _]) = before
-  let startOf([])                = 0
-end
-
-make CodeBlock do
-  private do
-    let startingWith(step: Step, before: Integer, execution: Execution) -> This do
-      let end? = @executions.empty?
-      let numbers = step.operands.into { |operand| placeOf(operand) }
-      New {
-        count: @count + 1, executions: [(execution, before) | @executions], patched: [...numbers, ...@patched],
-        length: end? then before + step.length else @length
-      }
-    end
-  end
 end
 
 make Machine do
@@ -108,9 +53,7 @@ make Machine do
 
   # Runs about +count+ instructions, fewer if one faults or the processor halts.
   foul execute(count: Integer) -> Outcome do
-    this.takeCompiled if this.peek(Slot.COMPILED) != 0
-    let last = this.executeBlocks(count, this.registers)
-    this.storeRegisters(last)
+    this.storeRegisters(this.executeBlocks(count, this.registers))
     Ran
   rescue |error|
     this.recover(error)
@@ -120,27 +63,6 @@ make Machine do
   foul step -> Outcome do
     this.executeSingle
     Ran
-  rescue |error|
-    this.recover(error)
-  end
-
-  # The same by its compiled form, if it has one: to test KV86.Native.
-  foul stepCompiled -> Outcome do
-    let r = this.registers
-    let mode = this.peek(Slot.MODE)
-    let exec = this.peek(Slot.EXEC)
-    let steps = this.decodeSteps(low32(r.eip + exec), mode, Bits.shiftRight(exec, 32) - r.eip, 0, 1)
-    match compileBlock(steps, mode) do
-      Just(functions) => do
-        let (cells, _, _, perform, rests, singles) = this.links(blockOf(steps).executions)
-        let goOn: Integer -> Registers -> Registers = { |_, last| last }
-        let leave: Integer -> [(Execution, Integer)] -> Registers -> Registers = { |_, rest, last| this.executeInstructions(rest, last) }
-        let run = moduleOf(functions)
-        this.storeRegisters(run(1, r, (cells, goOn, leave, perform, rests, singles)))
-        Ran
-      end
-      None            => this.step
-    end
   rescue |error|
     this.recover(error)
   end
@@ -162,14 +84,7 @@ make Machine do
         r
       elif this.peek(Slot.ATTN) == 0
         let block = this.findBlock(r)
-        match block.native do
-          Just(function) => function.run(left, r, function.links)
-          None           => do
-            # It is worth it for what runs often.
-            this.askForBlock(block, r) if BEAM.atomics.add_get(@cells, Slot.TIMES + block.number, 1) == OFTEN
-            this.executeBlocks(left - block.count, this.executeBlock(block, r))
-          end
-        end
+        this.executeBlocks(left - block.count, this.executeBlock(block, r))
       else
         this.storeRegisters(r)
         this.handleAttention(left)
@@ -224,16 +139,6 @@ make Machine do
         this.executeInstructions(rest, r)
       end
     end
-    foul executeInstructions([(LoadsSegment(run, after), before) | rest], r) do
-      let mode = this.peek(Slot.MODE)
-      let done = this.executeOnRegisters(run, r, before)
-      if this.peek(Slot.MODE) == mode
-        this.executeInstructions(rest, done)
-      else
-        this.increase(Slot.STEPS, 0 - after)
-        done.withEip(r.eip + startOf(rest))
-      end
-    end
     foul executeInstructions([(Finish, length) | _], r) = r.withEip(r.eip + length)
     foul executeInstructions([], r) = r
 
@@ -255,7 +160,7 @@ make Machine do
     # The block at CS:EIP, decoded now if it is not kept.
     foul findBlock(r: Registers) -> CodeBlock do
       let mode = this.peek(Slot.MODE)
-      let exec = any?(mode, Slot.FLAT_CODE) then Slot.WHOLE else this.peek(Slot.EXEC)
+      let exec = this.peek(Slot.EXEC)
       let limit = Bits.shiftRight(exec, 32)
       let at = low32(r.eip + exec)
       let page = this.peek(Bits.shiftRight(at, 12) + userOf(mode) + Slot.TLB_READ)
@@ -264,7 +169,9 @@ make Machine do
         fault(Fault.PROTECTION, 0) if r.eip >= limit && limit != Slot.NO_LIMIT
         this.fetchBlock(at, mode, limit - r.eip)
       else
-        let key = blockKey(mode, page, at)
+        # Erlang finds a number by its lowest bits, so the address goes there: with
+        # the mode below it, the blocks would share an eighth of the places.
+        let key = Bits.shiftLeft(mode, 32) + Bits.shiftLeft(page, 2) + Bits.and(at, 4095)
         # Not a +KV86.Local+: this is done for every block.
         match BEAM.erlang.get(key) do
           :undefined => do
@@ -274,73 +181,6 @@ make Machine do
           kept       => kept
         end
       end
-    end
-
-    # -------------------------------------------------------------------------
-    # Compiling
-    # -------------------------------------------------------------------------
-
-    foul askForBlock(block: CodeBlock, r: Registers) -> Void do
-      let mode = this.peek(Slot.MODE)
-      let at = low32(r.eip + this.peek(Slot.EXEC))
-      let page = this.peek(Bits.shiftRight(at, 12) + userOf(mode) + Slot.TLB_READ)
-      # What is not in plain memory is not kept either.
-      return () if page == 0
-      let key = blockKey(mode, page, at)
-      let steps = this.decodeSteps(at, mode, Bits.shiftRight(this.peek(Slot.EXEC), 32) - r.eip, 0, LONGEST)
-      if let Just(forms) = compileBlock(steps, mode)
-        WAITING.keep(WAITING.value.or(Map.from([])).put(key, block))
-        this.compilation.request(this, key, forms)
-      end
-    end
-
-    foul compilation -> Compilation do
-      match COMPILATION.value do
-        Just(started) => started
-        None          => do
-          let started = startCompilers
-          COMPILATION.keep(started)
-          started
-        end
-      end
-    end
-
-    # Puts what was compiled in the place of the blocks it was made of, unless
-    # they are gone by now.
-    foul takeCompiled -> Void do
-      let finished = this.compilation.takeFinished
-      this.increase(Slot.COMPILED, 0 - finished.count)
-      finished.each do |key, run|
-        let waiting = WAITING.value.or(Map.from([]))
-        WAITING.keep(waiting.delete(key))
-        if let Just(block) = waiting.get(key)
-          let native = NativeBlock { run: run, links: this.links(block.executions) }
-          BEAM.erlang.put(key, CodeBlock { ...block, native: Just(native) }) if this.kept?(block, key)
-        end
-      end
-    end
-
-    # Whether this is still the block at +key+.
-    foul kept?(block: CodeBlock, key: Integer) -> Bool do
-      match BEAM.erlang.get(key) do
-        :undefined => false
-        found      => do
-          let now: CodeBlock = found
-          now.number == block.number
-        end
-      end
-    end
-
-    foul links(executions: [(Execution, Integer)]) -> Any do
-      let goOn: Integer -> Registers -> Registers = { |left, r| this.executeBlocks(left, r) }
-      let leave: Integer -> [(Execution, Integer)] -> Registers -> Registers = do |left, rest, r|
-        this.executeBlocks(left, this.executeInstructions(rest, r))
-      end
-      let perform: [(Execution, Integer)] -> Registers -> Registers = { |one, r| this.executeInstructions(one, r) }
-      let rests = (0..executions.count).map { |i| executions.drop(i) }
-      let singles = executions.map { |execution| [execution] }
-      let links: Any = (@cells, goOn, leave, perform, BEAM.erlang.list_to_tuple(rests), BEAM.erlang.list_to_tuple(singles))
-      links
     end
 
     # The same, from a page that the TLB does not know.
@@ -355,49 +195,39 @@ make Machine do
     end
 
     foul decodeBlock(key: Integer, at: Integer, mode: Integer, room: Integer) -> CodeBlock do
-      # There are more blocks than counters, but few that share one run often.
-      let number = Bits.and(this.peek(Slot.DECODED), Slot.COUNTERS - 1)
-      this.increase(Slot.DECODED, 1)
-      # The counter may have been that of an older block.
-      this.poke(Slot.TIMES + number, 0)
-      this.poke(Slot.TIMES + number, 0)
-      let block = CodeBlock { ...this.decodeInstructions(at, mode, room, 0, LONGEST), number: number }
+      let block = this.decodeInstructions(at, mode, room, 0, LONGEST)
       let physical = low32(key) - Bits.shiftLeft(Slot.RAM, 2)
       # An instruction across two pages is decoded afresh each time.
-      this.keepCode(key, physical, physical + block.length, block.patched, block) if Bits.and(at, 4095) + block.length <= 4096
+      this.keepCode(key, physical, physical + block.length, block) if Bits.and(at, 4095) + block.length <= 4096
       block
     end
 
-    foul decodeInstructions(at: Integer, mode: Integer, room: Integer, before: Integer, most: Integer) -> CodeBlock
-      = blockOf(this.decodeSteps(at, mode, room, before, most))
-
-    # Decodes up to +most+ instructions from +before+ bytes after +at+: each with
-    # how many bytes of the block come before it.
-    foul decodeSteps(at: Integer, mode: Integer, room: Integer, before: Integer, most: Integer) -> [(Step, Integer)] do
+    # Decodes up to +most+ instructions from +before+ bytes after +at+.
+    foul decodeInstructions(at: Integer, mode: Integer, room: Integer, before: Integer, most: Integer) -> CodeBlock do
       let edge = 4096 - Bits.and(at, 4095)
       # Only a block's first instruction may turn out not to be all there.
       if most == 0 || (before > 0 && (before + 15 > edge || (before + 15 > room && room > 0)))
-        [(finish, before)]
+        CodeBlock { count: 0, executions: [(Finish, before)], length: before }
       else
         let wide? = any?(mode, Slot.WIDE_CODE)
         let left = room < 0 then 15 else room - before
-        let start = low32(at + before)
-        let page = this.peek(Bits.shiftRight(start, 12) + userOf(mode) + Slot.TLB_READ)
         let step = decodeInstruction(Code {
-          m: this, mode: mode, user: userOf(mode),
-          start: start, before: before, room: left,
-          place: page == 0 then -1 else Bits.shiftLeft(page - Slot.RAM, 2) + Bits.and(start, 4095),
+          m: this, user: this.user,
+          start: low32(at + before), before: before, room: left,
           wide?: wide?, far?: wide?
         })
         let past = before + step.length
         let rest = match step.continuation do
-          EndBlock         => []
-          EndBlockAndCheck => [(finish, past)]
-          Next             => this.decodeSteps(at, mode, room, past, most - 1)
-          # It may follow a change of SS, so it takes no segment to be flat.
-          HoldInterrupts   => this.decodeSteps(at, Bits.and(mode, Slot.FLAT - 1), room, past, 1)
+          EndBlock         => CodeBlock { count: 0, executions: [], length: past }
+          EndBlockAndCheck => CodeBlock { count: 0, executions: [(Finish, past)], length: past }
+          Next             => this.decodeInstructions(at, mode, room, past, most - 1)
+          HoldInterrupts   => this.decodeInstructions(at, mode, room, past, 1)
         end
-        [(step, before) | rest]
+        let execution = match step.execution do
+          Branch(met?, run, _) => Branch(met?, run, rest.count)
+          other                => other
+        end
+        CodeBlock { ...rest, count: rest.count + 1, executions: [(execution, before) | rest.executions] }
       end
     end
 

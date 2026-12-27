@@ -236,22 +236,12 @@ tey test --workspace
 runs the specs. Two larger suites are not part of the package:
 
 - [SingleStepTests/80386](https://github.com/SingleStepTests/80386), recorded
-  from a real 386: `tey vectors v1_ex_real_mode --limit 500`. With `--compiled`
-  each instruction runs by its compiled form (see below), at `--limit 50` or so:
-  compiling takes longer. What only a 486 has is in
-  `packages/core/spec/i486.spec.kex`.
+  from a real 386: `tey vectors v1_ex_real_mode --limit 500`. What only a 486
+  has is in `packages/core/spec/i486.spec.kex`.
 - [test386.asm](https://github.com/barotto/test386.asm), for protected mode.
   Build it with `POST_PORT` 80h and `OUT_PORT` E9h;
   `tey rom test386.bin --limit 40000` ends with code FF, and prints what its
   reference file holds.
-
-## How it runs a program
-
-A block of 386 code, up to the next jump, is decoded once and kept as a list of
-closures. When a block has run 2000 times, `KV86.Native` turns it into one Erlang
-function, and Erlang's own compiler makes machine code of that. This happens in
-other processes, so the machine goes on with the closures until it is ready.
-Whatever is not compiled, or rare, is still left to the closures.
 
 ## Measure it
 
@@ -293,8 +283,8 @@ The BIOS's own code is written the same way, in `KV86.Rom`.
 
 A workload executes the same 386 instructions every time. The time varies, by
 a third on a busy computer; `--runs 5` shows the fastest of five. Reductions
-(about one for each function call) vary less, by when a compiled block is ready,
-but say little about the work inside a function.
+(about one for each function call) stay the same to within 0.1%, but say little
+about the work inside a function.
 
 The processor's own counters are steadier than the time. On a Mac, compile the
 script and start Erlang directly, since `time` does not see the programs that

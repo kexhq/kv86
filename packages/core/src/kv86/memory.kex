@@ -216,9 +216,8 @@ make Machine do
   # of the blocks decoded from it. The TLB marks a page with code, and a
   # write to one of its chunks with code comes through +physWrite+.
 
-  # Keeps +block+, decoded from the bytes +from+ up to +stop+ (one page). It
-  # reads the numbers at +patched+, each an address and a size, when it runs.
-  foul keepCode(key: Integer, from: Integer, stop: Integer, patched: [(Integer, Integer)], block: Any) -> Void do
+  # Keeps +block+, decoded from the bytes +from+ up to +stop+ (one page).
+  foul keepCode(key: Integer, from: Integer, stop: Integer, block: Any) -> Void do
     let page = Bits.shiftRight(from, 12)
     let map = this.peek(Slot.CODE_MAP + page)
     this.markPage(Slot.RAM + Bits.shiftLeft(page, 10)) if map == 0
@@ -226,12 +225,9 @@ make Machine do
     BEAM.erlang.put(key, block)
     eachChunk(from, stop) do |chunk|
       let listed = blocksIn(chunk)
-      listed.keep([(key, from, stop, patched) | listed.value.or([])])
+      listed.keep([(key, from, stop) | listed.value.or([])])
     end
   end
-
-  # Whether a program writes to these bytes of its own code all the time.
-  foul oftenPatched?(at: Integer, size: Integer) -> Bool = timesPatched(at, size).value.or(0) >= PATCHES
 
   private do
     # The page at the slot +page+, which holds decoded code, or 0 if there is some
@@ -374,12 +370,8 @@ make Machine do
       if any?(map, chunks(at, at + size))
         eachChunk(at, at + size) do |chunk|
           let listed = blocksIn(chunk).value.or([])
-          let gone = listed.filter { |_, from, stop, patched| from < at + size && stop > at && !patched.contains?((at, size)) }
-          if !gone.empty?
-            let times = timesPatched(at, size)
-            times.keep(times.value.or(0) + 1)
-          end
-          gone.each { |key, from, stop, _| this.forgetCode(key, from, stop) }
+          let gone = listed.filter { |_, from, stop| from < at + size && stop > at }
+          gone.each { |key, from, stop| this.forgetCode(key, from, stop) }
         end
       end
     end
@@ -388,7 +380,7 @@ make Machine do
     foul forgetCode(key: Integer, from: Integer, stop: Integer) -> Void do
       BEAM.erlang.erase(key)
       eachChunk(from, stop) do |chunk|
-        let kept = blocksIn(chunk).value.or([]).reject { |other, _, _, _| other == key }
+        let kept = blocksIn(chunk).value.or([]).reject { |other, _, _| other == key }
         blocksIn(chunk).keep(kept)
         if kept.empty?
           let cell = Slot.CODE_MAP + Bits.shiftRight(chunk, 5)
@@ -408,14 +400,8 @@ private do
     )
   end
 
-  # How often a write drops code before the bytes count as patched.
-  let PATCHES = 8
-
-  let timesPatched(at: Integer, size: Integer) -> Local<Integer> = Local { key: (:patched, at, size) }
-
-  # The blocks decoded from a chunk: the key, the bytes from and up to, and the
-  # numbers in them that they read when they run.
-  let blocksIn(chunk: Integer) -> Local<[(Integer, Integer, Integer, [(Integer, Integer)])]> do
+  # The blocks decoded from a chunk: the key, and the bytes from and up to.
+  let blocksIn(chunk: Integer) -> Local<[(Integer, Integer, Integer)]> do
     Local { key: -1 - chunk }
   end
 

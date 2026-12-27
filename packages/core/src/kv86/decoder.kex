@@ -8,7 +8,6 @@ module KV86.Decoder
 using KV86.Cells
 using KV86.Word
 using KV86.Slot, as: Slot
-using KV86.Memory, only: [oftenPatched?]
 using KV86.Operands
 using KV86.Extended
 using X86
@@ -54,7 +53,7 @@ private do
     let where = operandByModrm(code, at, places)
     # A wrong LOCK comes first: before an instruction that is too long.
     return undefined if code.locked? && !(lockable?(instruction) && where.map(~memory?).or(false))
-    let start = Reading { code: code, opcode: opcode, operation: instruction.operation, where: where, past: where.map(&.past).or(at) }
+    let start = Reading { code: code, opcode: opcode, where: where, past: where.map(&.past).or(at) }
     let w = instruction.bytes? then 8 else width(code)
     let reading = places.reduce(start) { |sofar, place| sofar.readOperand(place, w) }
     let operands = reading.arguments.reverse
@@ -62,11 +61,10 @@ private do
       undefined
     else
       let form = DecodedInstruction { code: code, opcode: opcode, at: at, past: reading.past, width: w }
-      let step = match effectOf(instruction.operation) do
+      match effectOf(instruction.operation) do
         Just(effect) => form.perform(effect, operands)
         None         => form.compile(instruction.operation, operands)
       end
-      Step { ...step, operation: instruction.operation, operands: operands, width: w, span: code.far? then 32 else 16 }
     end
   end
 
@@ -91,7 +89,6 @@ private do
   record Reading do
     code      : Code
     opcode    : Integer
-    operation : Operation
     where     : Operand?                       # what ModRM names
     past      : Integer
     arguments : [Argument] = []
@@ -116,7 +113,7 @@ make Reading do
     foul readOperand(RegisterOrMemory, w)    = this.addFromModrm { |where| Location(w, where) }
     foul readOperand(RegisterOrMemory16, w)  = this.addFromModrm { |where| Location(memory?(where) then 16 else w, where) }
     foul readOperand(X86.Memory, w)          = this.addFromModrm { |where| memory?(where) then Location(w, where) else Missing }
-    foul readOperand(Immediate, w)           = this.patched?(w) then this.addPatched(w) else this.addImmediate(w) { |value| Number(value) }
+    foul readOperand(Immediate, w)           = this.addImmediate(w) { |value| Number(value) }
     foul readOperand(SignedByte, w)          = this.addImmediate(8) { |value| Number(Bits.and(signed(value, 8), ones(w))) }
     foul readOperand(Relative, w)            = this.addImmediate(w) { |value| Distance(signed(value, w)) }
     foul readOperand(Pointer, w) do
@@ -134,17 +131,6 @@ make Reading do
     let field -> Integer = @where.map(&.field).or(0)
 
     let addFromModrm(by: Operand -> Argument) -> Reading = this.addArgument(@where.map(by).or(Missing))
-
-    # Whether the program changes the number that comes next all the time, and
-    # the instruction can do with it as it is then.
-    foul patched?(size: Integer) -> Bool do
-      let place = @code.place
-      let able? = @operation == Mov || effectOf(@operation).set?
-      able? && size > 8 && place >= 0 && @code.m.oftenPatched?(place + @past, size / 8)
-    end
-
-    let addPatched(size: Integer) -> Reading
-      = New { past: @past + size / 8, arguments: [Patched(size, @code.place + @past) | @arguments] }
 
     # Reads a number of +size+ bits.
     foul addImmediate(size: Integer, by: Integer -> Argument) -> Reading do

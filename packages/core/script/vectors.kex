@@ -9,13 +9,9 @@ using KV86.Cells
 using KV86.Word
 using KV86.Slot, as: Slot
 using KV86.Cpu
-using KV86.Local
 using KV86.Memory
 using KV86.Registers
 using KV86.Segments
-
-# Whether to run compiled forms.
-let COMPILED -> Local<Bool> = Local { key: :compiled }
 
 record Tally do
   passed  : Integer = 0
@@ -33,7 +29,6 @@ end
 let CLI = OptionParser.define("vectors", "Check the processor against recordings of a real one")
   .integer("show", Just('s'), "How many failures to print for each file", Just("1"), false)
   .integer("limit", Just('n'), "How many tests to run from each file", Just("1000000"), false)
-  .flag("compiled", Just('c'), "Run each by its compiled form")
 
 # Erlang binaries, as they come: a Kex Binary would have to be unwrapped for
 # every Erlang call here.
@@ -124,7 +119,7 @@ end
 
 foul finished(m: Machine, limit: Integer) -> Void do
   let origin = m.peek(Slot.EIP)
-  COMPILED.value.or(false) then m.stepCompiled else m.step
+  m.step
   # The recorded processor went on to fetch the next instruction, which
   # faults beyond the end of the segment.
   m.step if m.peek(Slot.EIP) > 0xFFFF
@@ -226,7 +221,6 @@ main(args) do
       let m = Machine { cells: BEAM.atomics.new(Slot.RAM + 0x400000 + 16, [(:signed, true)]) }
       m.poke(Slot.RAM_TOP, 0x1000000)
       m.poke(Slot.A20, 0xFFFFFFFF)
-      COMPILED.keep(options.flagEnabled?("compiled"))
       let show = options.integerValue("show").or(1)
       let limit = options.integerValue("limit").or(1000000)
       let paths = options.arguments.map { |path| filesOf(path) }.flatten
