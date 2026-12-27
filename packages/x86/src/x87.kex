@@ -42,20 +42,20 @@ private do
   let popping(pops: Integer, instruction: Instruction) -> Instruction
     = Instruction { ...instruction, pops: pops }
 
-  let fld(from: Location) -> Instruction = of(Fld, [from])
-  let fst(to: Location) -> Instruction = of(Fst, [to])
-  let fstp(to: Location) -> Instruction = popping(fst(to))
-  let fxch(other: Location) -> Instruction = of(Fxch, [other])
-  let fcom(by: Location) -> Instruction = of(Fcom, [Top, by])
-  let fucom(by: Location) -> Instruction = of(Fucom, [Top, by])
+  let fld(from: Location) -> Instruction    = of(Fld, [from])
+  let fst(to: Location) -> Instruction      = of(Fst, [to])
+  let fstp(to: Location) -> Instruction     = popping(fst(to))
+  let fxch(other: Location) -> Instruction  = of(Fxch, [other])
+  let fcom(by: Location) -> Instruction     = of(Fcom, [Top, by])
+  let fucom(by: Location) -> Instruction    = of(Fucom, [Top, by])
   let ffree(which: Location) -> Instruction = of(Ffree, [which])
-  let fldcw(from: Location) -> Instruction = of(Fldcw, [from])
-  let fstcw(to: Location) -> Instruction = of(Fstcw, [to])
-  let fstsw(to: Location) -> Instruction = of(Fstsw, [to])
+  let fldcw(from: Location) -> Instruction  = of(Fldcw, [from])
+  let fstcw(to: Location) -> Instruction    = of(Fstcw, [to])
+  let fstsw(to: Location) -> Instruction    = of(Fstsw, [to])
   let fldenv(from: Location) -> Instruction = of(Fldenv, [from])
-  let fstenv(to: Location) -> Instruction = of(Fstenv, [to])
+  let fstenv(to: Location) -> Instruction   = of(Fstenv, [to])
   let frstor(from: Location) -> Instruction = of(Frstor, [from])
-  let fsave(to: Location) -> Instruction = of(Fsave, [to])
+  let fsave(to: Location) -> Instruction    = of(Fsave, [to])
 
   # The eight on ST(0) and another operand, by the middle bits of ModRM.
   let arithmetic(by: Location) -> [Instruction] do
@@ -89,7 +89,8 @@ private do
     = eight.mapIndexed { |instruction, i| registers(opcode, 0xC0 + i * 8, instruction) }.flatten
 
   # One instruction for this ModRM byte only.
-  let registerForm(both: Integer, instruction: Instruction) -> [Row] = [Row(both, instruction)]
+  let registerForm(both: Integer, instruction: Instruction) -> [Row]
+    = [Row(both, instruction)]
 
   let NOP = [Fnop]
   let SIGNS = [Fchs, Fabs]

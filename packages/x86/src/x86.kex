@@ -234,7 +234,7 @@ private do
   end
 
   let group(number: Integer, eight: Block<[Instruction]>) -> [Row] = group(number, eight())
-  let group(number: Integer, eight: [Instruction]) -> [Row] = [Row(number, Group(eight))]
+  let group(number: Integer, eight: [Instruction]) -> [Row]        = [Row(number, Group(eight))]
 
   # The same for bytes, and the next opcode for words.
   let groupPair(number: Integer, eight: Block<[Instruction]>) -> [Row] = groupPair(number, eight())
@@ -484,7 +484,7 @@ compiled do
   end
 end
 
-let meaning(opcode: Integer) -> Meaning? = OPCODES.get(opcode)
+let meaning(opcode: Integer) -> Meaning?         = OPCODES.get(opcode)
 let extendedMeaning(opcode: Integer) -> Meaning? = EXTENDED.get(opcode)
 
 compiled do
