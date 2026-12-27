@@ -2,7 +2,7 @@
 using KV86.Neighbours
 using KV86.Packet
 
-let bytes(hex: String) -> Binary = Binary.fromHex(hex.replace(" ", "")).or(Binary.empty)
+let fromHexText(hex: String) -> Binary = Binary.fromHex(hex.replace(" ", "")).or(Binary.empty)
 
 # The packet in a frame that was answered.
 packetIn : Answer -> Packet?
@@ -69,7 +69,7 @@ describe("the neighbours") do
   end
 
   it("answer a ping") do
-    let ping = Control { kind: 8, code: 0, rest: 0x00010002, data: bytes("6b6578") }
+    let ping = Control { kind: 8, code: 0, rest: 0x00010002, data: fromHexText("6b6578") }
     let answer = packetIn(answerTo(sent(PROTOCOL_ICMP, ROUTER, ping.bytes)))
     Assert.equal(answer.map(&.from), Just(ROUTER))
     Assert.equal(answer.map(&.to), Just(MACHINE))
@@ -107,20 +107,20 @@ end
 describe("a packet") do
   it("is read as others write it") do
     # From 172.16.10.99 to 172.16.10.12, with the check sum B1E6h.
-    let header = bytes("4500003c1c4640004006b1e6ac100a63ac100a0c")
-    let whole = header + bytes("00".repeat(40))
+    let header = fromHexText("4500003c1c4640004006b1e6ac100a63ac100a0c")
+    let whole = header + fromHexText("00".repeat(40))
     Assert.equal(packetOf(whole).map { |packet| dotted(packet.from) }, Just("172.16.10.99"))
     Assert.equal(packetOf(whole).map(&.data.length), Just(40))
   end
 
   it("is nothing if it is broken, cut short, or a part of one") do
-    let good = Packet { protocol: 17, from: MACHINE, to: ROUTER, data: bytes("0102030405") }.bytes
+    let good = Packet { protocol: 17, from: MACHINE, to: ROUTER, data: fromHexText("0102030405") }.bytes
     Assert.some(packetOf(good))
     Assert.none(packetOf(good.take(22)))
     Assert.none(packetOf(good.take(10)))
-    Assert.none(packetOf(bytes("46") + good.drop(1)))
+    Assert.none(packetOf(fromHexText("46") + good.drop(1)))
     # The same as part of a longer one, with the right check sum.
-    Assert.none(packetOf(bytes("4500001900002000401142c30a00020f0a0002020102030405")))
+    Assert.none(packetOf(fromHexText("4500001900002000401142c30a00020f0a0002020102030405")))
   end
 end
 
