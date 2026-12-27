@@ -24,6 +24,16 @@ using X86
 using X86.Behaviour
 using KV86.Calculation
 
+# An operand that has been read.
+type Argument = Location(Integer, Operand)     # so many bits, in a register or memory
+           | Number(Integer)
+           | Distance(Integer)                 # from the next instruction
+           | Selector(Integer)                 # a segment register
+           | ControlRegister(Integer)
+           | SpecialRegister(Integer)          # a debug or test register, by its cell
+           | FarPointer(Integer, Integer)      # a selector and an offset
+           | Missing                           # not allowed here
+
 # Far calls and jumps, in real mode and in protected mode: passed the width,
 # the selector, the offset, and where the next instruction is.
 type RealFarJump = Machine -> Registers -> Integer -> Integer -> Integer -> Integer -> Registers
@@ -59,10 +69,7 @@ make DecodedInstruction do
   foul compile(Mov, [Selector(CS), _]) = undefined
   foul compile(Mov, [Selector(index), from]) do
     let value = this.readerOf(from)
-    this.loadSegment(index) do |m, r|
-      m.load(index, value(m, r))
-      r
-    end
+    this.effect(index == SS then HoldInterrupts else Next) { |m, r| m.load(index, value(m, r)) }
   end
   foul compile(Mov, [to, Selector(index)]) = this.store(to) { |m, _| m.peek(Slot.SELECTOR + index) }
   foul compile(Mov, [Location(_, to), ControlRegister(number)]) do
@@ -101,12 +108,11 @@ make DecodedInstruction do
     let user = @code.user
     let index = to.index
     let place = readAddress(from, w + 16)
-    let load: Action = do |m, r|
+    this.step(segment == SS then EndBlockAndCheck else Next) do |m, r|
       let (selector, offset) = m.readFarPointer(user, w, place(m, r))
       m.load(segment, selector)
       r.withReg(w, index, offset)
     end
-    segment == SS then this.step(EndBlockAndCheck, load) else this.loadSegment(segment, load)
   end
   foul compile(Xlat, _) do
     let code = @code
@@ -129,7 +135,7 @@ make DecodedInstruction do
   end
   foul compile(Pop, [Selector(index)]) do
     let w = @width
-    this.loadSegment(index) do |m, r|
+    this.step(index == SS then HoldInterrupts else Next) do |m, r|
       # For SS the pointer moves on the old stack, and the new one keeps it.
       let after = r.withoutTop(m, w / 8)
       m.load(index, r.stackTop(m, 16))
@@ -249,7 +255,9 @@ make DecodedInstruction do
   # ---------------------------------------------------------------------------
   foul compile(JumpIf, [Number(number), Distance(distance)]) do
     let met? = condition(number)
-    this.branch(met?, this.jumpBy(distance))
+    let nextOffset = this.nextOffset
+    let mask = ones(@width)
+    this.branch(met?) { |m, r| r.withEip(m.checkJumpTarget(Bits.and(r.eip + nextOffset + distance, mask))) }
   end
   # LOOPNE, LOOPE, LOOP and JCXZ.
   foul compile(LoopIf, [Number(kind), Distance(distance)]) do
@@ -271,7 +279,9 @@ make DecodedInstruction do
     end
   end
   foul compile(Jmp, [Distance(distance)]) do
-    this.jump(this.jumpBy(distance))
+    let ahead = this.nextOffset + distance
+    let mask = ones(@width)
+    this.jump { |m, r| r.withEip(m.checkJumpTarget(Bits.and(r.eip + ahead, mask))) }
   end
   foul compile(Jmp, [target]) do
     let offset = this.readerOf(target)
@@ -466,24 +476,6 @@ make DecodedInstruction do
     # It ends the block, and says where to go on with +withEip+.
     let jump(run: Action) -> Step = this.step(EndBlock, run)
 
-    # It changes a segment register. Nothing may come between SS and the
-    # instruction after it.
-    foul loadSegment(index: Integer, run: Action) -> Step do
-      return this.step(HoldInterrupts, run) if index == SS
-      Step { continuation: Next, length: @past, execution: LoadsSegment(run, 0) }
-    end
-
-    # Goes on +distance+ bytes after the next instruction.
-    foul jumpBy(distance: Integer) -> Action do
-      let ahead = this.nextOffset + distance
-      let mask = ones(@width)
-      if any?(@code.mode, Slot.FLAT_CODE)
-        { |_, r| r.withEip(Bits.and(r.eip + ahead, mask)) }
-      else
-        { |m, r| r.withEip(m.checkJumpTarget(Bits.and(r.eip + ahead, mask))) }
-      end
-    end
-
     # A jump only if the flags are so.
     let branch(met?: Integer -> Bool, run: Action) -> Step
       = Step { continuation: Next, length: @past, execution: Branch(met?, run, 0) }
@@ -520,7 +512,6 @@ make DecodedInstruction do
     readerOf :> Argument -> Reader
     foul readerOf(Location(w, where)) = reader(@code, where, w)
     foul readerOf(Number(number))     = { |_, _| number }
-    foul readerOf(Patched(size, at))  = { |m, _| m.physRead(size, at) }
     foul readerOf(_)                  = { |_, _| 0 }
 
     writerOf :> Argument -> Writer

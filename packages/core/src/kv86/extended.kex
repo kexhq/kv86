@@ -18,7 +18,6 @@ using KV86.State
 using KV86.Operands
 using KV86.Segments
 using KV86.Bios
-using X86, only: [Operation, Undefined]
 
 private do
   let TASKS = [
@@ -41,14 +40,12 @@ type Continuation = Next | EndBlock | EndBlockAndCheck | HoldInterrupts
 # and Transfer sets EIP there too. ByMode goes from registers to registers in
 # real mode, and is a transfer in protected mode. Branch leaves the block if the
 # flags are so, and else goes on with it: with it is how many instructions of the
-# block come after. LoadsSegment leaves it if the mode it was decoded for has
-# changed. Finish is the end of a block that has not set EIP.
+# block come after. Finish is the end of a block that has not set EIP.
 type Execution = OnRegisters(Action)
                | OnMachine(Machine -> Void)
                | Transfer(MachineAction)
                | ByMode(Action, MachineAction)
                | Branch(Integer -> Bool, Action, Integer)
-               | LoadsSegment(Action, Integer)
                | Finish
 
 # It is passed the registers that the machine holds, with EIP at itself.
@@ -58,14 +55,7 @@ record Step do
   continuation : Continuation
   length       : Integer
   execution    : Execution
-  operation    : Operation = Undefined
-  operands     : [Argument] = []
-  width        : Integer = 32                  # of its operands, if they do not say
-  span         : Integer = 32                  # of its addresses
 end
-
-# The end of a block that has not set EIP.
-let finish -> Step = Step { continuation: EndBlock, length: 0, execution: Finish }
 
 foul undefined -> Step = Step { continuation: EndBlock, length: 0, execution: OnRegisters({ |_, _| fault(Fault.INVALID_OPCODE) }) }
 

@@ -114,23 +114,6 @@ let shiftRightSigned(width: Integer, a: Integer, count: Integer, _: Integer) -> 
   (result, shiftFlags(width, result, bit(number, count - 1), 0))
 end
 
-let shiftLeftDouble(width: Integer, a: Integer, b: Integer, count: Integer) -> ValueAndFlags do
-  # A 16-bit shift by more than 16 goes on with the second operand again.
-  let both = Bits.or(Bits.shiftLeft(a, width), b)
-  let whole = width == 16 then Bits.or(Bits.shiftLeft(both, 16), b) else both
-  let top = width == 16 then 48 else 64
-  let result = Bits.and(Bits.shiftRight(Bits.shiftLeft(whole, count), top - width), ones(width))
-  (result, shiftFlags(width, result, bit(whole, top - count), Bits.xor(bit(a, width - 1), bit(result, width - 1))))
-end
-
-let shiftRightDouble(width: Integer, a: Integer, b: Integer, count: Integer) -> ValueAndFlags do
-  let pair = Bits.or(Bits.shiftLeft(b, width), a)
-  let whole = width == 16 then Bits.or(Bits.shiftLeft(b, 32), pair) else pair
-  let result = Bits.and(Bits.shiftRight(whole, count), ones(width))
-  let over = Bits.xor(bit(result, width - 1), bit(result, width - 2))
-  (result, shiftFlags(width, result, bit(whole, count - 1), over))
-end
-
 # SHLD: a shift left that fills from the top of +b+.
 let shiftLeftFrom(b: Integer) -> Calculation do
   { |width, a, count, _| shiftLeftDouble(width, a, b, count) }
@@ -203,19 +186,11 @@ let asciiAdjust(ax: Integer, flags: Integer, sign: Integer) -> ValueAndFlags do
   (result, Bits.or(resultFlags(8, Bits.and(result, 0xFF)), adjust? then Flag.ADJUST + Flag.CARRY else 0))
 end
 
-# The sign, zero and parity flags of a result.
-let resultFlags(width: Integer, result: Integer) -> Integer
-  = Bits.or(sign(width, result), Bits.or(result == 0 then Flag.ZERO else 0, parity(result)))
-
-# All six, of +a+ and +b+ added or subtracted. The top bit of +over+ is the
-# overflow, and +out?+ the carry.
-let mathFlags(width: Integer, a: Integer, b: Integer, result: Integer, over: Integer, out?: Bool) -> Integer do
-  let half = Bits.and(Bits.xor(Bits.xor(a, b), result), 0x10)
-  let overflow = Bits.shiftLeft(sign(width, over), 4)
-  Bits.or(Bits.or(out? then Flag.CARRY else 0, overflow), Bits.or(half, resultFlags(width, result)))
-end
-
 private do
+  # The sign, zero and parity flags of a result.
+  let resultFlags(width: Integer, result: Integer) -> Integer
+    = Bits.or(sign(width, result), Bits.or(result == 0 then Flag.ZERO else 0, parity(result)))
+
   # The top bit, where the sign flag is.
   sign : Integer -> Integer -> Integer
   let sign(8, a)  = Bits.and(a, 0x80)
@@ -230,6 +205,14 @@ private do
     Bits.xor(Bits.and(Bits.shiftLeft(one, 2), 4), 4)
   end
 
+  # All six, of +a+ and +b+ added or subtracted. The top bit of +over+ is the
+  # overflow, and +out?+ the carry.
+  let mathFlags(width: Integer, a: Integer, b: Integer, result: Integer, over: Integer, out?: Bool) -> Integer do
+    let half = Bits.and(Bits.xor(Bits.xor(a, b), result), 0x10)
+    let overflow = Bits.shiftLeft(sign(width, over), 4)
+    Bits.or(Bits.or(out? then Flag.CARRY else 0, overflow), Bits.or(half, resultFlags(width, result)))
+  end
+
   let shiftFlags(width: Integer, result: Integer, out: Integer, over: Integer) -> Integer
     = Bits.or(resultFlags(width, result), Bits.or(out, Bits.shiftLeft(over, 11)))
 
@@ -239,4 +222,20 @@ private do
 
   let less?(flags: Integer) -> Bool = bit(flags, 11) != bit(flags, 7)
 
+  let shiftLeftDouble(width: Integer, a: Integer, b: Integer, count: Integer) -> ValueAndFlags do
+    # A 16-bit shift by more than 16 goes on with the second operand again.
+    let both = Bits.or(Bits.shiftLeft(a, width), b)
+    let whole = width == 16 then Bits.or(Bits.shiftLeft(both, 16), b) else both
+    let top = width == 16 then 48 else 64
+    let result = Bits.and(Bits.shiftRight(Bits.shiftLeft(whole, count), top - width), ones(width))
+    (result, shiftFlags(width, result, bit(whole, top - count), Bits.xor(bit(a, width - 1), bit(result, width - 1))))
+  end
+
+  let shiftRightDouble(width: Integer, a: Integer, b: Integer, count: Integer) -> ValueAndFlags do
+    let pair = Bits.or(Bits.shiftLeft(b, width), a)
+    let whole = width == 16 then Bits.or(Bits.shiftLeft(b, 32), pair) else pair
+    let result = Bits.and(Bits.shiftRight(whole, count), ones(width))
+    let over = Bits.xor(bit(result, width - 1), bit(result, width - 2))
+    (result, shiftFlags(width, result, bit(whole, count - 1), over))
+  end
 end
