@@ -21,7 +21,7 @@ enhanced mode, on FreeDOS only in standard mode, with `win /s`. See
 
 ## Run it
 
-Needs Kex 0.4.0-rc.7 or later, and an Erlang with wx (Homebrew's has it).
+Needs Kex 0.4.0 or later, and an Erlang with wx (Homebrew's has it).
 
 ```sh
 tey run start --hda dos.img                    # a hard disk
@@ -122,7 +122,7 @@ computer only:
 tey run serve --images images --port 8086
 
 curl localhost:8086/machines -d '{"hda": "dos.img"}'            # {"machine":1, …}
-curl localhost:8086/machines/1/wait -d '{"text": "C:\>", "seconds": 60}'
+curl localhost:8086/machines/1/wait -d '{"text": "C:\\>", "seconds": 60}'
 curl localhost:8086/machines/1/keys -d '{"text": "dir\n"}'
 curl localhost:8086/machines/1/run -d '{"seconds": 1}'
 curl localhost:8086/machines/1/screen.txt
@@ -140,6 +140,7 @@ when something in it is stuck.
 | `POST /machines/1/run` | `seconds` | Run for so long |
 | `POST /machines/1/wait` | `text`, `seconds` | Run until the text is on the screen |
 | `POST /machines/1/keys` | `text` | Type |
+| `POST /machines/1/press` | `keys`, `seconds` | Press keys such as `ctrl+c`, or hold them down |
 | `POST /machines/1/mouse` | `across`, `down`, `buttons` | Move the mouse |
 | `POST /machines/1/resume`, `/pause` | | Run freely, and stop |
 | `GET /machines/1/screen.txt`, `/screen.png` | | The screen |
@@ -263,23 +264,24 @@ emulator, so it is also a benchmark of Kex:
 | `paging` | Protected mode, through shuffled pages |
 | `draw` | Pixels through the VGA latches |
 | `render` | Turning the screen into a picture |
+| `colours` | 256 colours in 800 by 600: filling, moving and reading the screen |
+| `show` | Turning that screen into a picture |
 
 The programs are in `bench.kex`, in the assembler of `packages/assembler`:
 
 ```kex
-compiled do
-  let COUNTDOWN = assemble do
-    mov(CX, 10)
-  label("again")
-    dec(CX)
-    jnz("again")
-    hlt
-  end.try
+let COUNTDOWN = assemble(0x7C00) do
+  mov(CX, 10)
+label("again")
+  dec(CX)
+  jnz("again")
+  hlt
 end
 ```
 
-They are assembled while Kex compiles, so only their bytes are in the program.
-The BIOS's own code is written the same way, in `KV86.Rom`.
+They are assembled when the benchmark starts. The BIOS's own code, in `KV86.Rom`,
+is written the same way, but in a `compiled` block: it is assembled while Kex
+compiles, so only its bytes are in the program.
 
 A workload executes the same 386 instructions every time. The time varies, by
 a third on a busy computer; `--runs 5` shows the fastest of five. Reductions
